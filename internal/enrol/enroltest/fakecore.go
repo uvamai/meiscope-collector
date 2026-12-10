@@ -41,10 +41,12 @@ const (
 	TokenBusy = "mse1_busy" // 503
 )
 
-// Name and Platform are the collector name and platform the fake core
-// approves (contract 0.10.0: a different name, os, arch or package is 403).
+// Name is the collector name the fake core approves (contract 0.10.0: a
+// different name is 403).
 const Name = "test-collector"
 
+// Platform is the platform the fake core approves (contract 0.10.0: a
+// different os, arch or package is 403).
 var Platform = enrol.Platform{OS: "linux", Arch: "amd64", Package: "deb", Version: "0.4.0"}
 
 // CollectorID is the id the fake core gives every collector.

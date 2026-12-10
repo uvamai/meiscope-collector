@@ -55,7 +55,7 @@ func TestPinnedOnlyIgnoresSystemRoots(t *testing.T) {
 	}
 	// Go reads the system roots once per process, so the two requests run in a
 	// child process that starts with SSL_CERT_FILE already set.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestPinnedChild$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPinnedChild$") //nolint:gosec // re-runs this test binary with a fixed argument
 	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+sysFile, "SSL_CERT_DIR="+dir+"/none", "PIN_URL="+srv.URL, "PIN_BUNDLE="+bundle)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -77,7 +77,7 @@ func TestPinnedChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := egress.Client(tr, 0).Get(url)
+		resp, err := egress.Client(tr, 0).Get(url) //nolint:gosec // url is the parent test's httptest server
 		if !pinned {
 			if err != nil {
 				t.Fatalf("control: the system-trusted server was refused: %v", err)

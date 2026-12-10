@@ -176,7 +176,7 @@ func TestWipeFileZeroesThenRemoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Keep a handle so the zeroed content can be observed before removal.
-	f, err := os.Open(p)
+	f, err := os.Open(p) //nolint:gosec // test file in t.TempDir
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -87,7 +87,7 @@ func readToken(flagToken, file string, stdin io.Reader) (token, wipePath string,
 
 // wipeFile overwrites the file with zeros, syncs, and removes it.
 func wipeFile(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // the operator's own --token-file, already cleaned and checked by readToken
 	if err != nil {
 		return err
 	}
