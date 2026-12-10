@@ -44,67 +44,35 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 
 // readToken returns the token from --token, or from --token-file (a path,
 // or "-" for standard input), trimmed. The token is a credential: it is
-// never printed or logged. For a file it also returns the path, so the
-// caller can wipe it after a successful enrolment (AC-G3-13). A file that
-// group or others can read is refused: the code is already exposed.
-func readToken(flagToken, file string, stdin io.Reader) (token, wipePath string, err error) {
+// never printed or logged. For a file it also returns the checked, still
+// open tokenFile, so the caller can wipe that same file after a successful
+// enrolment (AC-G3-13) and must Close it. A file that group or others can
+// read, that another user owns, or that is a symbolic link is refused.
+func readToken(flagToken, file string, stdin io.Reader) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
-		return "", "", errors.New("give the token with --token or --token-file, not both")
+		return "", nil, errors.New("give the token with --token or --token-file, not both")
 	case flagToken != "":
-		return strings.TrimSpace(flagToken), "", nil
+		return strings.TrimSpace(flagToken), nil, nil
 	case file == "-":
 		line, err := bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return "", "", fmt.Errorf("read token from standard input: %w", err)
+			return "", nil, fmt.Errorf("read token from standard input: %w", err)
 		}
-		return strings.TrimSpace(line), "", nil
+		return strings.TrimSpace(line), nil, nil
 	case file != "":
-		path := filepath.Clean(file)
-		f, err := os.Open(path)
+		f, err := openTokenFile(filepath.Clean(file))
 		if err != nil {
-			return "", "", fmt.Errorf("read --token-file: %w", err)
+			return "", nil, err
 		}
-		defer func() { _ = f.Close() }()
-		st, err := f.Stat()
+		tok, err := f.read()
 		if err != nil {
-			return "", "", fmt.Errorf("read --token-file: %w", err)
+			_ = f.Close()
+			return "", nil, err
 		}
-		if !st.Mode().IsRegular() {
-			return "", "", fmt.Errorf("--token-file %s is not a regular file", path)
-		}
-		if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-			return "", "", fmt.Errorf("--token-file %s is readable by group or others (mode %04o): the code in it is exposed, so ask for a new one; for the next one run chmod 600 on the file first", path, st.Mode().Perm())
-		}
-		b, err := io.ReadAll(io.LimitReader(f, 4096))
-		if err != nil {
-			return "", "", fmt.Errorf("read --token-file: %w", err)
-		}
-		return strings.TrimSpace(string(b)), path, nil
+		return tok, f, nil
 	}
-	return "", "", nil
-}
-
-// wipeFile overwrites the file with zeros, syncs, and removes it.
-func wipeFile(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // the operator's own --token-file, already cleaned and checked by readToken
-	if err != nil {
-		return err
-	}
-	st, err := f.Stat()
-	if err == nil {
-		_, err = f.Write(make([]byte, st.Size()))
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Remove(path)
+	return "", nil, nil
 }
 
 // buildPlatform is what this binary was built for.
@@ -128,7 +96,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	token := fs.String("token", "", "one-time enrolment token issued by the core (prefer --token-file: arguments are visible to other users)")
-	tokenFile := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
+	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
 	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -136,9 +104,12 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	tok, tokenPath, err := readToken(*token, *tokenFile, deps.stdin)
+	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin)
 	if err != nil {
 		return err
+	}
+	if tf != nil {
+		defer func() { _ = tf.Close() }()
 	}
 	if tok == "" {
 		return errors.New("a token is required: --token-file PATH (or - for standard input), or --token TOKEN")
@@ -201,9 +172,9 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return fmt.Errorf("the core issued a certificate, but it could not be kept (the token is now used; ask for a new one): %w", err)
 	}
-	if tokenPath != "" {
-		if werr := wipeFile(tokenPath); werr != nil {
-			fmt.Fprintf(stderr, "warning: could not wipe the token file %s (%v); the code is used, but delete the file\n", tokenPath, werr)
+	if tf != nil {
+		if werr := tf.wipe(); werr != nil {
+			fmt.Fprintf(stderr, "warning: could not wipe the token file %s (%v); the code is used, but delete the file\n", tf.path, werr)
 		}
 	}
 	fmt.Fprintf(stdout, "enrolled as collector %s\ncertificate valid until %s (renewed automatically from %s)\nidentity kept in %s\n",

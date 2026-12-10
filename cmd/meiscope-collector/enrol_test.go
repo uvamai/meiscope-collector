@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -167,32 +166,6 @@ func TestEnrolKeepsTokenFileWhenRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(tokPath); err != nil {
 		t.Fatalf("file removed after a failed enrolment: %v", err)
-	}
-}
-
-func TestWipeFileZeroesThenRemoves(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "t")
-	if err := os.WriteFile(p, []byte("secret-code"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Keep a handle so the zeroed content can be observed before removal.
-	f, err := os.Open(p) //nolint:gosec // test file in t.TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	if runtime.GOOS == "windows" {
-		t.Skip("cannot remove an open file")
-	}
-	if err := wipeFile(p); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := io.ReadAll(f)
-	if len(b) != len("secret-code") || bytes.Trim(b, "\x00") != nil && len(bytes.Trim(b, "\x00")) != 0 {
-		t.Fatalf("content after wipe: %q", b)
-	}
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Fatal("not removed")
 	}
 }
 

@@ -194,3 +194,28 @@ func TestEnrolDoesNotFollowRedirects(t *testing.T) {
 		other.Close()
 	}
 }
+
+// AC-G3-14: a redirect to the same host (another path) is refused too; the
+// core sees exactly one request and the body is never re-sent.
+func TestEnrolDoesNotFollowSameHostRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {
+		var hits atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			if r.URL.Path == "/collector/v1/enrol" {
+				http.Redirect(w, r, "/collector/v1/enrol-again", code)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		}))
+		cl, _ := enrol.New(srv.URL, srv.Client(), "")
+		_, err := cl.Enrol(context.Background(), "mse1_same_host", enroltest.Name, enroltest.Platform, newCSR(t))
+		if !errors.Is(err, enrol.ErrRedirected) {
+			t.Errorf("%d: %v", code, err)
+		}
+		if n := hits.Load(); n != 1 {
+			t.Errorf("%d: the core got %d requests, want 1", code, n)
+		}
+		srv.Close()
+	}
+}
