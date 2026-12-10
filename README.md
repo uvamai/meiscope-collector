@@ -134,8 +134,8 @@ You also need `curl` and [cosign](https://docs.sigstore.dev/cosign/system_config
    sends only a certificate request, with the collector name and what it
    was built for (system, architecture, package). The name must be the one
    you approved in the portal. The code works once. The collector refuses a
-   code file that group or others can read, and deletes the file when
-   enrolment succeeds.
+   code file that group or others can read, that another user owns or that
+   is a symbolic link, and deletes the file when enrolment succeeds.
 
    ```sh
    sudo MEISCOPE_CORE_URL='<core_url>' \
