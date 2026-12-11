@@ -66,12 +66,12 @@ honouring `Retry-After` up to five minutes. Default rates: 5 calls a second
 
 | Observation | Shape | Sent when |
 |---|---|---|
-| Key Vault, App Service, App Gateway, Entra | target kind `cloud_resource` with adapter evidence (PROPOSED contract 0.10.0, `api/proposed/collector-0.10.0-proposed.yaml`) | `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1=true` |
+| Key Vault, App Service, App Gateway, Entra | target kind `cloud_resource` with adapter evidence (PROPOSED contract 0.11.0, `api/proposed/collector-0.11.0-proposed.yaml`) | `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1=true` |
 | Defender | target kind `store` (`windows/LocalMachine/<store>`, `windows/CurrentUser/<store>`, else `windows/defender/other` with `path`) with adapter evidence (contract 0.9.0) | `MEISCOPE_FEATURE_LOCAL_STORE_V1=true` |
 
 With a switch off, those observations are counted as
 `skipped_feature_disabled`, a warning names the switch, and the cursor is
-not advanced. The vendored contract 0.9.0 cannot carry an App Service or App
+not advanced. The vendored contract 0.10.0 cannot carry an App Service or App
 Gateway host name as a `host_port_sni` target: adapter evidence is required
 with method `adapter` and is allowed only with store and file targets, so
 bindings travel as `adapter.bindings` of the cloud resource instead.

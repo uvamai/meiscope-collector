@@ -1,5 +1,5 @@
 // Package enroltest is a fake Meiscope core for tests: a TLS server with its
-// own test CA that serves the enrolment surface of collector contract 0.9.0
+// own test CA that serves the enrolment surface of collector contract 0.10.0
 // (POST /collector/v1/enrol, POST /collector/v1/certificate) and, over
 // mTLS, GET /collector/v1/scopes, GET /collector/v1/owned-domains and POST
 // /collector/v1/observations (the last two validated against the vendored

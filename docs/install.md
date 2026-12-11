@@ -21,9 +21,10 @@ The package installs:
 | `/usr/bin/meiscope-collector` | the binary |
 | `/usr/lib/systemd/system/meiscope-collector.service` | hardened systemd unit (dynamic unprivileged user) |
 | `/etc/meiscope-collector/collector.env` | configuration (no secrets) |
+| `/usr/share/meiscope-collector/meiscope-collector-ca.pem` | the Meiscope CA bundle (public), a copy of the one built into the binary |
 
 ```sh
-sudoedit /etc/meiscope-collector/collector.env   # set MEISCOPE_CORE_URL, MEISCOPE_COLLECTOR_NAME and MEISCOPE_CA_BUNDLE
+sudoedit /etc/meiscope-collector/collector.env   # set MEISCOPE_CORE_URL and MEISCOPE_COLLECTOR_NAME
 sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
                                                   # paste the one-time token, then Enter
 sudo systemctl enable --now meiscope-collector
@@ -49,9 +50,39 @@ lifetime with a new key.
 | Variable | Meaning |
 |---|---|
 | `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…` |
-| `MEISCOPE_CA_BUNDLE` | PEM file with the Meiscope CA certificate, **required** by `enrol`. The first contact trusts this file and nothing else (not the system roots), and the collector never follows a redirect, so the token is only sent to a server at `MEISCOPE_CORE_URL` whose certificate comes from this CA. |
+| `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`) |
+
+The first contact trusts **one** CA bundle and nothing else (not the system
+roots), and the collector never follows a redirect, so the token is only
+sent to a server at `MEISCOPE_CORE_URL` whose certificate comes from that CA
+(AC-G3-14). The bundle is, in order:
+
+1. `--ca-bundle PATH`, if given;
+2. else `MEISCOPE_CA_BUNDLE`, if set;
+3. else the **Meiscope CA bundle built into the package**.
+
+A file replaces the built-in bundle; it is never added to it. Whatever the
+source, the bundle must hold CA certificates only: a leaf certificate, a
+private key or any other PEM block is refused before any request. For
+Meiscope's service nothing needs to be downloaded: the bundle ships with the
+package (see "The Meiscope CA bundle" below).
+
+`enrol` prints the bundle it trusts, with the SHA-256 of the bundle and of
+each certificate, for example:
+
+```text
+trusting the Meiscope CA bundle built into this package (sha256 <bundle sha256>)
+  CA CN=Meiscope Collector CA Root CA,O=Meiscope Collector CA, certificate sha256 <certificate sha256>
+```
+
+**If you installed with the v0.3 steps**, `MEISCOPE_CA_BUNDLE` is probably
+still set (in `/etc/meiscope-collector/collector.env`, your shell or your
+enrol command). Remove it for Meiscope's service: it replaces the built-in
+bundle, and after a CA rotation it would make enrol fail or trust a retired
+root. `enrol` shows "trusting the CA bundle from MEISCOPE_CA_BUNDLE …" and a
+note while it is set.
 
 Give the token through `--token-file PATH` or `--token-file -` (standard
 input) rather than `--token`: command-line arguments are visible to other
@@ -117,9 +148,9 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
 | `MEISCOPE_SCOPE_FILE`, `MEISCOPE_SCOPE_KEYS` | none | **must not be set** on an enrolled collector (configuration error) |
 
-`MEISCOPE_CA_BUNDLE` is used only for the first contact by `enrol`; every
-later call to the core trusts only the CA bundle pinned in the state
-directory.
+The CA bundle given to `enrol` (built in, `--ca-bundle` or
+`MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
+to the core trusts only the CA bundle pinned in the state directory.
 
 What an operator sees:
 
@@ -158,18 +189,115 @@ is `/var/lib/meiscope-collector`; systemd hands the identity written by
 `run` or a `ct-poll` against the same state directory: the one process
 renews the certificate, so there is never a second renewer.
 
+## The Meiscope CA bundle
+
+`enrol` trusts the Meiscope CA bundle built into the binary unless
+`--ca-bundle` or `MEISCOPE_CA_BUNDLE` names another file. Releases carry it
+from the first release after the live root is committed: until then the
+file in the repository is empty, a development build has no built-in bundle
+(enrol then needs `--ca-bundle`), and the release workflow refuses to build
+any artefact, binaries, packages or image. The deb, the rpm and the
+container image also carry a copy at
+`/usr/share/meiscope-collector/meiscope-collector-ca.pem`, and each release
+attaches it as `meiscope-collector-ca.pem` (in `SHA256SUMS`, signed like the
+other files). It holds public CA certificates only, never a private key.
+To check what you are trusting:
+
+```sh
+sha256sum /usr/share/meiscope-collector/meiscope-collector-ca.pem   # compare with the release notes and the portal
+openssl s_client -connect <core-host>:8443 -servername <core-host> \
+  -CAfile /usr/share/meiscope-collector/meiscope-collector-ca.pem </dev/null   # "Verify return code: 0 (ok)"
+```
+
+**Where it comes from (maintainers).** The bundle is the root certificate
+of Meiscope's collector CA (step-ca, generated on the service host; its key
+never leaves that host). Its public certificate is committed to this
+repository as `internal/cabundle/meiscope-collector-ca.pem`, next to
+`meiscope-collector-ca.pem.sha256` (the `sha256sum` line), through a
+reviewed pull request. The build embeds that file (`go:embed`), so every
+artefact of a commit carries the same bytes and the release signatures cover
+them. Nothing is fetched at build time and the build needs no access to the
+service or its CA: a checkout of the commit is enough to rebuild the same
+bundle. The release workflow refuses to build when the file is empty, holds
+anything but CA certificates (a private key above all), or does not match
+its pin (`TestBuiltInBundle` with `MEISCOPE_REQUIRE_CA_BUNDLE=1`).
+
+To add or replace it, someone with access to the service host copies the
+public root certificate (`/srv/meiscope-live/collector-ca.crt`, the
+`root_ca.crt` of the `pki_public` volume), and a second person checks its
+SHA-256 on that host against the pull request before it is approved. The
+pin changes in the same pull request, so it only catches accidents: that
+host check is the real control, and the pull request **records who did it**
+(the "Meiscope CA bundle" section of the pull request template: who copied
+the file, who checked it on the host, when and how).
+
+**Rotation (maintainers).** The built-in bundle is only the first-contact
+trust. An enrolled collector trusts the `ca_bundle` the core returned, and
+re-pins it at every renewal, which is itself verified against the pinned
+roots. So both sets must hold the new root before the core's certificate
+moves to it:
+
+1. Make the new root on the service host (its key stays there).
+2. Make the core return the old and the new root in `ca_bundle`
+   (`MEISCOPE_COLLECTOR_CA_BUNDLE`), and wait one collector certificate
+   lifetime (30 days), so every enrolled collector has renewed and pinned
+   both.
+3. Pull request: append the new root to `meiscope-collector-ca.pem` (old
+   root first), update the `.sha256` pin, and put both fingerprints in the
+   release notes; the second person checks both on the host. Release.
+4. After steps 2 and 3, switch the core's collector certificate to the new
+   root. Packages from before step 3 can no longer enrol: they need the new
+   release (or `--ca-bundle` with the new root). The portal's install steps
+   name the release.
+5. Make the core return only the new root in `ca_bundle`; after one more
+   certificate lifetime, retire the old root.
+6. Pull request: remove the old root from the bundle, update the pin;
+   release.
+
+**Compromised root.** It cannot wait for the overlap:
+
+1. **Tell every site to stop its collector service at once**
+   (`sudo systemctl stop meiscope-collector`, or stop the container), before
+   anything else. Until a site has stopped or re-enrolled, its collector
+   still trusts the compromised root, so whoever holds that key can stand in
+   for the core to it.
+2. Replace the bundle and the core's certificate together (steps 3 to 6 at
+   once) and release.
+3. Each site installs the new release, moves its state directory away,
+   enrols with a new code and starts the service again. Collectors that were
+   not stopped stop working anyway once the core has moved, since their
+   pinned roots no longer verify it.
+
+**What is exposed until a site has stopped or re-enrolled:**
+
+- Everything the collector sends to whoever answers as the core: its
+  observations (certificates and their bindings: public data and metadata,
+  never private keys or credentials) and its renewal requests (CSRs).
+- **At the collector's next renewal, its scan scopes too.** The renewal
+  answer replaces the pinned `ca_bundle` *and* the pinned scope-signing
+  keys. An impostor that answers a renewal can therefore install its own
+  scope-signing keys and then send signed scopes, making the collector probe
+  targets of its choosing (TLS handshakes only, still within ScanPolicy).
+  Before a renewal, scopes still need the keys pinned at enrolment.
+
+That second point is why the services must be stopped at once, not only
+re-enrolled as each site gets to it.
+
 ## Container
 
 The image runs `meiscope-collector run` as the distroless `nonroot` user;
 keep the state directory on a volume so the identity survives restarts.
 
 ```sh
-# once: enrol into the volume (the token is read from standard input)
+# once: enrol into the volume (the token is read from standard input);
+# a release image carries the Meiscope CA bundle (see "The Meiscope CA
+# bundle"), so nothing else is mounted.
+# For another core, add -v "$PWD/core-ca.pem:/etc/meiscope/core-ca.pem:ro"
+# and -e MEISCOPE_CA_BUNDLE=/etc/meiscope/core-ca.pem.
 docker run --rm -i \
   -v meiscope-collector-state:/var/lib/meiscope-collector \
-  -v "$PWD/core-ca.pem:/etc/meiscope/core-ca.pem:ro" \
   -e MEISCOPE_CORE_URL=https://<core> \
-  -e MEISCOPE_CA_BUNDLE=/etc/meiscope/core-ca.pem \
+  -e MEISCOPE_COLLECTOR_NAME=<name> \
   ghcr.io/uvamai/meiscope-collector@sha256:<digest> enrol --token-file -
 
 # then run it
@@ -225,7 +353,8 @@ replayed in order (docs/adapters.md).
 `HTTPS_PROXY`/`NO_PROXY` are honoured; `MEISCOPE_PROXY_URL` (an http or https
 proxy URL without user information) overrides them, and
 `MEISCOPE_PROXY_CREDENTIAL` names the credential holding `user:password` for
-proxy authentication. `MEISCOPE_CA_BUNDLE` adds trusted roots.
+proxy authentication. `MEISCOPE_CA_BUNDLE` adds trusted roots for those
+calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment").
 
 ## Log-push receiver (optional, off by default)
 
