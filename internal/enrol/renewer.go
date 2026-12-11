@@ -109,6 +109,15 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 	if rem := notAfter.Sub(now); wait > rem {
 		wait = rem // wake at the expiry to report it
 	}
+	if errors.Is(err, identity.ErrScopeKeysChanged) {
+		// Misconfiguration or an impostor core: the renewal tried to re-pin
+		// the scope-signing keys. Fail closed and say so loudly; retrying
+		// keeps failing until the core answers with the pinned keys or the
+		// collector is enrolled again.
+		r.log().ErrorContext(ctx, "collector certificate renewal refused: the core's answer changes the pinned scope-signing keys",
+			"collector_id", r.Store.CollectorID(), "attempt", n, "retry_in", wait.String(), "not_after", notAfter, "error", err)
+		return wait, nil
+	}
 	r.log().WarnContext(ctx, "collector certificate renewal failed; retrying",
 		"attempt", n, "retry_in", wait.String(), "not_after", notAfter, "error", err)
 	return wait, nil

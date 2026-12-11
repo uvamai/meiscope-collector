@@ -11,6 +11,7 @@
 package identity
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -27,6 +28,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -338,8 +341,16 @@ func readJSON(path string, v any) error {
 	return nil
 }
 
+// ErrScopeKeysChanged is returned by Replace when renewed credentials name
+// a scope-signing key that is not pinned now. Nothing is written: the
+// current identity stays as it was.
+var ErrScopeKeysChanged = errors.New("the renewal names scope-signing keys that are not pinned; the certificate was not renewed and the current identity is kept. Scope-signing keys are pinned at enrolment and a renewal may only drop one, never add or replace one: if the core really rotated its keys, enrol this collector again (docs/install.md)")
+
 // Replace checks and saves renewed credentials for key and makes them
-// current. The core URL is kept.
+// current. The core URL is kept. The scope-signing keys must equal the
+// pinned set or be a subset of it (the core may retire a key, never add
+// one): a renewal is authenticated only by TLS to the core, so it must not
+// be able to re-pin the keys that scopes are verified with.
 func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	p, err := check(key, cred)
 	if err != nil {
@@ -348,7 +359,39 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if cred.CollectorID != s.CollectorID() {
 		return fmt.Errorf("credentials: renewed for collector %s, this collector is %s", cred.CollectorID, s.CollectorID())
 	}
+	if err := keysPinned(cred.ScopeSigningKeys, s.ScopeKeys()); err != nil {
+		return err
+	}
 	return s.write(s.CoreURL(), key, cred, p)
+}
+
+// keysPinned reports ErrScopeKeysChanged, naming the key ids (never key
+// material), unless every key in got has the key id and public key of a key
+// in pinned.
+func keysPinned(got, pinned []ScopeSigningKey) error {
+	var unknown []string
+	for _, g := range got {
+		gk, gerr := base64.StdEncoding.DecodeString(g.PublicKey)
+		ok := false
+		for _, p := range pinned {
+			pk, perr := base64.StdEncoding.DecodeString(p.PublicKey)
+			if gerr == nil && perr == nil && g.KeyID == p.KeyID && bytes.Equal(gk, pk) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			unknown = append(unknown, strconv.Quote(g.KeyID))
+		}
+	}
+	if len(unknown) > 0 {
+		ids := make([]string, 0, len(pinned))
+		for _, p := range pinned {
+			ids = append(ids, strconv.Quote(p.KeyID))
+		}
+		return fmt.Errorf("%w (not pinned: %s; pinned: %s)", ErrScopeKeysChanged, strings.Join(unknown, ", "), strings.Join(ids, ", "))
+	}
+	return nil
 }
 
 // CollectorID is the collector's id at the core.

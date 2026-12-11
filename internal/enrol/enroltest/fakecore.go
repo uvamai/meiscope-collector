@@ -71,8 +71,9 @@ type Core struct {
 	redeemed map[string]bool
 	scopes   []byte // GET /scopes answer
 	now      func() time.Time
-	failNext map[string][]int // path -> statuses answered once each, in order
-	failing  map[string]int   // path -> status answered until cleared
+	failNext map[string][]int           // path -> statuses answered once each, in order
+	failing  map[string]int             // path -> status answered until cleared
+	issued   []identity.ScopeSigningKey // scope keys in later answers; nil: ScopeKeys()
 	serials  map[string][]string
 	// ClientSerials records the serial of the client certificate of each
 	// authenticated request, in order.
@@ -207,6 +208,23 @@ func (c *Core) Transport() *http.Transport { return &http.Transport{} }
 func (c *Core) ScopeKeys() []identity.ScopeSigningKey {
 	pub, _ := c.ScopeKey.Public().(ed25519.PublicKey)
 	return []identity.ScopeSigningKey{{KeyID: c.KeyID, PublicKey: base64.StdEncoding.EncodeToString(pub)}}
+}
+
+// SetIssuedScopeKeys makes later enrol and renewal answers carry keys
+// instead of ScopeKeys() (a core that rotates, or an impostor).
+func (c *Core) SetIssuedScopeKeys(keys ...identity.ScopeSigningKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.issued = keys
+}
+
+func (c *Core) issuedKeys() []identity.ScopeSigningKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.issued != nil {
+		return append([]identity.ScopeSigningKey(nil), c.issued...)
+	}
+	return c.ScopeKeys()
 }
 
 // SetScopes sets the GET /scopes answer: each payload is signed with the
@@ -413,7 +431,7 @@ func (c *Core) issue(csrPEM string) (identity.Credentials, error) {
 		CollectorID:      CollectorID,
 		CertificateChain: testpki.PEM(leaf, c.CA.Cert),
 		CABundle:         c.CAPEM(),
-		ScopeSigningKeys: c.ScopeKeys(),
+		ScopeSigningKeys: c.issuedKeys(),
 		NotAfter:         leaf.NotAfter,
 	}, nil
 }
