@@ -112,6 +112,27 @@ refused) and drops its scopes; `/healthz` keeps answering and `GET /status`
 shows `"state": "expired"`. Enrol again: stop the service, move the state
 directory away, and run `enrol` with a new token.
 
+**Scope-signing keys are pinned at enrolment, and a renewal cannot add or
+replace one.** The core's renewal answer may repeat the pinned keys or drop
+one (the core retires a key), never anything else. A renewal is
+authenticated only by TLS to the core, so letting it re-pin the keys would
+let anyone who can answer as the core (a stolen CA key or core
+certificate) sign scopes for this collector. An answer that adds or
+replaces a key is refused: the collector logs the error "collector
+certificate renewal refused: the core's answer changes the pinned
+scope-signing keys" (naming the key ids), keeps its current certificate and
+keys, and retries with back-off. If nothing changes, the certificate
+expires and the collector stops (above).
+
+**Rotating a scope-signing key therefore means re-enrolling every
+collector** (maintainers): add the new key on the core, issue new codes,
+and on each collector stop the service, move the state directory away,
+enrol and start it again. The core keeps signing with the old key until
+every collector has re-enrolled, then retires it (collectors accept that
+renewal: it only drops a key). A renewal that names a key a collector has
+not pinned is a misconfiguration or an attack: investigate it, do not work
+around it.
+
 Environment variables of an enrolled `run` (all optional):
 
 | Variable | Default | Meaning |
@@ -252,12 +273,14 @@ moves to it:
 - Everything the collector sends to whoever answers as the core: its
   observations (certificates and their bindings: public data and metadata,
   never private keys or credentials) and its renewal requests (CSRs).
-- **At the collector's next renewal, its scan scopes too.** The renewal
-  answer replaces the pinned `ca_bundle` *and* the pinned scope-signing
-  keys. An impostor that answers a renewal can therefore install its own
-  scope-signing keys and then send signed scopes, making the collector probe
-  targets of its choosing (TLS handshakes only, still within ScanPolicy).
-  Before a renewal, scopes still need the keys pinned at enrolment.
+- **At the collector's next renewal, its trust in the core.** The renewal
+  answer replaces the pinned `ca_bundle`, so an impostor that answers a
+  renewal can make the collector trust its own root from then on, and keep
+  answering as the core after the real root is fixed. It cannot change the
+  scan targets: a renewal may not add or replace the pinned scope-signing
+  keys (the collector refuses it and keeps its identity), so scopes still
+  need the keys pinned at enrolment. It can still withhold scopes (an empty
+  list stops probing) or drop keys, which only stops work.
 
 That second point is why the services must be stopped at once, not only
 re-enrolled as each site gets to it.
