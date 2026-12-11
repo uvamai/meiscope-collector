@@ -36,6 +36,14 @@ jobs:
           version: ${{ env.TASK_VERSION }}
       - name: Install nFPM
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_VERSION}
+      - name: Require the Meiscope CA bundle
+        # Enrol trusts only the CA bundle built into the package (AC-G3-14).
+        # A release without one would ship a collector that cannot enrol
+        # with Meiscope's service: refuse it. The test also checks that the
+        # bundle holds CA certificates only and matches its reviewed pin.
+        env:
+          MEISCOPE_REQUIRE_CA_BUNDLE: "1"
+        run: go test -count=1 -run '^TestBuiltInBundle$' ./internal/cabundle
       - name: Build binaries and packages
         run: |
           task build
@@ -47,6 +55,8 @@ jobs:
           cp bin/linux_arm64/meiscope-collector       release/meiscope-collector_linux_arm64
           cp bin/windows_amd64/meiscope-collector.exe release/meiscope-collector_windows_amd64.exe
           cp dist/*.deb dist/*.rpm release/
+          # The CA bundle built into this release, for the operator's checks.
+          cp internal/cabundle/meiscope-collector-ca.pem release/
           # GitHub stores a "~" in an asset name as "."; nFPM writes a
           # pre-release as 0.3.0~rc1. Rename here, so SHA256SUMS and the
           # signatures name the files as they are downloaded.
@@ -162,6 +172,10 @@ jobs:
 
   image:
     name: container image
+    # Behind the build job and its "Require the Meiscope CA bundle" step, as
+    # every other artefact: no image is built, pushed or signed without the
+    # bundle.
+    needs: [build]
     runs-on: ubuntu-latest
     environment: release
     permissions:

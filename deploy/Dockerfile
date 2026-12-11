@@ -37,6 +37,9 @@ LABEL org.opencontainers.image.source="https://github.com/uvamai/meiscope-collec
       org.opencontainers.image.authors="hello@meiscope.cloud" \
       org.opencontainers.image.title="meiscope-collector"
 COPY --from=build /out/meiscope-collector /usr/bin/meiscope-collector
+# The Meiscope CA bundle, as in the deb and rpm: the binary carries the same
+# bytes built in; this copy is for checks (docs/install.md).
+COPY internal/cabundle/meiscope-collector-ca.pem /usr/share/meiscope-collector/meiscope-collector-ca.pem
 # The enrolled identity (MEISCOPE_STATE_DIR); mount a volume here.
 COPY --from=build --chown=65532:65532 /out/state /var/lib/meiscope-collector
 # Inside a container the health endpoint listens on all interfaces so the
