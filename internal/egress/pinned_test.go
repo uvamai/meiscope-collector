@@ -128,3 +128,25 @@ func TestPinnedPEMAndFileOverride(t *testing.T) {
 		t.Fatal("a built-in bundle without certificates was accepted")
 	}
 }
+
+// A pinned bundle, from a file or built in, must hold CA certificates only
+// (cabundle.Check); the unpinned, additive MEISCOPE_CA_BUNDLE of later calls
+// is unchanged.
+func TestPinnedBundleIsChecked(t *testing.T) {
+	now := time.Now()
+	ca := testpki.NewRoot(t, "pinned CA", now)
+	leaf, _ := ca.Issue(t, testpki.LeafTemplate("core.test", now, time.Hour, "core.test"))
+	leafFile := filepath.Join(t.TempDir(), "leaf.pem")
+	if err := os.WriteFile(leafFile, []byte(testpki.PEM(leaf)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := egress.Transport(egress.Config{CABundle: leafFile}, nil, egress.Options{PinnedOnly: true}); err == nil {
+		t.Error("pinned: a leaf certificate file was accepted as the bundle")
+	}
+	if _, err := egress.Transport(egress.Config{}, nil, egress.Options{PinnedOnly: true, PinnedPEM: []byte(testpki.PEM(ca.Cert, leaf))}); err == nil {
+		t.Error("pinned: a built-in bundle with a leaf was accepted")
+	}
+	if _, err := egress.Transport(egress.Config{CABundle: leafFile}, nil, egress.Options{}); err != nil {
+		t.Errorf("unpinned: %v", err)
+	}
+}

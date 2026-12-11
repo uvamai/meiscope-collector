@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 )
 
@@ -97,6 +98,14 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 			var err error
 			if pem, err = os.ReadFile(filepath.Clean(cfg.CABundle)); err != nil {
 				return nil, fmt.Errorf("CA bundle: %w", err)
+			}
+		}
+		// A pinned bundle, built in or from a file, holds CA certificates
+		// only: AppendCertsFromPEM alone would skip a private-key block and
+		// take a leaf certificate as a root.
+		if opts.PinnedOnly {
+			if err := cabundle.Check(pem); err != nil {
+				return nil, fmt.Errorf("%s: %w", what, err)
 			}
 		}
 		if !pool.AppendCertsFromPEM(pem) {

@@ -40,28 +40,34 @@ func SHA256(b []byte) string {
 // certificate that may sign certificates, and nothing else: any other block
 // (a private key above all) or stray text is refused.
 func Check(b []byte) error {
+	_, err := Parse(b)
+	return err
+}
+
+// Parse applies Check's rules and returns the certificates in order.
+func Parse(b []byte) ([]*x509.Certificate, error) {
 	rest := bytes.TrimSpace(b)
 	if len(rest) == 0 {
-		return errors.New("the CA bundle is empty")
+		return nil, errors.New("the CA bundle is empty")
 	}
-	n := 0
+	var certs []*x509.Certificate
 	for len(rest) > 0 {
 		blk, r := pem.Decode(rest)
 		if blk == nil {
-			return errors.New("the CA bundle holds text that is not a PEM block")
+			return nil, errors.New("the CA bundle holds text that is not a PEM block")
 		}
 		if blk.Type != "CERTIFICATE" {
-			return fmt.Errorf("the CA bundle holds a %q block: only CERTIFICATE blocks are allowed", blk.Type)
+			return nil, fmt.Errorf("the CA bundle holds a %q block: only CERTIFICATE blocks are allowed", blk.Type)
 		}
 		c, err := x509.ParseCertificate(blk.Bytes)
 		if err != nil {
-			return fmt.Errorf("the CA bundle's certificate %d: %w", n+1, err)
+			return nil, fmt.Errorf("the CA bundle's certificate %d: %w", len(certs)+1, err)
 		}
 		if !c.IsCA || c.KeyUsage&x509.KeyUsageCertSign == 0 {
-			return fmt.Errorf("the CA bundle's certificate %d (%s) is not a CA certificate", n+1, c.Subject)
+			return nil, fmt.Errorf("the CA bundle's certificate %d (%s) is not a CA certificate", len(certs)+1, c.Subject)
 		}
-		n++
+		certs = append(certs, c)
 		rest = bytes.TrimSpace(r)
 	}
-	return nil
+	return certs, nil
 }
