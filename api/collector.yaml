@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.9.0
+  version: 0.10.0
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -10,6 +10,13 @@ info:
     which identifies its tenant and collector record; no request body names a
     tenant. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.10.0 (V1-30, ONB-V1 design.md r5 §5.4; Board item B1, breaking): the
+    enrolment request carries the collector's configured name and its
+    platform (os, arch, package, version), both required. A code is bound to
+    tenant + collector name + device type + arch, and every refusal after
+    the token is recognised is a generic 403 enrolment_refused (the reason
+    is shown to the tenant admin and audited, never to the installer).
+    Collectors before v0.4.0 cannot enrol with v1 codes.
     0.9.0 (D1b, additive): collector enrolment, certificate renewal and
     signed scope delivery; local-store observations (O-07: target kinds
     store and file, adapter evidence), rebased from the collector's
@@ -57,6 +64,11 @@ paths:
         invalid, expired or used token is 401 whatever the reason (the reason
         is in the tenant's audit log). A refused CSR or a failed issuance
         leaves the token unused. Every redemption and refusal is audited.
+        From 0.10.0 the token is a code Meiscope issued for one approved
+        collector request. The request names the collector, its device type
+        and its architecture; a name, os, arch or package that differs is
+        403 enrolment_refused, the code stays usable, and the fifth refusal
+        burns it.
       tags: [enrolment]
       requestBody:
         required: true
@@ -79,6 +91,12 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "401":
           description: The token is invalid, expired or already used.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: The device doesn't match the approved request (name, os, arch or package), or it enrols from a source address the request does not list; code enrolment_refused. No detail is given here.
           content:
             application/json:
               schema:
@@ -139,6 +157,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "413":
           description: The body exceeds 64 KiB.
           content:
@@ -177,6 +201,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "500":
           description: The scopes could not be read; retry with backoff.
           content:
@@ -206,6 +236,12 @@ paths:
                 $ref: "#/components/schemas/OwnedDomainList"
         "401":
           description: The collector is not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
           content:
             application/json:
               schema:
@@ -263,6 +299,12 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "401":
           description: The collector is not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
           content:
             application/json:
               schema:
@@ -679,18 +721,43 @@ components:
     EnrolmentRequest:
       type: object
       additionalProperties: false
-      required: [token, csr]
+      required: [token, csr, name, platform]
       properties:
         token:
           type: string
           minLength: 1
           maxLength: 200
           description: The one-time enrolment token (mse1_...).
+        name:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          description: The collector's configured name; it must equal the approved request's collector name.
+        platform:
+          $ref: "#/components/schemas/EnrolmentPlatform"
         csr:
           type: string
           minLength: 1
           maxLength: 16384
           description: PKCS#10 certificate signing request, PEM (one CERTIFICATE REQUEST block).
+    EnrolmentPlatform:
+      type: object
+      additionalProperties: false
+      required: [os, arch, package, version]
+      description: What the collector was built for (build-time values, set by the package build).
+      properties:
+        os:
+          type: string
+          enum: [linux]
+        arch:
+          type: string
+          enum: [amd64, arm64]
+        package:
+          type: string
+          enum: [deb, rpm, container]
+        version:
+          type: string
+          maxLength: 40
+          description: The collector's semantic version.
     CertificateRenewalRequest:
       type: object
       additionalProperties: false

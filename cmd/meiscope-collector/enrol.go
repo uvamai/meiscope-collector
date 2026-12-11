@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
@@ -86,10 +87,12 @@ type enrolDeps struct {
 	creds func(getenv func(string) string) credential.Source
 	// platform reports the build's os, arch, package and version.
 	platform func() enrol.Platform
+	// caBundle is the Meiscope CA bundle built into the package.
+	caBundle func() []byte
 }
 
 func defaultEnrolDeps() enrolDeps {
-	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform}
+	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM}
 }
 
 func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps enrolDeps) error {
@@ -98,6 +101,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	token := fs.String("token", "", "one-time enrolment token issued by the core (prefer --token-file: arguments are visible to other users)")
 	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
 	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
+	caFlag := fs.String("ca-bundle", "", "PEM file of the CA to trust for enrolment instead of the Meiscope CA bundle built into the package (default: MEISCOPE_CA_BUNDLE, else the built-in bundle); only for a core that is not Meiscope's own service")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -142,13 +146,18 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 	}
 
-	// First contact: the core's server certificate is verified against
-	// MEISCOPE_CA_BUNDLE (the Meiscope CA, saved from the portal) and nothing
-	// else; the system roots are not trusted and a missing bundle is refused
-	// before any request (AC-G3-14). Every later call trusts only the CA
-	// bundle pinned at enrolment.
+	// First contact: the core's server certificate is verified against one
+	// CA bundle and nothing else; the system roots are not trusted and no
+	// bundle is refused before any request (AC-G3-14). The bundle is
+	// --ca-bundle, else MEISCOPE_CA_BUNDLE, else the Meiscope CA bundle built
+	// into the package; a file replaces the built-in bundle, it is never
+	// added to it. Every later call trusts only the CA bundle pinned at
+	// enrolment.
 	ecfg := egress.LoadConfig(getenv)
-	tr, err := egress.Transport(ecfg, deps.creds(getenv), egress.Options{PinnedOnly: true})
+	if f := strings.TrimSpace(*caFlag); f != "" {
+		ecfg.CABundle = f
+	}
+	tr, err := egress.Transport(ecfg, deps.creds(getenv), egress.Options{PinnedOnly: true, PinnedPEM: deps.caBundle()})
 	if err != nil {
 		return err
 	}

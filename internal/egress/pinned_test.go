@@ -91,3 +91,40 @@ func TestPinnedChild(t *testing.T) {
 		}
 	}
 }
+
+// PinnedPEM (the built-in bundle) is trusted when no bundle file is given,
+// and a bundle file replaces it rather than adding to it.
+func TestPinnedPEMAndFileOverride(t *testing.T) {
+	now := time.Now()
+	builtIn := testpki.NewRoot(t, "built-in CA", now)
+	other := testpki.NewRoot(t, "other CA", now)
+	leaf, key := builtIn.Issue(t, testpki.LeafTemplate("core.test", now.Add(-time.Hour), 24*time.Hour, "127.0.0.1"))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{testpki.TLSCertificate(leaf, key)}}
+	srv.StartTLS()
+	defer srv.Close()
+	otherFile := filepath.Join(t.TempDir(), "other.pem")
+	if err := os.WriteFile(otherFile, []byte(testpki.PEM(other.Cert)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	get := func(cfg egress.Config, pem []byte) error {
+		tr, err := egress.Transport(cfg, nil, egress.Options{PinnedOnly: true, PinnedPEM: pem})
+		if err != nil {
+			return err
+		}
+		resp, err := egress.Client(tr, 0).Get(srv.URL)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	if err := get(egress.Config{}, []byte(testpki.PEM(builtIn.Cert))); err != nil {
+		t.Fatalf("built-in bundle refused its own core: %v", err)
+	}
+	if err := get(egress.Config{CABundle: otherFile}, []byte(testpki.PEM(builtIn.Cert))); err == nil {
+		t.Fatal("a bundle file was added to the built-in bundle instead of replacing it")
+	}
+	if _, err := egress.Transport(egress.Config{}, nil, egress.Options{PinnedOnly: true, PinnedPEM: []byte("not pem")}); err == nil {
+		t.Fatal("a built-in bundle without certificates was accepted")
+	}
+}

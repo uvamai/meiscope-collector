@@ -1,5 +1,5 @@
 // Package enrol is the collector's client of the core's enrolment surface
-// (collector contract 0.9.0): POST /collector/v1/enrol, which redeems a
+// (collector contract 0.10.0): POST /collector/v1/enrol, which redeems a
 // one-time token for a client certificate, and POST /collector/v1/certificate,
 // which renews it over mTLS. Only a CSR is ever sent; the private key stays
 // on the host. The token is a credential: it is never logged or returned in
