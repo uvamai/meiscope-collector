@@ -273,12 +273,14 @@ moves to it:
 - Everything the collector sends to whoever answers as the core: its
   observations (certificates and their bindings: public data and metadata,
   never private keys or credentials) and its renewal requests (CSRs).
-- **At the collector's next renewal, its scan scopes too.** The renewal
-  answer replaces the pinned `ca_bundle` *and* the pinned scope-signing
-  keys. An impostor that answers a renewal can therefore install its own
-  scope-signing keys and then send signed scopes, making the collector probe
-  targets of its choosing (TLS handshakes only, still within ScanPolicy).
-  Before a renewal, scopes still need the keys pinned at enrolment.
+- **At the collector's next renewal, its trust in the core.** The renewal
+  answer replaces the pinned `ca_bundle`, so an impostor that answers a
+  renewal can make the collector trust its own root from then on, and keep
+  answering as the core after the real root is fixed. It cannot change the
+  scan targets: a renewal may not add or replace the pinned scope-signing
+  keys (the collector refuses it and keeps its identity), so scopes still
+  need the keys pinned at enrolment. It can still withhold scopes (an empty
+  list stops probing) or drop keys, which only stops work.
 
 That second point is why the services must be stopped at once, not only
 re-enrolled as each site gets to it.
