@@ -172,6 +172,10 @@ jobs:
 
   image:
     name: container image
+    # Behind the build job and its "Require the Meiscope CA bundle" step, as
+    # every other artefact: no image is built, pushed or signed without the
+    # bundle.
+    needs: [build]
     runs-on: ubuntu-latest
     environment: release
     permissions:
