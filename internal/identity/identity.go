@@ -90,6 +90,11 @@ func CSR(key crypto.Signer) (string, error) {
 type Store struct {
 	dir string
 
+	// replaceMu makes Replace one critical section: the pinned keys it
+	// checks against are the ones current when it writes, and the files on
+	// disk and the identity in memory come from the same call.
+	replaceMu sync.Mutex
+
 	mu    sync.RWMutex
 	gen   uint64
 	id    string
@@ -356,6 +361,8 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if err != nil {
 		return err
 	}
+	s.replaceMu.Lock()
+	defer s.replaceMu.Unlock()
 	if cred.CollectorID != s.CollectorID() {
 		return fmt.Errorf("credentials: renewed for collector %s, this collector is %s", cred.CollectorID, s.CollectorID())
 	}

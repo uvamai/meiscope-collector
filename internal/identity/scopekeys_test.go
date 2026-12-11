@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,5 +161,61 @@ func TestReplaceCannotReAddARetiredKey(t *testing.T) {
 	k2, c2 := creds(t, ca, a, b)
 	if err := s.Replace(k2, c2); !errors.Is(err, identity.ErrScopeKeysChanged) {
 		t.Fatalf("re-added a retired key: %v", err)
+	}
+}
+
+// Concurrent renewals are checked and written one at a time (Sentinel
+// Low-1 on #31): a renewal that retires key-b and a stale one that keeps
+// both must end with key-b retired, whichever runs first, and the identity
+// in memory must be the one on disk.
+func TestConcurrentReplaceIsOneCriticalSection(t *testing.T) {
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	a, b := scopeKey(t, "key-a"), scopeKey(t, "key-b")
+	for i := range 100 {
+		dir := filepath.Join(t.TempDir(), "state")
+		k0, c0 := creds(t, ca, a, b)
+		s, err := identity.Save(dir, "https://core.example", k0, c0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kRetire, cRetire := creds(t, ca, a)
+		kKeep, cKeep := creds(t, ca, a, b)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		var errRetire, errKeep error
+		wg.Add(2)
+		go func() { defer wg.Done(); <-start; errRetire = s.Replace(kRetire, cRetire) }()
+		go func() { defer wg.Done(); <-start; errKeep = s.Replace(kKeep, cKeep) }()
+		close(start)
+		wg.Wait()
+		if errRetire != nil {
+			t.Fatalf("run %d: retiring a key was refused: %v", i, errRetire)
+		}
+		if errKeep != nil && !errors.Is(errKeep, identity.ErrScopeKeysChanged) {
+			t.Fatalf("run %d: keep-both failed otherwise: %v", i, errKeep)
+		}
+		if got := s.ScopeKeys(); !reflect.DeepEqual(got, []identity.ScopeSigningKey{a}) {
+			t.Fatalf("run %d: pinned keys %v after both renewals, want only key-a (keep-both err %v)", i, got, errKeep)
+		}
+		re, err := identity.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(re.ScopeKeys(), s.ScopeKeys()) || !re.NotAfter().Equal(s.NotAfter()) {
+			t.Fatalf("run %d: the identity on disk is not the one in memory", i)
+		}
+		// Either order ends with the retiring renewal written last.
+		pemBytes := stateFiles(t, dir)["identity.pem"]
+		pair, err := tls.X509KeyPair(pemBytes, pemBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !kRetire.Public().(interface{ Equal(crypto.PublicKey) bool }).Equal(leaf.PublicKey) {
+			t.Fatalf("run %d: identity.pem is not the retiring renewal's", i)
+		}
 	}
 }
