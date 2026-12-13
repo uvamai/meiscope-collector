@@ -322,6 +322,19 @@ Outbound HTTPS to the core only, on the port in `MEISCOPE_CORE_URL`: for
 Meiscope's service that is **TCP 8443** to `collector.meiscope.cloud`
 (`MEISCOPE_CORE_URL=https://collector.meiscope.cloud:8443`), not 443. A
 self-hosted core uses the port in its own URL (443 when the URL has none).
+
+For Meiscope's service, two more things decide whether the connection gets
+through:
+
+- **IPv4 only.** Port 8443 is served on the service's public IPv4 address
+  only, never on IPv6, so the collector host needs an outbound IPv4 route.
+- **Approved source addresses only.** Port 8443 accepts connections only from
+  the public source addresses filed with an approved collector request (from
+  the moment its enrolment code is issued, while the collector is enrolled or
+  active). Give the address your traffic leaves from, after any NAT or proxy.
+  The core's firewall picks up a change within about a minute. From any other
+  address the connection times out; it is not refused with an error.
+
 No inbound ports are required; the
 health endpoint listens on loopback by default. Behind a proxy, see
 "Proxy" below. The only optional listener is the log-push receiver, which is
