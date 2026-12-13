@@ -49,7 +49,7 @@ lifetime with a new key.
 
 | Variable | Meaning |
 |---|---|
-| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…` |
+| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network") |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`) |
@@ -318,7 +318,11 @@ builds are for pilots only.
 
 ## Network
 
-Outbound HTTPS (443) to the core only. No inbound ports are required; the
+Outbound HTTPS to the core only, on the port in `MEISCOPE_CORE_URL`: for
+Meiscope's service that is **TCP 8443** to `collector.meiscope.cloud`
+(`MEISCOPE_CORE_URL=https://collector.meiscope.cloud:8443`), not 443. A
+self-hosted core uses the port in its own URL (443 when the URL has none).
+No inbound ports are required; the
 health endpoint listens on loopback by default. Behind a proxy, see
 "Proxy" below. The only optional listener is the log-push receiver, which is
 off by default (see "Log-push receiver").
