@@ -73,10 +73,33 @@ var (
 
 const certColumns = "common_name, subject, issuer, ca, self_signed, not_valid_before, not_valid_after, signing_algorithm, key_algorithm, key_strength, subject_key_id, authority_key_id, sha1, path, serial"
 
+// likeEscape is the ESCAPE character every LIKE pattern this package builds
+// uses. '!' was picked because ValidateWindowsRoot's folder-name character
+// set never allows it, and none of the hardcoded root templates (which use
+// an unescaped '%' on purpose, as a one-directory wildcard) contain it
+// either, so adding the clause never changes what an existing pattern
+// matches.
+const likeEscape = "!"
+
+// escapeLikeLiteral escapes the LIKE metacharacters '_' and '%', and the
+// escape character itself, in literal text before it is placed into a LIKE
+// pattern (FS-4). A customer-approved folder name may contain '_', which is
+// as much a LIKE wildcard as '%': left unescaped, an approved
+// "key_store" also matches the sibling "key0store" or "keyXstore", folders
+// that were never named, approved or run through the deny list. Only ever
+// call this on literal, non-wildcard text: it must not be applied to a '%'
+// that is meant as a wildcard (the per-depth suffixes patterns() adds, or
+// the version-number wildcard baked into a few of the hardcoded default
+// roots), which this package never calls it on.
+func escapeLikeLiteral(s string) string {
+	r := strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_")
+	return r.Replace(s)
+}
+
 func likeAny(col string, pats []string) string {
 	parts := make([]string, len(pats))
 	for i, p := range pats {
-		parts[i] = col + " LIKE '" + p + "'"
+		parts[i] = col + " LIKE '" + p + "' ESCAPE '" + likeEscape + "'"
 	}
 	return strings.Join(parts, " OR ")
 }
@@ -84,7 +107,7 @@ func likeAny(col string, pats []string) string {
 func extCondition() string {
 	parts := make([]string, len(keystoreExtensions))
 	for i, e := range keystoreExtensions {
-		parts[i] = "f.filename LIKE '%." + e + "'"
+		parts[i] = "f.filename LIKE '%." + e + "' ESCAPE '" + likeEscape + "'"
 	}
 	return "(" + strings.Join(parts, " OR ") + ")"
 }
@@ -92,7 +115,7 @@ func extCondition() string {
 func keystoreQuery(roots, excluded []string, l Limits) string {
 	notExcluded := make([]string, len(excluded))
 	for i, p := range excluded {
-		notExcluded[i] = "f.path NOT LIKE '" + p + "'"
+		notExcluded[i] = "f.path NOT LIKE '" + p + "' ESCAPE '" + likeEscape + "'"
 	}
 	return "SELECT f.path, f.size, f.mtime, f.uid, f.mode, h.sha256 FROM file f JOIN hash h ON h.path = f.path WHERE (" +
 		likeAny("f.path", roots) + ") AND " + strings.Join(notExcluded, " AND ") +

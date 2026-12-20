@@ -118,6 +118,38 @@ func TestExtraWindowsRootsAddQueries(t *testing.T) {
 	}
 }
 
+// FS-4: an approved folder name containing '_' (a LIKE metacharacter,
+// allowed by ValidateWindowsRoot) must only ever match that literal folder,
+// never a sibling differing by one character in that position.
+func TestExtraRootUnderscoreIsEscaped(t *testing.T) {
+	l := osquery.DefaultLimits()
+	l.ExtraWindowsRoots = []string{`C:\Apps\key_store`}
+	qs := windowsFileQueries(t, l)
+	var keystoreSQL, countsSQL string
+	for _, q := range qs {
+		switch q.Name {
+		case osquery.WindowsKeystoreQuery("extra1"):
+			keystoreSQL = q.SQL
+		case osquery.WindowsCountsQuery("extra1"):
+			countsSQL = q.SQL
+		}
+	}
+	for name, sql := range map[string]string{"keystore": keystoreSQL, "counts": countsSQL} {
+		if sql == "" {
+			t.Fatalf("%s: no query generated for extra1", name)
+		}
+		if !strings.Contains(sql, `key!_store`) {
+			t.Errorf("%s: underscore not escaped: %s", name, sql)
+		}
+		if strings.Contains(sql, `key_store\`) || strings.Contains(sql, `key_store'`) {
+			t.Errorf("%s: an unescaped literal underscore reached the pattern: %s", name, sql)
+		}
+		if !strings.Contains(sql, `LIKE 'C:\Apps\key!_store\%' ESCAPE '!'`) {
+			t.Errorf("%s: pattern lacks the escape clause: %s", name, sql)
+		}
+	}
+}
+
 func TestValidateWindowsRoot(t *testing.T) {
 	good := []string{
 		`D:\Apps\tls`, `D:\Apps\tls\`, `E:\Data\My App (x)\certs_2026`, `C:\Program Files\Contoso\ssl`,

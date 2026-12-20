@@ -36,11 +36,14 @@ var defaultWindowsRoots = []windowsRoot{
 }
 
 // windowsRoots returns the default roots followed by the extra ones, which
-// are named extra1, extra2, ... in the order given.
+// are named extra1, extra2, ... in the order given. An extra root's base is
+// escaped (FS-4) because, unlike the hardcoded default roots, it is
+// customer-supplied literal text that ValidateWindowsRoot allows to contain
+// '_', a LIKE metacharacter it must only ever match literally.
 func windowsRoots(extra []string) []windowsRoot {
 	out := append([]windowsRoot(nil), defaultWindowsRoots...)
 	for i, p := range extra {
-		out = append(out, windowsRoot{id: "extra" + strconv.Itoa(i+1), base: strings.TrimRight(p, `\`)})
+		out = append(out, windowsRoot{id: "extra" + strconv.Itoa(i+1), base: escapeLikeLiteral(strings.TrimRight(p, `\`))})
 	}
 	return out
 }
