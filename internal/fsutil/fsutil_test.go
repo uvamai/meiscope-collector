@@ -50,6 +50,37 @@ func TestWriteFileAtomicErrors(t *testing.T) {
 	}
 }
 
+// FS-15: after a successful rename, WriteFileAtomic must also fsync the
+// containing directory, and a failure doing so must be reported (the data
+// is already renamed into place by then, so this only affects whether the
+// caller is told the crash-durability guarantee held).
+func TestWriteFileAtomicSyncsTheDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	oldSyncDir := syncDir
+	defer func() { syncDir = oldSyncDir }()
+
+	var got string
+	syncDir = func(d string) error { got = d; return nil }
+	if err := WriteFileAtomic(path, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got != dir {
+		t.Fatalf("syncDir called with %q, want %q", got, dir)
+	}
+
+	syncDir = func(string) error { return os.ErrInvalid }
+	if err := WriteFileAtomic(path, []byte("y")); err == nil {
+		t.Fatal("a failed directory sync was ignored")
+	}
+	// The rename already happened before the directory sync is attempted,
+	// so the new content is on disk even though the call reports an error.
+	b, err := os.ReadFile(path) //nolint:gosec // test-only, synthetic value
+	if err != nil || string(b) != "y" {
+		t.Fatalf("read %q, %v", b, err)
+	}
+}
+
 func TestWriteFileAtomicInjectedFailures(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f")
