@@ -73,33 +73,42 @@ var (
 
 const certColumns = "common_name, subject, issuer, ca, self_signed, not_valid_before, not_valid_after, signing_algorithm, key_algorithm, key_strength, subject_key_id, authority_key_id, sha1, path, serial"
 
-// likeEscape is the ESCAPE character every LIKE pattern this package builds
-// uses. '!' was picked because ValidateWindowsRoot's folder-name character
-// set never allows it, and none of the hardcoded root templates (which use
-// an unescaped '%' on purpose, as a one-directory wildcard) contain it
-// either, so adding the clause never changes what an existing pattern
-// matches.
+// likeEscape is the ESCAPE character the boundary clause below uses. '!'
+// was picked because ValidateWindowsRoot's folder-name character set never
+// allows it, so adding the clause never changes what a validated root's own
+// text means.
 const likeEscape = "!"
 
 // escapeLikeLiteral escapes the LIKE metacharacters '_' and '%', and the
-// escape character itself, in literal text before it is placed into a LIKE
-// pattern (FS-4). A customer-approved folder name may contain '_', which is
-// as much a LIKE wildcard as '%': left unescaped, an approved
+// escape character itself, in literal text before it is placed into the
+// boundary clause keystoreQuery and countsQuery AND onto a customer root's
+// query (FS-4). A customer-approved folder name may contain '_', which is
+// as much a LIKE wildcard as '%': left unescaped anywhere, an approved
 // "key_store" also matches the sibling "key0store" or "keyXstore", folders
-// that were never named, approved or run through the deny list. Only ever
-// call this on literal, non-wildcard text: it must not be applied to a '%'
-// that is meant as a wildcard (the per-depth suffixes patterns() adds, or
-// the version-number wildcard baked into a few of the hardcoded default
-// roots), which this package never calls it on.
+// that were never named, approved or run through the deny list.
+//
+// This must only ever go into the boundary clause, never into likeAny's own
+// patterns (the ones that tell osquery which directories to walk): a real
+// osqueryi 5.12.1 refuses to run the file/hash virtual tables' query at all
+// once their path/directory LIKE constraint carries an ESCAPE clause ("Table
+// file was queried without a required column in the WHERE clause" — SQLite
+// only offers a plain, no-ESCAPE LIKE to a virtual table's xBestIndex as a
+// usable constraint). That is what broke every Windows keystore query in CI
+// when FS-4's first attempt escaped those patterns directly; see
+// windowsRoots' doc comment.
 func escapeLikeLiteral(s string) string {
 	r := strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_")
 	return r.Replace(s)
 }
 
+// likeAny builds the walk-driving LIKE clause osquery's file/hash virtual
+// tables require: plain LIKE, no ESCAPE, so SQLite still offers it to the
+// table as the constraint that picks which directories to actually read
+// from disk (see escapeLikeLiteral's doc comment).
 func likeAny(col string, pats []string) string {
 	parts := make([]string, len(pats))
 	for i, p := range pats {
-		parts[i] = col + " LIKE '" + p + "' ESCAPE '" + likeEscape + "'"
+		parts[i] = col + " LIKE '" + p + "'"
 	}
 	return strings.Join(parts, " OR ")
 }
@@ -107,18 +116,35 @@ func likeAny(col string, pats []string) string {
 func extCondition() string {
 	parts := make([]string, len(keystoreExtensions))
 	for i, e := range keystoreExtensions {
-		parts[i] = "f.filename LIKE '%." + e + "' ESCAPE '" + likeEscape + "'"
+		parts[i] = "f.filename LIKE '%." + e + "'"
 	}
 	return "(" + strings.Join(parts, " OR ") + ")"
 }
 
-func keystoreQuery(roots, excluded []string, l Limits) string {
+// rootBoundary returns the extra AND condition that keeps a customer root
+// containing '_' from also matching an unapproved sibling folder in the
+// rows a query actually returns (FS-4), or "" for a default root (boundary
+// == ""), which needs none. It is independent of likeAny's own patterns, so
+// it never affects whether osquery recognizes those as a usable directory-walk
+// constraint: osquery may still candidate-walk a sibling directory that
+// likeAny's unescaped '_' also matches (no worse than before this root
+// existed - it only widens what's walked on the host itself, never what a
+// query returns), but every row this clause doesn't match is discarded
+// before any result is produced.
+func rootBoundary(col, boundary string) string {
+	if boundary == "" {
+		return ""
+	}
+	return " AND " + col + " LIKE '" + boundary + "' ESCAPE '" + likeEscape + "'"
+}
+
+func keystoreQuery(roots, excluded []string, boundary string, l Limits) string {
 	notExcluded := make([]string, len(excluded))
 	for i, p := range excluded {
-		notExcluded[i] = "f.path NOT LIKE '" + p + "' ESCAPE '" + likeEscape + "'"
+		notExcluded[i] = "f.path NOT LIKE '" + p + "'"
 	}
 	return "SELECT f.path, f.size, f.mtime, f.uid, f.mode, h.sha256 FROM file f JOIN hash h ON h.path = f.path WHERE (" +
-		likeAny("f.path", roots) + ") AND " + strings.Join(notExcluded, " AND ") +
+		likeAny("f.path", roots) + ")" + rootBoundary("f.path", boundary) + " AND " + strings.Join(notExcluded, " AND ") +
 		" AND f.type = 'regular' AND " + extCondition() +
 		" AND f.size <= " + strconv.FormatInt(l.MaxFileBytes, 10) +
 		" ORDER BY f.path LIMIT " + strconv.Itoa(l.MaxFiles) + ";"
@@ -128,13 +154,13 @@ func keystoreQuery(roots, excluded []string, l Limits) string {
 // leaves out, so every run can report them: excluded (in an excluded
 // directory), oversize (above the size limit) and eligible (within it; more
 // than the file limit means the rest were skipped by the limit).
-func countsQuery(roots, excluded []string, l Limits) string {
+func countsQuery(roots, excluded []string, boundary string, l Limits) string {
 	ex := "(" + likeAny("f.path", excluded) + ")"
 	limit := strconv.FormatInt(l.MaxFileBytes, 10)
 	return "SELECT COALESCE(SUM(CASE WHEN " + ex + " THEN 1 ELSE 0 END), 0) AS excluded, " +
 		"COALESCE(SUM(CASE WHEN NOT " + ex + " AND f.size > " + limit + " THEN 1 ELSE 0 END), 0) AS oversize, " +
 		"COALESCE(SUM(CASE WHEN NOT " + ex + " AND f.size <= " + limit + " THEN 1 ELSE 0 END), 0) AS eligible " +
-		"FROM file f WHERE (" + likeAny("f.path", roots) + ") AND f.type = 'regular' AND " + extCondition() + ";"
+		"FROM file f WHERE (" + likeAny("f.path", roots) + ")" + rootBoundary("f.path", boundary) + " AND f.type = 'regular' AND " + extCondition() + ";"
 }
 
 // PackQuery is one query of the pack.
@@ -169,22 +195,22 @@ func Pack(l Limits) ([]PackQuery, error) {
 		pats := r.patterns()
 		qs = append(qs,
 			PackQuery{
-				WindowsKeystoreQuery(r.id), "windows", keystoreQuery(pats, windowsExcluded, l),
+				WindowsKeystoreQuery(r.id), "windows", keystoreQuery(pats, windowsExcluded, r.boundary, l),
 				"Meiscope: path, size, mtime, owner, mode and SHA-256 of keystore files (*.jks, *.p12, *.pfx, *.pem, *.kdb) in " + r.base + ", " + depth + "." + caps + " Container data directories excluded.",
 			},
 			PackQuery{
-				WindowsCountsQuery(r.id), "windows", countsQuery(pats, windowsExcluded, l),
+				WindowsCountsQuery(r.id), "windows", countsQuery(pats, windowsExcluded, r.boundary, l),
 				"Meiscope: counts of keystore files in " + r.base + " left out of the keystores query (excluded directories, over the size limit, over the file limit), so every run can report them.",
 			},
 		)
 	}
 	return append(qs,
 		PackQuery{
-			QueryKeystoresPosix, "posix", keystoreQuery(posixRoots, posixExcluded, l),
+			QueryKeystoresPosix, "posix", keystoreQuery(posixRoots, posixExcluded, "", l),
 			"Meiscope: path, size, mtime, owner, mode and SHA-256 of keystore files (*.jks, *.p12, *.pfx, *.pem, *.kdb)." + caps + " System trust-store directories (read by the certificates query) and container root filesystems excluded.",
 		},
 		PackQuery{
-			QueryKeystoreCountsPosix, "posix", countsQuery(posixRoots, posixExcluded, l),
+			QueryKeystoreCountsPosix, "posix", countsQuery(posixRoots, posixExcluded, "", l),
 			"Meiscope: counts of keystore files left out of the keystores query (excluded directories, over the size limit, over the file limit), so every run can report them.",
 		},
 	), nil

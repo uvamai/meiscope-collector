@@ -120,7 +120,13 @@ func TestExtraWindowsRootsAddQueries(t *testing.T) {
 
 // FS-4: an approved folder name containing '_' (a LIKE metacharacter,
 // allowed by ValidateWindowsRoot) must only ever match that literal folder,
-// never a sibling differing by one character in that position.
+// never a sibling differing by one character in that position — but the
+// walk-driving pattern osquery's file/hash virtual tables require a plain,
+// no-ESCAPE LIKE clause for (see pack.go's likeAny/escapeLikeLiteral doc
+// comments; this was confirmed against a real osqueryi 5.12.1, not assumed)
+// must stay exactly as it would for a default root, carrying the '_'
+// unescaped. A second, escaped boundary clause is ANDed on separately to
+// keep an unapproved sibling out of the rows actually returned.
 func TestExtraRootUnderscoreIsEscaped(t *testing.T) {
 	l := osquery.DefaultLimits()
 	l.ExtraWindowsRoots = []string{`C:\Apps\key_store`}
@@ -138,14 +144,31 @@ func TestExtraRootUnderscoreIsEscaped(t *testing.T) {
 		if sql == "" {
 			t.Fatalf("%s: no query generated for extra1", name)
 		}
-		if !strings.Contains(sql, `key!_store`) {
-			t.Errorf("%s: underscore not escaped: %s", name, sql)
+		// The walk-driving clause: unescaped, no ESCAPE keyword at all, one
+		// plain LIKE per depth, same shape as a default root's.
+		if !strings.Contains(sql, `f.path LIKE 'C:\Apps\key_store\%'`) {
+			t.Errorf("%s: the walk-driving pattern must keep the literal underscore, unescaped: %s", name, sql)
 		}
-		if strings.Contains(sql, `key_store\`) || strings.Contains(sql, `key_store'`) {
-			t.Errorf("%s: an unescaped literal underscore reached the pattern: %s", name, sql)
+		if n := strings.Count(sql, "ESCAPE"); n != 1 {
+			t.Errorf("%s: want exactly one ESCAPE clause (the boundary), got %d: %s", name, n, sql)
 		}
-		if !strings.Contains(sql, `LIKE 'C:\Apps\key!_store\%' ESCAPE '!'`) {
-			t.Errorf("%s: pattern lacks the escape clause: %s", name, sql)
+		// The boundary clause: escaped, ANDed on, never ORed into the
+		// walk-driving group.
+		if !strings.Contains(sql, `) AND f.path LIKE 'C:\Apps\key!_store\%' ESCAPE '!' AND `) {
+			t.Errorf("%s: missing the escaped boundary clause: %s", name, sql)
+		}
+	}
+}
+
+// TestDefaultRootHasNoBoundaryClause: a default root's query carries no
+// ESCAPE clause at all, so a real osqueryi still recognizes its LIKE
+// pattern as the file/hash tables' required directory-walk constraint
+// (TestWindowsPackRun, driven by live osqueryi in CI, is what actually
+// proves this; this only guards the SQL text doesn't regress).
+func TestDefaultRootHasNoBoundaryClause(t *testing.T) {
+	for _, q := range windowsFileQueries(t, osquery.DefaultLimits()) {
+		if strings.Contains(q.SQL, "ESCAPE") {
+			t.Errorf("%s: a default root must not carry an ESCAPE clause: %s", q.Name, q.SQL)
 		}
 	}
 }
