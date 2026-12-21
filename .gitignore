@@ -16,6 +16,9 @@ coverage.*
 keys.txt
 node_modules/
 !testdata/**/*.pem
+# The Meiscope CA bundle: public CA certificates only (internal/cabundle
+# refuses any other PEM block, and the release checks it against its pin).
+!internal/cabundle/meiscope-collector-ca.pem
 
 # TLS zoo certificates, generated in CI (test/zoo/gen)
 /test/zoo/certs/

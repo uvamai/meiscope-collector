@@ -1,5 +1,5 @@
 // Package enroltest is a fake Meiscope core for tests: a TLS server with its
-// own test CA that serves the enrolment surface of collector contract 0.9.0
+// own test CA that serves the enrolment surface of collector contract 0.10.0
 // (POST /collector/v1/enrol, POST /collector/v1/certificate) and, over
 // mTLS, GET /collector/v1/scopes, GET /collector/v1/owned-domains and POST
 // /collector/v1/observations (the last two validated against the vendored
@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
@@ -39,6 +40,14 @@ const (
 	TokenDup  = "mse1_dup"  // 409
 	TokenBusy = "mse1_busy" // 503
 )
+
+// Name is the collector name the fake core approves (contract 0.10.0: a
+// different name is 403).
+const Name = "test-collector"
+
+// Platform is the platform the fake core approves (contract 0.10.0: a
+// different os, arch or package is 403).
+var Platform = enrol.Platform{OS: "linux", Arch: "amd64", Package: "deb", Version: "0.4.0"}
 
 // CollectorID is the id the fake core gives every collector.
 const CollectorID = "0b7f3c52-6a2e-4c61-9d4b-2f8e1a7c5d10"
@@ -62,8 +71,9 @@ type Core struct {
 	redeemed map[string]bool
 	scopes   []byte // GET /scopes answer
 	now      func() time.Time
-	failNext map[string][]int // path -> statuses answered once each, in order
-	failing  map[string]int   // path -> status answered until cleared
+	failNext map[string][]int           // path -> statuses answered once each, in order
+	failing  map[string]int             // path -> status answered until cleared
+	issued   []identity.ScopeSigningKey // scope keys in later answers; nil: ScopeKeys()
 	serials  map[string][]string
 	// ClientSerials records the serial of the client certificate of each
 	// authenticated request, in order.
@@ -200,6 +210,23 @@ func (c *Core) ScopeKeys() []identity.ScopeSigningKey {
 	return []identity.ScopeSigningKey{{KeyID: c.KeyID, PublicKey: base64.StdEncoding.EncodeToString(pub)}}
 }
 
+// SetIssuedScopeKeys makes later enrol and renewal answers carry keys
+// instead of ScopeKeys() (a core that rotates, or an impostor).
+func (c *Core) SetIssuedScopeKeys(keys ...identity.ScopeSigningKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.issued = keys
+}
+
+func (c *Core) issuedKeys() []identity.ScopeSigningKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.issued != nil {
+		return append([]identity.ScopeSigningKey(nil), c.issued...)
+	}
+	return c.ScopeKeys()
+}
+
 // SetScopes sets the GET /scopes answer: each payload is signed with the
 // core's scope key.
 func (c *Core) SetScopes(payloads ...[]byte) {
@@ -289,11 +316,17 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/collector/v1/enrol":
 		var req struct {
-			Token string `json:"token"`
-			CSR   string `json:"csr"`
+			Token    string         `json:"token"`
+			Name     string         `json:"name"`
+			Platform enrol.Platform `json:"platform"`
+			CSR      string         `json:"csr"`
 		}
-		if json.Unmarshal(body, &req) != nil || req.CSR == "" {
+		if json.Unmarshal(body, &req) != nil || req.CSR == "" || req.Name == "" || req.Platform.Version == "" {
 			problem(w, http.StatusBadRequest, "malformed request")
+			return
+		}
+		if req.Name != Name || req.Platform.OS != Platform.OS || req.Platform.Arch != Platform.Arch || req.Platform.Package != Platform.Package {
+			problem(w, http.StatusForbidden, "enrolment_refused")
 			return
 		}
 		c.mu.Lock()
@@ -398,7 +431,7 @@ func (c *Core) issue(csrPEM string) (identity.Credentials, error) {
 		CollectorID:      CollectorID,
 		CertificateChain: testpki.PEM(leaf, c.CA.Cert),
 		CABundle:         c.CAPEM(),
-		ScopeSigningKeys: c.ScopeKeys(),
+		ScopeSigningKeys: c.issuedKeys(),
 		NotAfter:         leaf.NotAfter,
 	}, nil
 }

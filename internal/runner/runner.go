@@ -20,6 +20,11 @@ import (
 // DefaultWorkers is how many targets are probed at once.
 const DefaultWorkers = 16
 
+// ErrCanaryFailed is returned when every attempt in a scope's canary batch
+// failed outright (refused or timed out) or nothing was attempted at all:
+// the run stops before scanning the rest of the target list (FS-1).
+var ErrCanaryFailed = errors.New("runner: canary batch did not pass")
+
 // Options configure a Runner.
 type Options struct {
 	Clock    clock.Clock    // default clock.System
@@ -132,6 +137,26 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 			notRun(attempts(jobs[n:]))
 			return rep, r.stopReason(ctx)
 		}
+		// Canary gate (FS-1, collector CLAUDE.md rule 1: ScanPolicy must
+		// obey "canary"). At this point rep.Attempts/rep.Outcomes hold only
+		// the canary batch's own results, nothing from rest has run yet.
+		// "Passed" is deliberately lenient -- any attempt that got an answer
+		// at all (cert_seen, reached, even tls_failed) counts, so a canary
+		// of a handful of targets isn't derailed by one odd one. A canary
+		// with zero attempts (every job skipped by the deny list, the scan
+		// window or an allow-list rejection) is treated as passed too, on
+		// purpose: those are ordinary scheduling/config outcomes already
+		// handled elsewhere (and "rest" is then empty anyway, since it is
+		// skipped by the exact same gate), not evidence the network is
+		// unreachable. Only a batch that made attempts and got nothing but
+		// refusals or timeouts back is indistinguishable from "this scope
+		// cannot reach its network", which is exactly the misconfiguration
+		// this gate exists to catch before it burns through the whole
+		// remaining target list at full scale.
+		if rep.Attempts > 0 && rep.Outcomes[submit.OutcomeRefused]+rep.Outcomes[submit.OutcomeTimeout] >= rep.Attempts {
+			notRun(attempts(jobs[n:]))
+			return rep, ErrCanaryFailed
+		}
 		r.markCanary(sc)
 		rest = jobs[n:]
 	}
@@ -203,8 +228,13 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			Logger:   r.o.Logger,
 			Allow:    allow,
 			Pace: func(ctx context.Context, a netip.Addr) error {
+				// Only a wait that ended in a dial is fed back to the
+				// pacer: a cancelled wait is not a network timeout (S-25).
+				if err := pc.wait(ctx, a); err != nil {
+					return err
+				}
 				dialled = a
-				return pc.wait(ctx, a)
+				return nil
 			},
 		})
 		at := r.o.Clock.Now().UTC()
@@ -217,7 +247,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 		})
 		outcome := probe.Outcome(err)
 		if outcome == "" {
-			if errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {
 				notRun(len(j.SNIs) - i)
 				return
 			}

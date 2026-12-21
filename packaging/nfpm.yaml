@@ -32,6 +32,13 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0640
+  # The Meiscope CA bundle (public CA certificates only). The binary carries
+  # the same bytes built in and enrol trusts those; this copy is for the
+  # operator's sha256sum and openssl checks (docs/install.md).
+  - src: internal/cabundle/meiscope-collector-ca.pem
+    dst: /usr/share/meiscope-collector/meiscope-collector-ca.pem
+    file_info:
+      mode: 0644
   - src: LICENSE
     dst: /usr/share/doc/meiscope-collector/LICENSE
     file_info:

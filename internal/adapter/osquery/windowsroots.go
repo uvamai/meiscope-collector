@@ -20,6 +20,12 @@ const MaxExtraWindowsRoots = 10
 type windowsRoot struct {
 	id   string
 	base string
+	// boundary is a second, ESCAPE-safe LIKE pattern enforcing this root's
+	// own literal boundary at the result level (FS-4); "" for the
+	// hardcoded default roots, which need no such clause. See
+	// escapeLikeLiteral and keystoreQuery/countsQuery's boundary
+	// parameter for why this must never replace base in patterns().
+	boundary string
 }
 
 // defaultWindowsRoots are the common application folders searched on every
@@ -27,20 +33,39 @@ type windowsRoot struct {
 // walk: osquery lists a directory tree before it applies NOT LIKE, so a wide
 // root costs minutes on a real server.
 var defaultWindowsRoots = []windowsRoot{
-	{"inetpub", `C:\inetpub`},
-	{"java_security", `C:\Program Files\Java\%\lib\security`},
-	{"adoptium_security", `C:\Program Files\Eclipse Adoptium\%\lib\security`},
-	{"apache_conf", `C:\Program Files\Apache Software Foundation\%\conf`},
-	{"programdata_ssl", `C:\ProgramData\ssl`},
-	{"openssl", `C:\OpenSSL%`},
+	{id: "inetpub", base: `C:\inetpub`},
+	{id: "java_security", base: `C:\Program Files\Java\%\lib\security`},
+	{id: "adoptium_security", base: `C:\Program Files\Eclipse Adoptium\%\lib\security`},
+	{id: "apache_conf", base: `C:\Program Files\Apache Software Foundation\%\conf`},
+	{id: "programdata_ssl", base: `C:\ProgramData\ssl`},
+	{id: "openssl", base: `C:\OpenSSL%`},
 }
 
 // windowsRoots returns the default roots followed by the extra ones, which
-// are named extra1, extra2, ... in the order given.
+// are named extra1, extra2, ... in the order given. An extra root's base
+// stays exactly the customer's own literal text, unescaped, the same as a
+// default root's: osquery's file/hash virtual tables only recognize a LIKE
+// clause on path as the constraint that tells them which directories to
+// actually walk when it carries no ESCAPE clause (confirmed against a real
+// osqueryi; see keystoreQuery's and likeAny's doc comments) — escaping base
+// here, as FS-4's first attempt did, stops osquery from walking any root at
+// all, default or extra alike, which is how that attempt broke every
+// Windows keystore query in CI.
+//
+// base can still contain '_', a LIKE metacharacter ValidateWindowsRoot
+// allows literally in a folder name, so boundary carries a second, escaped
+// pattern built from the same literal text (FS-4): it is ANDed onto the
+// query as an extra, non-required condition that keeps a '_' from also
+// matching an unapproved sibling folder in the rows actually returned.
 func windowsRoots(extra []string) []windowsRoot {
 	out := append([]windowsRoot(nil), defaultWindowsRoots...)
 	for i, p := range extra {
-		out = append(out, windowsRoot{id: "extra" + strconv.Itoa(i+1), base: strings.TrimRight(p, `\`)})
+		base := strings.TrimRight(p, `\`)
+		out = append(out, windowsRoot{
+			id:       "extra" + strconv.Itoa(i+1),
+			base:     base,
+			boundary: escapeLikeLiteral(base) + `\%`,
+		})
 	}
 	return out
 }

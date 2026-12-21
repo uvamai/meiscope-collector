@@ -12,7 +12,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
 
-// Tests of the PROPOSED contract 0.10.0 (cloud_resource targets, WP1.2),
+// Tests of the PROPOSED contract 0.11.0 (cloud_resource targets, WP1.2),
 // which the core has not adopted.
 
 func cloudObservation() submit.Observation {
@@ -109,12 +109,12 @@ func TestCloudProposalSchema(t *testing.T) {
 	}
 	vendored, _ := submittest.LoadSpec(submittest.VendoredSpecPath())
 	if err := vendored.Validate("ObservationBatch", []byte(doc)); err == nil {
-		t.Error("the vendored 0.9.0 contract accepts cloud_resource; the proposal is then obsolete")
+		t.Error("the vendored contract accepts cloud_resource; the proposal is then obsolete")
 	}
 }
 
-// TestCloudProposalFieldsAreReviewed pins the exact fields of the 0.10.0
-// proposal, and that it differs from the vendored 0.9.0 contract only by
+// TestCloudProposalFieldsAreReviewed pins the exact fields of the 0.11.0
+// proposal, and that it differs from the vendored 0.10.0 contract only by
 // these additions.
 func TestCloudProposalFieldsAreReviewed(t *testing.T) {
 	vendored, vStrict := schemaProps(t, submittest.VendoredSpecPath())
@@ -154,7 +154,7 @@ func TestCloudProposalFieldsAreReviewed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"enum: [host_port_sni, ct_log, store, file, cloud_resource]", "enum: [keystore_not_parsed, secret_credential_expiry, secret_not_read]", "version: 0.10.0-proposed"} {
+	for _, s := range []string{"enum: [host_port_sni, ct_log, store, file, cloud_resource]", "enum: [keystore_not_parsed, secret_credential_expiry, secret_not_read]", "version: 0.11.0-proposed"} {
 		if !strings.Contains(string(b), s) {
 			t.Errorf("proposal lacks %q", s)
 		}

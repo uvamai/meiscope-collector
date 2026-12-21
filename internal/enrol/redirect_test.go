@@ -11,12 +11,16 @@ import (
 	"testing"
 
 	"github.com/uvamai/meiscope-collector/internal/enrol"
+	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
 	"github.com/uvamai/meiscope-collector/internal/redirect"
 )
 
-// TestEnrolDoesNotFollowRedirects: a 307 (which would replay the POST body,
-// the one-time token and the CSR) to another server is not followed.
-func TestEnrolDoesNotFollowRedirects(t *testing.T) {
+// TestEnrolRedirectDoesNotLeakTheToken: a 307 (which would replay the POST
+// body, the one-time token and the CSR) to another server is not followed,
+// the token never appears in the error, and the caller's own http.Client is
+// not mutated (enrol.New copies it). TestEnrolDoesNotFollowRedirects in
+// enrol_test.go covers the other status codes and the ErrRedirected sentinel.
+func TestEnrolRedirectDoesNotLeakTheToken(t *testing.T) {
 	var hits atomic.Int32
 	elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -33,7 +37,7 @@ func TestEnrolDoesNotFollowRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	const token = "mse1_redirect_synthetic" //nolint:gosec // a fake token
-	_, err = cl.Enrol(context.Background(), token, newCSR(t))
+	_, err = cl.Enrol(context.Background(), token, enroltest.Name, enroltest.Platform, newCSR(t))
 	if !errors.Is(err, redirect.ErrRefused) || strings.Contains(err.Error(), token) {
 		t.Fatalf("err %v", err)
 	}

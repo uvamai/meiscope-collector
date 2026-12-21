@@ -323,6 +323,57 @@ func TestTrackerRefusesReplay(t *testing.T) {
 	}
 }
 
+// FS-2: a failed durable write must not be masked by a later call at the
+// same version silently succeeding without ever retrying the persist, or a
+// crash after that call would leave the on-disk tracker stale (reopening
+// the replay window) even though the scope kept running from memory.
+func TestTrackerRetriesPersistAfterWriteFailure(t *testing.T) {
+	_, priv := keys(t)
+	path := filepath.Join(t.TempDir(), "scopes.json")
+	tr, err := LoadTracker(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := validScope()
+	signed := sign(t, priv, s)
+
+	oldWrite := writeFileAtomic
+	defer func() { writeFileAtomic = oldWrite }()
+	writeFileAtomic = func(string, []byte) error { return errors.New("disk full") }
+
+	if err := tr.Accept(&s, signed.Payload); err == nil {
+		t.Fatal("a failed write was ignored")
+	}
+	if _, err := os.ReadFile(path); !errors.Is(err, os.ErrNotExist) { //nolint:gosec // test-only, path is a t.TempDir() file
+		t.Fatalf("a file appeared despite the write failing: %v", err)
+	}
+
+	// The exact same version and payload again, write still failing: this
+	// must not silently return nil without retrying the persist.
+	if err := tr.Accept(&s, signed.Payload); err == nil {
+		t.Fatal("a failed write was ignored on an identical-version retry")
+	}
+	if _, err := os.ReadFile(path); !errors.Is(err, os.ErrNotExist) { //nolint:gosec // test-only, path is a t.TempDir() file
+		t.Fatalf("a file appeared despite the write failing: %v", err)
+	}
+
+	writeFileAtomic = oldWrite
+	if err := tr.Accept(&s, signed.Payload); err != nil {
+		t.Fatalf("retry once the disk recovered: %v", err)
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // test-only, path is a t.TempDir() file
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen map[string]seenVersion
+	if err := json.Unmarshal(b, &seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen[s.ID].Version != s.Version {
+		t.Fatalf("persisted state %+v, want version %d", seen, s.Version)
+	}
+}
+
 // With no domains, any valid name may be sent as SNI on an IP target: the
 // connection still goes only to the listed address and port.
 func TestNamesWithoutDomains(t *testing.T) {

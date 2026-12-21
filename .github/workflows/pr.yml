@@ -17,7 +17,7 @@ concurrency:
 
 env:
   GOTOOLCHAIN: local
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   TASK_VERSION: "3.54.0"
 
 jobs:
@@ -85,12 +85,13 @@ jobs:
 
   policy:
     # PENDING: the pacer property tests wait for a human engineer (founder
-    # decision 2 Nov 2026; issue #13). This job does not test anything yet,
-    # so it is skipped rather than run: a green check here would claim
-    # ScanPolicy coverage that does not exist (security review finding M9).
-    # Remove the "if: false" in the pull request that adds the tests (#13).
+    # decision 2 Nov 2026; issue #13). Until they exist the job is skipped,
+    # so the check reads "skipped", not a green pass that tests nothing
+    # (S-18). It does not gate a merge. When the tests land in
+    # task test:policy, set the repository variable SCANPOLICY_TESTS=on
+    # (then remove this "if" and "PENDING" from the name).
     name: scanpolicy property tests (PENDING — human engineer)
-    if: false
+    if: vars.SCANPOLICY_TESTS == 'on'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

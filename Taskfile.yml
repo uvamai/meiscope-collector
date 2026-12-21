@@ -13,7 +13,7 @@ vars:
   # -race needs cgo; it runs in CI (Linux) and is skipped where no C compiler exists.
   RACE:
     sh: '[ "$(go env CGO_ENABLED)" = "1" ] && echo -race || echo'
-  GO_WANT: go1.27.4
+  GO_WANT: go1.27.5
 
 tasks:
   default:
@@ -93,8 +93,9 @@ tasks:
   test:policy:
     desc: ScanPolicy pacer property tests (PENDING - human engineer, issue 13)
     cmds:
-      - echo "::warning title=ScanPolicy property tests PENDING::The pacer property tests are not written yet and wait for a human engineer. Nothing is tested by this job. See https://github.com/uvamai/meiscope-collector/issues/13"
-      - echo "PENDING - ScanPolicy pacer property tests need a human engineer - https://github.com/uvamai/meiscope-collector/issues/13"
+      # Fails on purpose: nothing is tested yet, so it must not read as a pass.
+      - echo "PENDING - the ScanPolicy pacer property tests are not written yet (human engineer); nothing was tested - https://github.com/uvamai/meiscope-collector/issues/13" >&2
+      - exit 1
 
   lint:
     desc: go vet, golangci-lint and gofumpt
@@ -126,7 +127,9 @@ tasks:
       VERSION: "{{.VERSION}}"
     cmds:
       - mkdir -p dist/.stage
-      - cp bin/linux_{{.GOARCH}}/{{.BINARY}} dist/.stage/{{.BINARY}}
+      # One binary per package type: the build records deb or rpm in the binary,
+      # and /enrol sends it (contract 0.10.0).
+      - GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "{{.LDFLAGS}} -X {{.PKG}}/internal/platform.Package={{.PACKAGER}}" -o dist/.stage/{{.BINARY}} ./cmd/{{.BINARY}}
       - nfpm package --config packaging/nfpm.yaml --packager {{.PACKAGER}} --target dist/
 
   contract:diff:
@@ -140,7 +143,7 @@ tasks:
     desc: oasdiff breaking-change check of the proposed contracts against the vendored file
     cmds:
       - oasdiff breaking --flatten-allof api/collector.yaml api/proposed/collector-0.5.0-proposed.yaml --fail-on ERR
-      - oasdiff breaking --flatten-allof api/collector.yaml api/proposed/collector-0.10.0-proposed.yaml --fail-on ERR
+      - oasdiff breaking --flatten-allof api/collector.yaml api/proposed/collector-0.11.0-proposed.yaml --fail-on ERR
 
   clean:
     desc: Remove build and package output

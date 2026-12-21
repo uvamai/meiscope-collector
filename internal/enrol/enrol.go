@@ -1,5 +1,5 @@
 // Package enrol is the collector's client of the core's enrolment surface
-// (collector contract 0.9.0): POST /collector/v1/enrol, which redeems a
+// (collector contract 0.10.0): POST /collector/v1/enrol, which redeems a
 // one-time token for a client certificate, and POST /collector/v1/certificate,
 // which renews it over mTLS. Only a CSR is ever sent; the private key stays
 // on the host. The token is a credential: it is never logged or returned in
@@ -36,6 +36,24 @@ var ErrTokenRefused = errors.New("the enrolment token is invalid, expired or alr
 // ErrNameTaken is the core's 409 on POST /enrol: the tenant already has a
 // collector of the token's name. The token stays unused.
 var ErrNameTaken = errors.New("the tenant already has a collector of this token's name (the token is still unused)")
+
+// ErrEnrolmentRefused is the core's 403 enrolment_refused (contract 0.10.0):
+// the device does not match the approved request. The core gives no detail
+// to the installer; the tenant admin sees the reason. The code stays usable.
+var ErrEnrolmentRefused = errors.New("the core refused this enrolment: the device does not match the approved request (name, operating system, architecture or package); the tenant admin can see why")
+
+// ErrRedirected is any 3xx answer. The collector never follows a redirect,
+// so the token is never sent to another address. It is redirect.ErrRefused:
+// callers may check either.
+var ErrRedirected = redirect.ErrRefused
+
+// Platform is what the collector was built for (contract 0.10.0).
+type Platform struct {
+	OS      string `json:"os"`
+	Arch    string `json:"arch"`
+	Package string `json:"package"`
+	Version string `json:"version"`
+}
 
 // Error is any other refusal by the core, with its problem detail.
 type Error struct {
@@ -88,11 +106,13 @@ func New(base string, hc *http.Client, userAgent string) (*Client, error) {
 // Enrol redeems token with csr (PEM) and returns the issued credentials.
 // It does not retry: a token is single use, so a lost answer must not be
 // replayed blindly.
-func (c *Client) Enrol(ctx context.Context, token, csr string) (identity.Credentials, error) {
+func (c *Client) Enrol(ctx context.Context, token, name string, plat Platform, csr string) (identity.Credentials, error) {
 	body, err := json.Marshal(struct {
-		Token string `json:"token"`
-		CSR   string `json:"csr"`
-	}{token, csr})
+		Token    string   `json:"token"`
+		Name     string   `json:"name"`
+		Platform Platform `json:"platform"`
+		CSR      string   `json:"csr"`
+	}{token, name, plat, csr})
 	if err != nil {
 		return identity.Credentials{}, err
 	}
@@ -102,6 +122,8 @@ func (c *Client) Enrol(ctx context.Context, token, csr string) (identity.Credent
 		return cred, nil
 	case isStatus(err, http.StatusUnauthorized):
 		return identity.Credentials{}, ErrTokenRefused
+	case isStatus(err, http.StatusForbidden):
+		return identity.Credentials{}, ErrEnrolmentRefused
 	case isStatus(err, http.StatusConflict):
 		return identity.Credentials{}, ErrNameTaken
 	default:

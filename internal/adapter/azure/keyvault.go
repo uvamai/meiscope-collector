@@ -1,6 +1,7 @@
 package azure
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -375,13 +378,119 @@ func (a *KeyVault) pemSecret(ctx context.Context, c *client, id string) (*submit
 }
 
 // unquoteJSON decodes a JSON string into a fresh byte slice (so the caller
-// can overwrite it); non-strings give nil.
+// can overwrite it); non-strings, and malformed strings, give nil.
+//
+// It hand-decodes the JSON string escaping directly into bytes, byte by
+// byte, instead of using encoding/json's string-typed decode path
+// (json.Unmarshal into a Go string): a Go string is immutable and cannot be
+// scrubbed, so a secret decoded that way would sit on the heap for the rest
+// of the process's life regardless of any clear() done on a later copy of
+// it (FS-8). Nothing here ever holds the secret in a string, not even
+// transiently: hex digits of a \uXXXX escape are read and summed as
+// individual bytes, never via strconv on a substring.
 func unquoteJSON(raw json.RawMessage) []byte {
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return nil
 	}
-	return []byte(s)
+	raw = raw[1 : len(raw)-1]
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c != '\\' {
+			out = append(out, c)
+			i++
+			continue
+		}
+		if i+1 >= len(raw) {
+			return nil // a trailing lone backslash
+		}
+		switch raw[i+1] {
+		case '"', '\\', '/':
+			out = append(out, raw[i+1])
+			i += 2
+		case 'b':
+			out = append(out, '\b')
+			i += 2
+		case 'f':
+			out = append(out, '\f')
+			i += 2
+		case 'n':
+			out = append(out, '\n')
+			i += 2
+		case 'r':
+			out = append(out, '\r')
+			i += 2
+		case 't':
+			out = append(out, '\t')
+			i += 2
+		case 'u':
+			r, n, ok := decodeUnicodeEscape(raw[i:])
+			if !ok {
+				return nil
+			}
+			out = utf8.AppendRune(out, r)
+			i += n
+		default:
+			return nil // not a JSON escape
+		}
+	}
+	return out
+}
+
+// decodeUnicodeEscape decodes one \uXXXX escape at the start of s (a high
+// surrogate pulls in the \uXXXX right after it, if any, to form one rune),
+// and reports how many input bytes it consumed.
+func decodeUnicodeEscape(s []byte) (r rune, n int, ok bool) {
+	v, ok := hex4(s)
+	if !ok {
+		return 0, 0, false
+	}
+	if !utf16.IsSurrogate(rune(v)) {
+		return rune(v), 6, true
+	}
+	if len(s) < 12 || s[6] != '\\' || s[7] != 'u' {
+		return utf8.RuneError, 6, true // an unpaired surrogate
+	}
+	v2, ok := hex4(s[6:])
+	if !ok {
+		return 0, 0, false
+	}
+	if dec := utf16.DecodeRune(rune(v), rune(v2)); dec != utf8.RuneError {
+		return dec, 12, true
+	}
+	return utf8.RuneError, 6, true // s[6:12] was not the low half of the pair
+}
+
+// hex4 reads the 4 hex digits of a \uXXXX escape at the start of s (s[0] is
+// '\\', s[1] is 'u') purely as bytes, never as a string, so no part of the
+// value it decodes is ever held in an unscrubbable Go string.
+func hex4(s []byte) (uint16, bool) {
+	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
+		return 0, false
+	}
+	var v uint16
+	for _, c := range s[2:6] {
+		d, ok := hexDigit(c)
+		if !ok {
+			return 0, false
+		}
+		v = v<<4 | uint16(d)
+	}
+	return v, true
+}
+
+func hexDigit(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 // scanPEM returns the metadata of the first certificate and whether any

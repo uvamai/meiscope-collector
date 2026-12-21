@@ -15,7 +15,7 @@ permissions:
 
 env:
   GOTOOLCHAIN: local
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   TASK_VERSION: "3.54.0"
   NFPM_VERSION: v2.48.0
   COSIGN_VERSION: v3.1.4
@@ -36,6 +36,14 @@ jobs:
           version: ${{ env.TASK_VERSION }}
       - name: Install nFPM
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_VERSION}
+      - name: Require the Meiscope CA bundle
+        # Enrol trusts only the CA bundle built into the package (AC-G3-14).
+        # A release without one would ship a collector that cannot enrol
+        # with Meiscope's service: refuse it. The test also checks that the
+        # bundle holds CA certificates only and matches its reviewed pin.
+        env:
+          MEISCOPE_REQUIRE_CA_BUNDLE: "1"
+        run: go test -count=1 -run '^TestBuiltInBundle$' ./internal/cabundle
       - name: Build binaries and packages
         run: |
           task build
@@ -47,6 +55,15 @@ jobs:
           cp bin/linux_arm64/meiscope-collector       release/meiscope-collector_linux_arm64
           cp bin/windows_amd64/meiscope-collector.exe release/meiscope-collector_windows_amd64.exe
           cp dist/*.deb dist/*.rpm release/
+          # The CA bundle built into this release, for the operator's checks.
+          cp internal/cabundle/meiscope-collector-ca.pem release/
+          # GitHub stores a "~" in an asset name as "."; nFPM writes a
+          # pre-release as 0.3.0~rc1. Rename here, so SHA256SUMS and the
+          # signatures name the files as they are downloaded.
+          for f in release/*~*; do
+            [ -e "$f" ] || continue
+            mv "$f" "$(dirname "$f")/$(basename "$f" | tr '~' '.')"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-unsigned
@@ -136,10 +153,29 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: |
+          # A semver pre-release tag (v0.3.0-rc1: anything after a "-") is
+          # published as a GitHub pre-release, which never becomes "Latest".
+          # A plain vX.Y.Z tag is a normal release.
+          flags=()
+          case "$GITHUB_REF_NAME" in
+            v*-*) flags+=(--prerelease) ;;
+            v*.*.*) ;;
+            *) echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-<pre>"; exit 1 ;;
+          esac
+          # Hand-written notes, if any, come first; the generated change list
+          # is appended after them.
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then flags+=(--notes-file "$notes"); fi
+          gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" \
+            --generate-notes --verify-tag "${flags[@]}"
 
   image:
     name: container image
+    # Behind the build job and its "Require the Meiscope CA bundle" step, as
+    # every other artefact: no image is built, pushed or signed without the
+    # bundle.
+    needs: [build]
     runs-on: ubuntu-latest
     environment: release
     permissions:

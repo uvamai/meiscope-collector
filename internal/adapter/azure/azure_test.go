@@ -634,7 +634,7 @@ func TestFeatureSwitchesOff(t *testing.T) {
 }
 
 // TestCloudShapeRejectedByCurrentContract shows why the switch exists: the
-// vendored 0.9.0 contract refuses a cloud_resource observation.
+// vendored contract refuses a cloud_resource observation.
 func TestCloudShapeRejectedByCurrentContract(t *testing.T) {
 	f := newFake(t, "appservice")
 	h := newHarness(f, allOn)

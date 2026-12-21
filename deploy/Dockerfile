@@ -8,15 +8,15 @@
 # The build stage runs on the build machine's platform and cross-compiles
 # (pure Go, CGO off), so an arm64 image needs no emulation: the final stage
 # only copies the binary.
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine@sha256:b8c9b82affbbb82a020bbcf998dad2ba9516944ac7e883524642a481a9505e9c AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
 ARG VERSION=0.0.0-dev
 ARG COMMIT=none
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-# GO-2026-6859 (net/http) is fixed in go1.27.4. Until the base image is
-# refreshed to golang:1.27.4-alpine by digest, the go command fetches the
-# go1.27.4 toolchain, verified against the Go checksum database.
-ENV GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0
+# GO-2026-7037…7052 (standard library) are fixed in go1.27.5. GOTOOLCHAIN
+# pins the same release as the base image, so the go command never builds
+# with an older toolchain (a fetch is verified against the Go checksum database).
+ENV GOTOOLCHAIN=go1.27.5 CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod ./
 # go.sum does not exist while the module has no dependencies; the wildcard
@@ -25,7 +25,7 @@ COPY go.su[m] ./
 RUN go mod download
 COPY . .
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags "-s -w -X github.com/uvamai/meiscope-collector/internal/platform.Version=${VERSION} -X github.com/uvamai/meiscope-collector/internal/platform.Commit=${COMMIT}" \
+      -ldflags "-s -w -X github.com/uvamai/meiscope-collector/internal/platform.Version=${VERSION} -X github.com/uvamai/meiscope-collector/internal/platform.Commit=${COMMIT} -X github.com/uvamai/meiscope-collector/internal/platform.Package=container" \
       -o /out/meiscope-collector ./cmd/meiscope-collector
 # An empty state directory, so a volume mounted on it is writable by nonroot.
 RUN mkdir -p /out/state
@@ -37,6 +37,9 @@ LABEL org.opencontainers.image.source="https://github.com/uvamai/meiscope-collec
       org.opencontainers.image.authors="hello@meiscope.cloud" \
       org.opencontainers.image.title="meiscope-collector"
 COPY --from=build /out/meiscope-collector /usr/bin/meiscope-collector
+# The Meiscope CA bundle, as in the deb and rpm: the binary carries the same
+# bytes built in; this copy is for checks (docs/install.md).
+COPY internal/cabundle/meiscope-collector-ca.pem /usr/share/meiscope-collector/meiscope-collector-ca.pem
 # The enrolled identity (MEISCOPE_STATE_DIR); mount a volume here.
 COPY --from=build --chown=65532:65532 /out/state /var/lib/meiscope-collector
 # Inside a container the health endpoint listens on all interfaces so the

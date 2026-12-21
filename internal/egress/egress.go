@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/redirect"
 )
@@ -42,7 +43,7 @@ type Config struct {
 	// Basic) in the credential source; empty: no proxy authentication.
 	CredentialRef string
 	// CABundle is a PEM file of extra trusted roots, added to the system pool
-	// (or used alone with Options.CABundleOnly).
+	// (or used alone with Options.PinnedOnly).
 	CABundle string
 }
 
@@ -64,13 +65,17 @@ type Options struct {
 	// Getenv reads HTTPS_PROXY / NO_PROXY when no explicit proxy is set;
 	// nil uses http.ProxyFromEnvironment.
 	EnvProxy func(*http.Request) (*url.URL, error)
-	// CABundleOnly makes a configured CA bundle the only trusted roots,
-	// instead of adding it to the system pool. Enrolment uses it: the first
-	// contact, which sends the one-time token, trusts only the CA the
-	// operator gave (and an HTTPS proxy's CA must then be in that bundle).
-	// It has no effect when no bundle is configured.
-	CABundleOnly bool
+	// PinnedOnly trusts the CA bundle and nothing else: the system roots are
+	// not added, and no bundle is an error (AC-G3-14). The bundle is the
+	// file in Config.CABundle, or PinnedPEM when that is empty.
+	PinnedOnly bool
+	// PinnedPEM is the bundle for PinnedOnly when Config.CABundle is empty
+	// (enrol passes the Meiscope CA bundle built into the package).
+	PinnedPEM []byte
 }
+
+// ErrNoPinnedCA is returned for PinnedOnly when there is no bundle at all.
+var ErrNoPinnedCA = errors.New("no Meiscope CA bundle: this build carries none, so give the CA certificate file with --ca-bundle (or MEISCOPE_CA_BUNDLE); enrolment trusts only that CA")
 
 // Transport returns an http.Transport for cfg. creds may be nil when no
 // proxy credential is configured.
@@ -78,20 +83,35 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.TLSHandshakeTimeout = 15 * time.Second
 	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CABundle != "" {
-		var pool *x509.CertPool
-		if !opts.CABundleOnly {
-			pool, _ = x509.SystemCertPool()
+	builtIn := opts.PinnedOnly && cfg.CABundle == ""
+	if builtIn && len(opts.PinnedPEM) == 0 {
+		return nil, ErrNoPinnedCA
+	}
+	if cfg.CABundle != "" || builtIn {
+		pool := x509.NewCertPool()
+		if !opts.PinnedOnly {
+			if sys, err := x509.SystemCertPool(); err == nil && sys != nil {
+				pool = sys
+			}
 		}
-		if pool == nil {
-			pool = x509.NewCertPool()
+		pem, what := opts.PinnedPEM, "the built-in Meiscope CA bundle"
+		if !builtIn {
+			what = "CA bundle " + cfg.CABundle
+			var err error
+			if pem, err = os.ReadFile(filepath.Clean(cfg.CABundle)); err != nil {
+				return nil, fmt.Errorf("CA bundle: %w", err)
+			}
 		}
-		pem, err := os.ReadFile(filepath.Clean(cfg.CABundle))
-		if err != nil {
-			return nil, fmt.Errorf("MEISCOPE_CA_BUNDLE: %w", err)
+		// A pinned bundle, built in or from a file, holds CA certificates
+		// only: AppendCertsFromPEM alone would skip a private-key block and
+		// take a leaf certificate as a root.
+		if opts.PinnedOnly {
+			if err := cabundle.Check(pem); err != nil {
+				return nil, fmt.Errorf("%s: %w", what, err)
+			}
 		}
 		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("MEISCOPE_CA_BUNDLE: no PEM certificates found")
+			return nil, fmt.Errorf("%s: no PEM certificates found", what)
 		}
 		t.TLSClientConfig.RootCAs = pool
 	}

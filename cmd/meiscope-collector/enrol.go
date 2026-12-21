@@ -3,15 +3,19 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
@@ -22,6 +26,12 @@ import (
 // envStateDir is where the enrolled identity is kept (identity.DefaultDir
 // when unset).
 const envStateDir = "MEISCOPE_STATE_DIR"
+
+// envCollectorName is the collector's name, as approved in the portal request
+// (contract 0.10.0: the core compares it with the request).
+const envCollectorName = "MEISCOPE_COLLECTOR_NAME"
+
+var collectorNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // stateDir returns the identity directory from the environment.
 func stateDir(getenv func(string) string) string {
@@ -36,59 +46,94 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 
 // readToken returns the token from --token, or from --token-file (a path,
 // or "-" for standard input), trimmed. The token is a credential: it is
-// never printed or logged.
-func readToken(flagToken, file string, stdin io.Reader) (string, error) {
+// never printed or logged. For a file it also returns the checked, still
+// open tokenFile, so the caller can wipe that same file after a successful
+// enrolment (AC-G3-13) and must Close it. A file that group or others can
+// read, that another user owns, or that is a symbolic link is refused.
+func readToken(flagToken, file string, stdin io.Reader) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
-		return "", errors.New("give the token with --token or --token-file, not both")
+		return "", nil, errors.New("give the token with --token or --token-file, not both")
 	case flagToken != "":
-		return strings.TrimSpace(flagToken), nil
+		return strings.TrimSpace(flagToken), nil, nil
 	case file == "-":
 		line, err := bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("read token from standard input: %w", err)
+			return "", nil, fmt.Errorf("read token from standard input: %w", err)
 		}
-		return strings.TrimSpace(line), nil
+		return strings.TrimSpace(line), nil, nil
 	case file != "":
-		b, err := os.ReadFile(filepath.Clean(file))
+		f, err := openTokenFile(filepath.Clean(file))
 		if err != nil {
-			return "", fmt.Errorf("read --token-file: %w", err)
+			return "", nil, err
 		}
-		return strings.TrimSpace(string(b)), nil
+		tok, err := f.read()
+		if err != nil {
+			_ = f.Close()
+			return "", nil, err
+		}
+		return tok, f, nil
 	}
-	return "", nil
+	return "", nil, nil
+}
+
+// buildPlatform is what this binary was built for.
+func buildPlatform() enrol.Platform {
+	return enrol.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Package: platform.Package, Version: platform.Version}
 }
 
 // enrolDeps are the enrol command's external dependencies (tests replace them).
 type enrolDeps struct {
 	stdin io.Reader
 	creds func(getenv func(string) string) credential.Source
+	// platform reports the build's os, arch, package and version.
+	platform func() enrol.Platform
+	// caBundle is the Meiscope CA bundle built into the package.
+	caBundle func() []byte
 }
 
 func defaultEnrolDeps() enrolDeps {
-	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource}
+	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM}
 }
 
 func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps enrolDeps) error {
 	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	token := fs.String("token", "", "deprecated: use --token-file (arguments are visible to other users and kept in shell history)")
-	tokenFile := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
+	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
+	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
+	caFlag := fs.String("ca-bundle", "", "PEM file of the CA to trust for enrolment instead of the Meiscope CA bundle built into the package (default: MEISCOPE_CA_BUNDLE, else the built-in bundle); only for a core that is not Meiscope's own service")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	tok, err := readToken(*token, *tokenFile, deps.stdin)
+	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin)
 	if err != nil {
 		return err
+	}
+	if tf != nil {
+		defer func() { _ = tf.Close() }()
 	}
 	if tok == "" {
 		return errors.New("a token is required: --token-file PATH, or --token-file - to read it from standard input")
 	}
 	if *token != "" {
 		fmt.Fprintln(stderr, "warning: --token is deprecated and will be removed: command-line arguments are visible to other users of this host and are kept in shell history; use --token-file PATH or --token-file - (standard input) instead")
+	}
+	name := strings.TrimSpace(*nameFlag)
+	if name == "" {
+		name = strings.TrimSpace(getenv(envCollectorName))
+	}
+	if !collectorNameRE.MatchString(name) {
+		return fmt.Errorf("the collector name is required (--name or %s) and must be the name approved in the portal: lower-case letters, digits and hyphens, starting with a letter or digit, at most 63 characters", envCollectorName)
+	}
+	plat := deps.platform()
+	switch plat.Package {
+	case "deb", "rpm", "container":
+	default:
+		return errors.New("this binary was not built as a Meiscope package (deb, rpm or container), so the core cannot match it to an approved request: install the package from the release page")
 	}
 	cfg, err := platform.LoadConfig(getenv)
 	if err != nil {
@@ -105,14 +150,21 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 	}
 
-	// First contact: when MEISCOPE_CA_BUNDLE (the core's CA, given by the
-	// operator) is set, the core's server certificate is verified against
-	// that bundle ONLY, not the system roots, so a certificate any public CA
-	// issued for the core's name cannot receive the token. Without the
-	// bundle the system roots apply (a core with a publicly trusted
-	// certificate). Every later call trusts only the CA bundle pinned here.
+	// First contact: the core's server certificate is verified against one
+	// CA bundle and nothing else; the system roots are not trusted and no
+	// bundle is refused before any request (AC-G3-14). The bundle is
+	// --ca-bundle, else MEISCOPE_CA_BUNDLE, else the Meiscope CA bundle built
+	// into the package; a file replaces the built-in bundle, it is never
+	// added to it. Every later call trusts only the CA bundle pinned at
+	// enrolment.
 	ecfg := egress.LoadConfig(getenv)
-	tr, err := egress.Transport(ecfg, deps.creds(getenv), egress.Options{CABundleOnly: true})
+	trust, err := enrolTrust(strings.TrimSpace(*caFlag), ecfg.CABundle, deps.caBundle)
+	if err != nil {
+		return err
+	}
+	trust.print(stdout, stderr)
+	ecfg.CABundle = "" // the bundle chosen above, as bytes
+	tr, err := egress.Transport(ecfg, deps.creds(getenv), egress.Options{PinnedOnly: true, PinnedPEM: trust.pem})
 	if err != nil {
 		return err
 	}
@@ -128,7 +180,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return err
 	}
-	cred, err := cl.Enrol(ctx, tok, csr)
+	cred, err := cl.Enrol(ctx, tok, name, plat, csr)
 	if err != nil {
 		return err
 	}
@@ -136,7 +188,74 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return fmt.Errorf("the core issued a certificate, but it could not be kept (the token is now used; ask for a new one): %w", err)
 	}
+	if tf != nil {
+		if werr := tf.wipe(); werr != nil {
+			fmt.Fprintf(stderr, "warning: could not wipe the token file %s (%v); the code is used, but delete the file\n", tf.path, werr)
+		}
+	}
 	fmt.Fprintf(stdout, "enrolled as collector %s\ncertificate valid until %s (renewed automatically from %s)\nidentity kept in %s\n",
 		s.CollectorID(), s.NotAfter().UTC().Format(time.RFC3339), s.RenewAt().UTC().Format(time.RFC3339), dir)
 	return nil
+}
+
+// trustSource is the one CA bundle the first contact trusts.
+type trustSource struct {
+	from  string // "--ca-bundle", envCABundle or "built-in"
+	path  string // the file, for --ca-bundle and envCABundle
+	pem   []byte
+	certs []*x509.Certificate
+}
+
+// envCABundle names a CA file that replaces the built-in bundle at enrol.
+const envCABundle = "MEISCOPE_CA_BUNDLE"
+
+// enrolTrust picks the bundle (--ca-bundle, else MEISCOPE_CA_BUNDLE, else
+// the built-in bundle) and applies cabundle.Check to it, whatever its
+// source: CA certificates only, no private key, no leaf.
+func enrolTrust(flagPath, envPath string, builtIn func() []byte) (trustSource, error) {
+	t := trustSource{from: "built-in"}
+	switch {
+	case flagPath != "":
+		t.from, t.path = "--ca-bundle", flagPath
+	case envPath != "":
+		t.from, t.path = envCABundle, envPath
+	}
+	if t.path != "" {
+		b, err := os.ReadFile(filepath.Clean(t.path))
+		if err != nil {
+			return t, fmt.Errorf("%s: %w", t.from, err)
+		}
+		t.pem = b
+	} else {
+		t.pem = builtIn()
+		if len(t.pem) == 0 {
+			return t, egress.ErrNoPinnedCA
+		}
+	}
+	certs, err := cabundle.Parse(t.pem)
+	if err != nil {
+		if t.path != "" {
+			return t, fmt.Errorf("%s %s: %w", t.from, t.path, err)
+		}
+		return t, fmt.Errorf("the built-in Meiscope CA bundle: %w", err)
+	}
+	t.certs = certs
+	return t, nil
+}
+
+// print says which bundle enrol trusts and its fingerprints, so a leftover
+// MEISCOPE_CA_BUNDLE (the v0.3 install steps set one) is visible.
+func (t trustSource) print(stdout, stderr io.Writer) {
+	switch t.from {
+	case "built-in":
+		fmt.Fprintf(stdout, "trusting the Meiscope CA bundle built into this package (sha256 %s)\n", cabundle.SHA256(t.pem))
+	default:
+		fmt.Fprintf(stdout, "trusting the CA bundle from %s %s (sha256 %s), not the built-in Meiscope CA bundle\n", t.from, t.path, cabundle.SHA256(t.pem))
+	}
+	for _, c := range t.certs {
+		fmt.Fprintf(stdout, "  CA %s, certificate sha256 %s\n", c.Subject, cabundle.SHA256(c.Raw))
+	}
+	if t.from == envCABundle {
+		fmt.Fprintf(stderr, "note: %s replaces the Meiscope CA bundle built into the package. For Meiscope's service, unset it (the v0.3 install steps set it); keep it only for another core.\n", envCABundle)
+	}
 }

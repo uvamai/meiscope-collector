@@ -19,10 +19,10 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
 
-// TestCABundleOnlyTrustsOnlyTheBundle: with CABundleOnly the transport's
+// TestPinnedOnlyTrustsOnlyTheBundle: with PinnedOnly the transport's
 // roots are exactly the bundle (no system roots); without it the bundle is
 // added to the system pool.
-func TestCABundleOnlyTrustsOnlyTheBundle(t *testing.T) {
+func TestPinnedOnlyTrustsOnlyTheBundle(t *testing.T) {
 	now := time.Now()
 	ca := testpki.NewRoot(t, "core test CA", now)
 	p := filepath.Join(t.TempDir(), "ca.pem")
@@ -30,14 +30,14 @@ func TestCABundleOnlyTrustsOnlyTheBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := egress.Config{CABundle: p}
-	only, err := egress.Transport(cfg, nil, egress.Options{CABundleOnly: true})
+	only, err := egress.Transport(cfg, nil, egress.Options{PinnedOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := x509.NewCertPool()
 	want.AddCert(ca.Cert)
 	if !only.TLSClientConfig.RootCAs.Equal(want) {
-		t.Fatal("CABundleOnly: the roots are not exactly the bundle")
+		t.Fatal("PinnedOnly: the roots are not exactly the bundle")
 	}
 
 	// The bundle-only transport still reaches a server under the bundle CA,
@@ -58,7 +58,7 @@ func TestCABundleOnlyTrustsOnlyTheBundle(t *testing.T) {
 	resp, err = hc.Get(other.URL)
 	if err == nil {
 		_ = resp.Body.Close()
-		t.Fatal("bundle-only transport trusted a server outside the bundle")
+		t.Fatal("pinned transport trusted a server outside the bundle")
 	}
 
 	if sys, serr := x509.SystemCertPool(); serr == nil && sys != nil && !sys.Equal(x509.NewCertPool()) {

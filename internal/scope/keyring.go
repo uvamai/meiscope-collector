@@ -85,6 +85,10 @@ func LoadTracker(path string) (*Tracker, error) {
 	return t, nil
 }
 
+// writeFileAtomic is fsutil.WriteFileAtomic; a seam for the test, which
+// injects a disk failure that cannot be provoked portably otherwise.
+var writeFileAtomic = fsutil.WriteFileAtomic
+
 // Accept records sc (verified from payload) or refuses it: a lower version
 // than the last accepted, or the same version with different bytes, is
 // ErrReplayed. Accepting the same payload again is fine.
@@ -100,16 +104,25 @@ func (t *Tracker) Accept(sc *Scope, payload []byte) error {
 			return nil
 		}
 	}
-	t.seen[sc.ID] = seenVersion{Version: sc.Version, SHA256: h}
-	if t.path == "" {
-		return nil
+	next := make(map[string]seenVersion, len(t.seen)+1)
+	for id, v := range t.seen {
+		next[id] = v
 	}
-	b, err := json.Marshal(t.seen)
-	if err != nil {
-		return fmt.Errorf("scope tracker: %w", err)
+	next[sc.ID] = seenVersion{Version: sc.Version, SHA256: h}
+	if t.path != "" {
+		b, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("scope tracker: %w", err)
+		}
+		if err := writeFileAtomic(t.path, b); err != nil {
+			return fmt.Errorf("scope tracker: %w", err)
+		}
 	}
-	if err := fsutil.WriteFileAtomic(t.path, b); err != nil {
-		return fmt.Errorf("scope tracker: %w", err)
-	}
+	// t.seen is only committed once the durable write (if any) has
+	// succeeded (FS-2): committing it first let a write failure be masked
+	// forever, because the next call at the same version short-circuited
+	// above and never retried the persist, leaving the on-disk file stale
+	// across a restart while every in-process check kept accepting it.
+	t.seen = next
 	return nil
 }
