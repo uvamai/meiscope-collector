@@ -184,7 +184,12 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	base := deps.base
 	if base == nil {
-		if base, err = egress.Transport(egress.LoadConfig(getenv), deps.creds(getenv), egress.Options{}); err != nil {
+		// MEISCOPE_CA_BUNDLE is not read: this transport only reaches the
+		// core, which is trusted through the bundle pinned at enrolment, and
+		// a file the service user cannot read must not stop the service.
+		ecfg := egress.LoadConfig(getenv)
+		ecfg.CABundle = ""
+		if base, err = egress.Transport(ecfg, deps.creds(getenv), egress.Options{}); err != nil {
 			return nil, err
 		}
 	}

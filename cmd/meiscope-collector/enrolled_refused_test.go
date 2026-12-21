@@ -419,3 +419,24 @@ func TestEnrolledRunNeverShowsCoreURLCredentials(t *testing.T) {
 		}
 	}
 }
+
+// TestEnrolledRunDoesNotReadTheCABundle: once enrolled, the core is trusted
+// through the bundle pinned in the state directory only. MEISCOPE_CA_BUNDLE
+// is for the first contact by "enrol"; a file the service user cannot read
+// (here: one that is not there) must not stop the service (INSTALL-4).
+func TestEnrolledRunDoesNotReadTheCABundle(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	f.env["MEISCOPE_CA_BUNDLE"] = filepath.Join(t.TempDir(), "unreadable", "core-ca.pem")
+	deps := f.deps()
+	deps.base = nil // build the transport from the environment, as the service does
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, quietLog(), deps)
+	if err != nil {
+		t.Fatalf("an enrolled run stopped on MEISCOPE_CA_BUNDLE: %v", err)
+	}
+	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
+	if err := rt.scopes.Refresh(context.Background()); err != nil || len(rt.scopes.Signed()) != 1 {
+		t.Fatalf("scopes not fetched with the pinned bundle: %v", err)
+	}
+	f.mTLSOnly(t, submit.ScopesPath)
+}
