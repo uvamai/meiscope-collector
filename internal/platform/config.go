@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -56,12 +57,17 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 
 func (c Config) validate() error {
 	if c.CoreURL != "" {
+		// The value is never printed raw: it may carry credentials, and a
+		// parse error quotes the part it could not read.
 		u, err := url.Parse(c.CoreURL)
 		if err != nil {
-			return fmt.Errorf("MEISCOPE_CORE_URL: %w", err)
+			return errors.New("MEISCOPE_CORE_URL: cannot be parsed as a URL")
 		}
 		if u.Scheme != "https" || u.Host == "" {
-			return fmt.Errorf("MEISCOPE_CORE_URL: must be an absolute https URL, got %q", c.CoreURL)
+			return fmt.Errorf("MEISCOPE_CORE_URL: must be an absolute https URL, got %q", RedactURL(c.CoreURL))
+		}
+		if u.User != nil {
+			return errors.New("MEISCOPE_CORE_URL: must not carry a user name or password: the collector authenticates to the core with its certificate; remove them from the URL")
 		}
 	}
 	if _, _, err := net.SplitHostPort(c.HealthAddr); err != nil {
@@ -74,6 +80,25 @@ func (c Config) validate() error {
 		return fmt.Errorf("MEISCOPE_LOG_FORMAT: must be json or text, got %q", c.LogFormat)
 	}
 	return nil
+}
+
+// RedactURL is raw for an error message, a log line or the status output:
+// any user name and password are replaced, and the query string and fragment
+// are dropped. A core URL should carry none of them, and none is ever shown.
+func RedactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "(a URL that cannot be parsed)"
+	}
+	if u.Host == "" && strings.Contains(raw, "@") {
+		// No scheme or no "//": the parser sees no user information to replace.
+		return "(a URL that is not shown: it may carry credentials)"
+	}
+	if u.User != nil {
+		u.User = url.User("REDACTED")
+	}
+	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+	return u.String()
 }
 
 func valueOr(v, def string) string {

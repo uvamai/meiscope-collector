@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -65,19 +64,6 @@ func sameURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
-// redactURL is raw for an error message or a log line, with any user name
-// and password replaced: a core URL may carry credentials.
-func redactURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "(a URL that cannot be parsed)"
-	}
-	if u.User != nil {
-		u.User = url.User("REDACTED")
-	}
-	return u.String()
-}
-
 // errNotEnrolled is a release build's refusal to submit from a host with no
 // identity in dir.
 func errNotEnrolled(dir string) error {
@@ -120,7 +106,7 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 	}
 	if !sameURL(coreURL, store.CoreURL()) {
 		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
-			redactURL(coreURL), redactURL(store.CoreURL()))
+			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL()))
 	}
 	if base == nil {
 		if base, err = egress.Transport(egress.LoadConfig(getenv), creds, egress.Options{}); err != nil {
@@ -186,7 +172,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	if cfg.CoreURL != "" && !sameURL(cfg.CoreURL, store.CoreURL()) {
 		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: unset MEISCOPE_CORE_URL, or enrol again against the new core",
-			redactURL(cfg.CoreURL), redactURL(store.CoreURL()))
+			platform.RedactURL(cfg.CoreURL), platform.RedactURL(store.CoreURL()))
 	}
 	refresh, err := durationSetting(getenv, envScopeRefresh, scopesync.DefaultRefresh, scopesync.MinRefresh, scopesync.MaxRefresh, false)
 	if err != nil {
@@ -276,7 +262,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	if rt.ctPoll != nil {
 		ctInterval = rt.ctEvery.String()
 	}
-	rt.log.InfoContext(ctx, "enrolled collector running", "collector_id", rt.store.CollectorID(), "core_url", rt.store.CoreURL(),
+	rt.log.InfoContext(ctx, "enrolled collector running", "collector_id", rt.store.CollectorID(), "core_url", platform.RedactURL(rt.store.CoreURL()),
 		"certificate_not_after", rt.store.NotAfter(), "renew_at", rt.store.RenewAt(),
 		"scope_refresh", rt.refresh.String(), "ct_interval", ctInterval)
 	if !rt.clk.Now().Before(rt.store.NotAfter()) {
@@ -445,7 +431,7 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		state = "renewal_failing"
 	}
 	st := enrolledStatus{
-		Enrolled: true, CollectorID: rt.store.CollectorID(), CoreURL: rt.store.CoreURL(),
+		Enrolled: true, CollectorID: rt.store.CollectorID(), CoreURL: platform.RedactURL(rt.store.CoreURL()),
 		Certificate: certificateState{
 			State: state, NotBefore: rt.store.NotBefore(), NotAfter: rt.store.NotAfter(), RenewAt: rt.store.RenewAt(), Renewal: rs,
 		},

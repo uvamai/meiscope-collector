@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -367,5 +369,53 @@ func TestEnrolledRefusalOfASupersededCertificateIsNotConfirmed(t *testing.T) {
 	}
 	if st := rt.status().Certificate; st.State != "refused" || !st.RefusedSince.Equal(secondRefusal) {
 		t.Fatalf("certificate %+v, want refused since %s", st, secondRefusal)
+	}
+}
+
+// TestEnrolledRunNeverShowsCoreURLCredentials: an identity saved by an older
+// version may hold a core URL with a user name and password. The start log
+// line and GET /status show it without them (P38-1).
+func TestEnrolledRunNeverShowsCoreURLCredentials(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, time.Hour)
+	meta := filepath.Join(f.dir, "identity.json")
+	b, err := os.ReadFile(filepath.Clean(meta))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withCreds := strings.Replace(f.core.URL, "https://", "https://operator:s3cret-value@", 1) + "/?key=s3cret-value"
+	changed := bytes.Replace(b, []byte(`"`+f.core.URL+`"`), []byte(`"`+withCreds+`"`), 1)
+	if bytes.Equal(changed, b) {
+		t.Fatalf("the core URL is not in identity.json: %s", b)
+	}
+	if err := os.WriteFile(meta, changed, 0o600); err != nil { // #nosec G703 -- a test temp file
+		t.Fatal(err)
+	}
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.store.CoreURL() != withCreds {
+		t.Fatalf("stored core URL %q", rt.store.CoreURL())
+	}
+	clk.Advance(2 * time.Hour) // expired: run logs its start line and returns
+	rt.run(context.Background())
+	rec := httptest.NewRecorder()
+	rt.handler(platform.HealthHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	redacted := strings.Replace(f.core.URL, "https://", "https://REDACTED@", 1) + "/"
+	log.mu.Lock()
+	logged := log.b.String()
+	log.mu.Unlock()
+	if !strings.Contains(logged, `"msg":"enrolled collector running"`) || !strings.Contains(logged, `"core_url":"`+redacted+`"`) {
+		t.Fatalf("start log line without the redacted core URL %s:\n%s", redacted, logged)
+	}
+	if st := rt.status(); st.CoreURL != redacted {
+		t.Fatalf("status core_url %q, want %q", st.CoreURL, redacted)
+	}
+	for name, out := range map[string]string{"log": logged, "/status": rec.Body.String()} {
+		if strings.Contains(out, "s3cret-value") || strings.Contains(out, "operator") {
+			t.Fatalf("%s shows the credentials of the core URL:\n%s", name, out)
+		}
 	}
 }
