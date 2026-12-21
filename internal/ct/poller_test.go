@@ -555,3 +555,61 @@ func TestRFC6962EntriesRefuseOutOfRangeIndex(t *testing.T) {
 		t.Errorf("the log was contacted %d times; want 0", requests)
 	}
 }
+
+// backwardLog is a Log whose Entries answers with an index below the one
+// asked for, as a misbehaving log or CDN edge could.
+type backwardLog struct{ calls int }
+
+func (*backwardLog) URL() string                                   { return "https://backward.example/" }
+func (*backwardLog) Source() string                                { return SourceRFC6962 }
+func (*backwardLog) LogID() []byte                                 { return nil }
+func (*backwardLog) TreeSize(context.Context) (uint64, error)      { return 10, nil }
+func (*backwardLog) ResolveChain(context.Context, *LogEntry) error { return nil }
+
+func (l *backwardLog) Entries(_ context.Context, start, _ uint64) ([]LogEntry, error) {
+	l.calls++
+	if l.calls > 3 {
+		panic("the poller kept asking a log that moves its position backward")
+	}
+	if start == 0 {
+		return []LogEntry{{Index: 0}, {Index: 1}, {Index: 2}}, nil
+	}
+	return []LogEntry{{Index: start - 2}}, nil
+}
+
+func TestPollRefusesLogEntryOutsideRequestedRange(t *testing.T) {
+	l := &backwardLog{}
+	st := NewState()
+	c := (&Poller{Logs: []Log{l}}).Poll(context.Background(), st)
+	if len(c.Errors) != 1 || !strings.Contains(c.Errors[0].Error(), "outside the requested range") {
+		t.Fatalf("errors = %v, want one out-of-range refusal", c.Errors)
+	}
+	if l.calls != 2 {
+		t.Fatalf("Entries called %d times, want 2 (the good page, then the refused one)", l.calls)
+	}
+}
+
+// pastEndLog answers with an entry at the end of the requested range, one
+// past the last index asked for.
+type pastEndLog struct{ backwardLog }
+
+func (*pastEndLog) Entries(_ context.Context, _, end uint64) ([]LogEntry, error) {
+	return []LogEntry{{Index: end}}, nil
+}
+
+// repeatLog answers with the same index twice.
+type repeatLog struct{ backwardLog }
+
+func (*repeatLog) Entries(_ context.Context, start, _ uint64) ([]LogEntry, error) {
+	return []LogEntry{{Index: start}, {Index: start}}, nil
+}
+
+func TestPollRefusesLogEntryPastEndOrRepeated(t *testing.T) {
+	for name, l := range map[string]Log{"past end": &pastEndLog{}, "repeated": &repeatLog{}} {
+		st := NewState()
+		c := (&Poller{Logs: []Log{l}}).Poll(context.Background(), st)
+		if len(c.Errors) != 1 || !strings.Contains(c.Errors[0].Error(), "outside the requested range") {
+			t.Fatalf("%s: errors = %v, want one out-of-range refusal", name, c.Errors)
+		}
+	}
+}

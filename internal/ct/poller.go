@@ -247,6 +247,12 @@ func (p *Poller) tail(ctx context.Context, st *State, c *Cycle, dd *dedupe, l Lo
 		c.stat(l.Source()).Scanned += len(entries)
 		for i := range entries {
 			e := &entries[i]
+			// The position only moves forward (FS-16): an entry outside
+			// the requested range would send next backward and loop on
+			// the same range for ever.
+			if e.Index < next || e.Index >= end {
+				return fmt.Errorf("log %s: entry index %d is outside the requested range %d-%d", l.URL(), e.Index, next, end)
+			}
 			if err := p.consider(ctx, c, dd, l, e); err != nil {
 				return err
 			}
