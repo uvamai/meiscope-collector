@@ -69,6 +69,9 @@ func (c Config) validate() error {
 		if u.User != nil {
 			return errors.New("MEISCOPE_CORE_URL: must not carry a user name or password: the collector authenticates to the core with its certificate; remove them from the URL")
 		}
+		if strings.ContainsAny(c.CoreURL, "?#") {
+			return errors.New("MEISCOPE_CORE_URL: must not carry a query string or a fragment (anything from \"?\" or \"#\" on): the collector authenticates to the core with its certificate; remove it from the URL")
+		}
 	}
 	if _, _, err := net.SplitHostPort(c.HealthAddr); err != nil {
 		return fmt.Errorf("MEISCOPE_HEALTH_ADDR: %w", err)
@@ -100,6 +103,31 @@ func RedactURL(raw string) string {
 	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 	return u.String()
 }
+
+// RedactError is err for a log line or the status output. A request that
+// fails in transport is reported by net/http as a *url.Error, whose text
+// holds the whole request URL: user name, query string and fragment. That
+// URL is replaced by its RedactURL form; errors.Is and errors.As still see
+// err. Any other error is returned as it is.
+func RedactError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	shown := RedactURL(ue.URL)
+	if shown == ue.URL {
+		return err
+	}
+	return &redactedError{text: strings.ReplaceAll(err.Error(), ue.URL, shown), err: err}
+}
+
+type redactedError struct {
+	text string
+	err  error
+}
+
+func (e *redactedError) Error() string { return e.text }
+func (e *redactedError) Unwrap() error { return e.err }
 
 func valueOr(v, def string) string {
 	if v == "" {

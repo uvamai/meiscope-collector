@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -705,5 +707,84 @@ func TestEnrolledRefusedLogsOneErrorAndStatusSaysRefused(t *testing.T) {
 	}
 	if n := f.log.count(t, "ERROR", notFetched); n != 2 {
 		t.Fatalf("%q logged %d times, want 2: a failed fetch after recovery is an error again", notFetched, n)
+	}
+}
+
+// TestEnrolledTransportErrorsNeverShowCoreURLCredentials: an identity saved
+// by an older version may hold a core URL with a user name, a password and a
+// query string. When the core cannot be reached, Go's error text holds the
+// request URL; neither the log nor GET /status shows those parts (P40-3).
+func TestEnrolledTransportErrorsNeverShowCoreURLCredentials(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	meta := filepath.Join(f.dir, "identity.json")
+	b, err := os.ReadFile(filepath.Clean(meta))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withCreds := strings.Replace(f.core.URL, "https://", "https://operator:s3cret-value@", 1) + "/?key=s3cret-value"
+	changed := bytes.Replace(b, []byte(`"`+f.core.URL+`"`), []byte(`"`+withCreds+`"`), 1)
+	if bytes.Equal(changed, b) {
+		t.Fatalf("the core URL is not in identity.json: %s", b)
+	}
+	if err := os.WriteFile(meta, changed, 0o600); err != nil { // #nosec G703 -- a test temp file
+		t.Fatal(err)
+	}
+	f.env[envCTInterval] = "1h"
+	deps := f.deps()
+	deps.base = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("the test network is down")
+	}}
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Every call an enrolled run makes to the core: scopes, renewal, CT.
+	if err := rt.scopes.Refresh(ctx); err == nil {
+		t.Fatal("the scope fetch reached a core that is down")
+	}
+	clk.Advance(rt.store.RenewAt().Sub(clk.Now()))
+	if _, err := rt.renewer.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// One round of the CT loop, which logs the failed poll.
+	loopCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	polls := 0
+	ctLoop(loopCtx, clk, time.Hour, func(c context.Context) error {
+		if polls++; polls > 1 {
+			stop()
+			return c.Err()
+		}
+		return rt.pollCT(c)
+	}, rt.log)
+
+	st := rt.status()
+	redacted := strings.Replace(f.core.URL, "https://", "https://REDACTED@", 1) + "/collector/v1/"
+	for name, got := range map[string]string{
+		"scopes.last_error":              st.Scopes.LastError,
+		"certificate.renewal.last_error": st.Certificate.Renewal.LastError,
+		"ct.last_error":                  st.CT.LastError,
+	} {
+		if !strings.Contains(got, redacted) || !strings.Contains(got, "the test network is down") {
+			t.Errorf("%s %q: want the transport error with the URL as %s…", name, got, redacted)
+		}
+	}
+	rec := httptest.NewRecorder()
+	rt.handler(platform.HealthHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	log.mu.Lock()
+	logged := log.b.String()
+	log.mu.Unlock()
+	for _, msg := range []string{"scopes not fetched; keeping the last good set", "collector certificate renewal failed; retrying", "CT poll failed; retrying next cycle"} {
+		if !strings.Contains(logged, `"msg":"`+msg+`"`) {
+			t.Errorf("the log has no %q line:\n%s", msg, logged)
+		}
+	}
+	for name, out := range map[string]string{"log": logged, "/status": rec.Body.String()} {
+		if strings.Contains(out, "s3cret-value") || strings.Contains(out, "operator") || strings.Contains(out, "key=") {
+			t.Errorf("%s shows the credentials or the query of the core URL:\n%s", name, out)
+		}
 	}
 }

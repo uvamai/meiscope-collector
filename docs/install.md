@@ -67,7 +67,7 @@ lifetime with a new key.
 
 | Variable | Meaning |
 |---|---|
-| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name or password: the collector authenticates with its certificate, and a URL with them is refused |
+| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`) |

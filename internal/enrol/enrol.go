@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/redirect"
 )
 
@@ -164,7 +165,8 @@ func (c *Client) post(ctx context.Context, path string, body []byte) (identity.C
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return identity.Credentials{}, err
+		// Never the core URL's user name or query in a log or /status.
+		return identity.Credentials{}, platform.RedactError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if err := redirect.Check(resp); err != nil {
