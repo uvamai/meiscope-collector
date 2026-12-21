@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
@@ -119,6 +120,22 @@ func TestStandaloneCommandsRefuseABadIdentity(t *testing.T) {
 		t.Fatalf("ct-poll, another core: %v", err)
 	}
 
+	// Credentials in MEISCOPE_CORE_URL are not printed (S23-3).
+	secret := map[string]string{"MEISCOPE_CORE_URL": "https://operator:s3cret-value@core.elsewhere.test"} //nolint:gosec // synthetic credentials: the test proves they are not printed
+	_, adapterErr := f.adapterRun(t, secret)
+	rtErr := func() error {
+		_, err := newEnrolledRuntime(f.getenv, platform.Config{CoreURL: secret["MEISCOPE_CORE_URL"]}, quietLog(), f.deps())
+		return err
+	}()
+	for name, err := range map[string]error{"adapter run": adapterErr, "ct-poll": ctPoll(secret), "run": rtErr} {
+		if err == nil || !strings.Contains(err.Error(), "MEISCOPE_CORE_URL is https://REDACTED@core.elsewhere.test, but this collector enrolled with the core at "+f.core.URL) {
+			t.Fatalf("%s, credentials in the URL: %v", name, err)
+		}
+		if strings.Contains(err.Error(), "s3cret-value") || strings.Contains(err.Error(), "operator") {
+			t.Fatalf("%s printed the credentials in MEISCOPE_CORE_URL: %v", name, err)
+		}
+	}
+
 	if err := os.WriteFile(filepath.Join(f.dir, "identity.pem"), []byte("not an identity\n"), 0o600); err != nil { // #nosec G703 -- a test temp file
 		t.Fatal(err)
 	}
@@ -158,5 +175,20 @@ func TestCTPollOnEnrolledHostUsesThePinnedIdentity(t *testing.T) {
 	f.mTLSOnly(t, submit.ObservationsPath)
 	if strings.Contains(errb.String(), notEnrolledWarning) {
 		t.Fatalf("enrolled host warned as not enrolled:\n%s", errb.String())
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for _, c := range [][2]string{ //nolint:gosec // synthetic credentials: the test proves they are not printed
+		{"https://core.example.test", "https://core.example.test"},
+		{"https://core.example.test:8443/api/", "https://core.example.test:8443/api/"},
+		{"https://user:pass@core.example.test/api", "https://REDACTED@core.example.test/api"},
+		{"https://token-as-user@core.example.test", "https://REDACTED@core.example.test"},
+		{" https://u:p@core.example.test ", "https://REDACTED@core.example.test"},
+		{"https://u:p@core.example.test:bad-port/api", "(a URL that cannot be parsed)"},
+	} {
+		if got := redactURL(c[0]); got != c[1] {
+			t.Errorf("redactURL(%q) = %q, want %q", c[0], got, c[1])
+		}
 	}
 }
