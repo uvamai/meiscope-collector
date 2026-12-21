@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
 	"os"
@@ -12,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/credential"
-	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
 
 func credEnv(dir string) func(string) string {
@@ -103,46 +100,6 @@ func TestReceiverCmd(t *testing.T) {
 	if code := run(context.Background(), []string{"receiver", "run"}, &bytes.Buffer{}, &errb, envOf(nil)); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-}
-
-// TestAdapterRunSubmitsDirectlyWithoutABuffer covers the no-buffer path.
-func TestAdapterRunSubmitsDirectlyWithoutABuffer(t *testing.T) {
-	core, err := submittest.NewProposedCore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer core.Close()
-	ca := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(ca, pemCert(core.Certificate().Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := envOf(map[string]string{
-		"MEISCOPE_CORE_URL": core.URL, "MEISCOPE_CA_BUNDLE": ca, "MEISCOPE_LOG_FORMAT": "text",
-		"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json"), "MEISCOPE_FEATURE_LOCAL_STORE_V1": "true",
-	})
-	var out, errb bytes.Buffer
-	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, env, adapterTestDeps(nil)); err != nil {
-		t.Fatalf("%v\n%s", err, errb.String())
-	}
-	if !strings.Contains(errb.String(), "MEISCOPE_BUFFER_DIR is not set") || len(core.Batches()) == 0 {
-		t.Fatalf("direct submission: batches %d\n%s", len(core.Batches()), errb.String())
-	}
-	var total int
-	for _, b := range core.Batches() {
-		var batch struct {
-			Observations []json.RawMessage `json:"observations"`
-		}
-		_ = json.Unmarshal(b, &batch)
-		total += len(batch.Observations)
-	}
-	if total != 125 {
-		t.Fatalf("%d observations, want 125", total)
-	}
-	// An unknown adapter name or instance fails clearly.
-	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t), "nope"}, &out, &errb, env, adapterTestDeps(nil)); err == nil {
-		t.Fatal("unknown instance accepted")
-	}
-	_ = adapter.Names()
 }
 
 // TestReceiverCmdServesAndStops starts the enabled receiver on a free

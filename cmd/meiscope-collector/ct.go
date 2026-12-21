@@ -68,14 +68,16 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	var sub *submit.Client
 	if cfg.CoreURL != "" {
 		// On an enrolled host the core is reached as run reaches it: mTLS,
-		// pinned CA only. The CT services keep their own transport.
+		// pinned CA only. The CT services keep their own transport. With no
+		// identity a release build stops here; a development build submits
+		// with deps.core.
 		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, nil, deps.creds(getenv), time.Minute)
 		if err != nil {
 			return err
 		}
 		if coreHC == nil {
 			coreHC = deps.core
-			log.Warn("this host is not enrolled: the core is reached without a collector certificate and its TLS certificate is checked against the system roots, not a pinned CA (docs/install.md)")
+			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots"))
 		}
 		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
 		if err != nil {

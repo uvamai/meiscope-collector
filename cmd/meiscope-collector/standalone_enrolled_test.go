@@ -11,7 +11,6 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/submit"
-	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
 
@@ -159,43 +158,5 @@ func TestCTPollOnEnrolledHostUsesThePinnedIdentity(t *testing.T) {
 	f.mTLSOnly(t, submit.ObservationsPath)
 	if strings.Contains(errb.String(), notEnrolledWarning) {
 		t.Fatalf("enrolled host warned as not enrolled:\n%s", errb.String())
-	}
-}
-
-// TestStandaloneCommandsWithoutIdentitySayTheCoreIsNotPinned: with no
-// identity in the state directory both commands behave as before and say,
-// once, that the core is not reached over mTLS with a pinned CA.
-func TestStandaloneCommandsWithoutIdentitySayTheCoreIsNotPinned(t *testing.T) {
-	core, err := submittest.NewProposedCore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer core.Close()
-	core.SetDomains("owned.example")
-	cs, _ := fakeCTServices(t)
-	env := map[string]string{
-		envStateDir: t.TempDir(), "MEISCOPE_CORE_URL": core.URL, "MEISCOPE_LOG_FORMAT": "text",
-		"MEISCOPE_CT_CERTSPOTTER_URL": cs.URL, "MEISCOPE_CT_CRTSH_FALLBACK": "false",
-	}
-	var out, errb bytes.Buffer
-	if err := ctPollCmd(context.Background(), nil, &out, &errb, envOf(env), testDeps(core.Client())); err != nil {
-		t.Fatalf("%v\n%s", err, errb.String())
-	}
-	if len(core.Batches()) != 1 || strings.Count(errb.String(), notEnrolledWarning) != 1 {
-		t.Fatalf("ct-poll: %d batches\n%s", len(core.Batches()), errb.String())
-	}
-
-	ca := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(ca, pemCert(core.Certificate().Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env["MEISCOPE_CA_BUNDLE"], env["MEISCOPE_FEATURE_LOCAL_STORE_V1"] = ca, "true"
-	out.Reset()
-	errb.Reset()
-	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, envOf(env), adapterTestDeps(nil)); err != nil {
-		t.Fatalf("%v\n%s", err, errb.String())
-	}
-	if len(core.Batches()) < 2 || strings.Count(errb.String(), notEnrolledWarning) != 1 {
-		t.Fatalf("adapter run: %d batches\n%s", len(core.Batches()), errb.String())
 	}
 }

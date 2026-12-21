@@ -64,14 +64,28 @@ func sameURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
+// errNotEnrolled is a release build's refusal to submit from a host with no
+// identity in dir.
+func errNotEnrolled(dir string) error {
+	return fmt.Errorf("this host is not enrolled (no identity in %s): observations are sent to the core only with the collector certificate, over the pinned connection made at enrolment; run \"meiscope-collector enrol\" (docs/install.md), or unset MEISCOPE_CORE_URL for a dry run", dir)
+}
+
+// unenrolledWarning is what a development build logs before it submits from
+// a host with no identity in dir; roots names what the core's certificate is
+// checked against instead of the pinned CA.
+func unenrolledWarning(dir, roots string) string {
+	return fmt.Sprintf("this host is not enrolled (no identity in %s) and this is a development build: the core is reached without a collector certificate and its TLS certificate is checked against %s, not a pinned CA; release builds refuse to submit (docs/install.md)", dir, roots)
+}
+
 // enrolledCoreClient returns the client that a standalone command (adapter
 // run, ct-poll) uses for the core at coreURL when this host is enrolled:
 // like run, it presents the collector certificate and trusts only the CA
 // bundle pinned at enrolment, never the system roots or MEISCOPE_CA_BUNDLE.
-// It returns nil when the state directory holds no identity (the caller
-// keeps its own client). An identity that cannot be loaded, or that belongs
-// to another core, is an error: the command never falls back to the system
-// roots on an enrolled host. The identity is only read; the certificate is
+// With no identity in the state directory a release build refuses
+// (errNotEnrolled); a development build returns nil and the caller keeps its
+// own client. A state directory that cannot be read, an identity that cannot
+// be loaded or one that belongs to another core is an error in every build:
+// the command never falls back to the system roots on an enrolled host. The identity is only read; the certificate is
 // renewed by run. base carries the proxy settings and is cloned; nil builds
 // it from the egress settings, as run does.
 func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, error) {
@@ -81,7 +95,10 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 		return nil, err
 	}
 	if !enrolled {
-		return nil, nil //nolint:nilnil // not enrolled: no pinned client
+		if !unenrolledSubmitAllowed {
+			return nil, errNotEnrolled(dir)
+		}
+		return nil, nil //nolint:nilnil // development build, not enrolled: no pinned client
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
