@@ -168,8 +168,12 @@ started on the enrolled host with the same state directory
 (`MEISCOPE_STATE_DIR`): they read the identity, present the collector
 certificate and trust only the pinned bundle for the core; the system roots
 and `MEISCOPE_CA_BUNDLE` are not used for that connection. They never renew
-the certificate (`run` does), so start a long-lived `adapter run --every`
-again after a renewal. If the identity cannot be loaded, or
+the certificate (`run` does) and they read the identity once, when they
+start: a long-lived `adapter run --every` or `ct-poll --every` keeps the
+certificate it started with, which the core accepts until it expires, so
+restart such a process at least once per certificate lifetime (30 days),
+or run the command once per interval from a scheduler instead. If the
+identity cannot be loaded, or
 `MEISCOPE_CORE_URL` names another core than the one enrolled with, they stop
 with an error instead of falling back.
 

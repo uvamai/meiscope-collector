@@ -85,7 +85,7 @@ func TestAdapterRunOnEnrolledHostTrustsOnlyThePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.dir, "ca.pem"), other, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.dir, "ca.pem"), other, 0o600); err != nil { // #nosec G703 -- a test temp file
 		t.Fatal(err)
 	}
 	before := f.core.TotalRequests()
@@ -120,7 +120,7 @@ func TestStandaloneCommandsRefuseABadIdentity(t *testing.T) {
 		t.Fatalf("ct-poll, another core: %v", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(f.dir, "identity.pem"), []byte("not an identity\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.dir, "identity.pem"), []byte("not an identity\n"), 0o600); err != nil { // #nosec G703 -- a test temp file
 		t.Fatal(err)
 	}
 	// MEISCOPE_CA_BUNDLE would let the old, unpinned client reach the core.
