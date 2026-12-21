@@ -257,14 +257,17 @@ the collector's certificate and keeps its id, authorisation and scopes.
 
 ```sh
 sudo systemctl stop meiscope-collector
-sudo sh -c 'mkdir -p /root/meiscope-collector-old && mv /var/lib/private/meiscope-collector/* /root/meiscope-collector-old/'
+sudo sh -c 'mkdir -m 700 -p /root/meiscope-collector-old && cd /var/lib/private/meiscope-collector && mv identity.pem identity.json ca.pem scope-keys.json /root/meiscope-collector-old/'
 sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
 sudo systemctl start meiscope-collector
 sudo rm -r /root/meiscope-collector-old      # once GET /status shows "enrolled": true
 ```
 
-Move the files out of the state directory; do **not** move or delete the
-directory itself. On a packaged install `/var/lib/meiscope-collector` is a
+Move only the four identity files (`identity.pem`, `identity.json`, `ca.pem`,
+`scope-keys.json`) out of the state directory. Everything else stays: CT
+progress (`ct-state.json`), the accepted scope versions and a buffer kept
+there go on where they were. Do **not** move or delete the directory itself.
+On a packaged install `/var/lib/meiscope-collector` is a
 link to `/var/lib/private/meiscope-collector`, which systemd manages:
 moving the link away and enrolling leaves two directories, and the service
 then fails to start ("Failed to set up special execution directory"). If
