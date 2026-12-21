@@ -154,6 +154,7 @@ type enrolledRuntime struct {
 	refusedGen uint64
 	refusedAt  time.Time
 	refused    bool
+	ctStop     context.CancelFunc // cancels the CT poll in progress; nil when none
 	ctLast     time.Time
 	ctErr      string
 }
@@ -234,7 +235,16 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	rt.sched = newSchedule(func() ([]scope.Signed, error) { return rt.scopes.Signed(), nil }, keys, schedTracker, log)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
-	rt.sched.submit = submitTo(sub, log)
+	send := submitTo(sub, log)
+	rt.sched.submit = func(ctx context.Context, obs []submit.Observation) error {
+		// A refused collector sends nothing: what the cancelled run gathered
+		// under scopes the core has withdrawn is discarded.
+		if rt.isRefused() {
+			log.WarnContext(ctx, discardedMessage, "count", len(obs))
+			return nil
+		}
+		return send(ctx, obs)
+	}
 	if ctEvery > 0 {
 		ctCfg, err := ct.LoadConfig(getenv)
 		if err != nil {
@@ -309,6 +319,10 @@ func (rt *enrolledRuntime) isExpired() bool {
 // refusedMessage is logged once when the core's refusal is confirmed.
 const refusedMessage = "the core refused this collector's certificate (HTTP 401): it was probably revoked or retired in the portal; nothing is scanned or sent. If this is unexpected ask your Meiscope admin; to remove the collector see docs/install.md 'Removing a collector'"
 
+// discardedMessage is logged for the results of a run that ends while the
+// core refuses the collector.
+const discardedMessage = "observations discarded: the core refuses this collector's certificate, so nothing is sent"
+
 // fetchScopes is the scope set's fetcher: GET /collector/v1/scopes, with the
 // outcome watched for a core that refuses this collector.
 func (rt *enrolledRuntime) fetchScopes(ctx context.Context) ([]scope.Signed, error) {
@@ -353,6 +367,9 @@ func (rt *enrolledRuntime) noteScopeFetch(ctx context.Context, gen uint64, err e
 		rt.refusedGen, rt.refusedAt = gen, now
 	case now.Sub(rt.refusedAt) >= rt.refresh:
 		rt.refused, entered = true, true
+		if rt.ctStop != nil {
+			rt.ctStop() // a CT poll in progress submits nothing (pollCT)
+		}
 	}
 	rt.mu.Unlock()
 	switch {
@@ -374,14 +391,26 @@ func (rt *enrolledRuntime) isRefused() bool {
 
 // pollCT runs one CT poll and records its outcome for the status output.
 // Nothing is polled, at the core or at a public CT service, on behalf of a
-// collector the core refuses.
+// collector the core refuses: no poll starts, and a poll in progress when the
+// refusal is confirmed is cancelled there (noteScopeFetch), so it submits
+// nothing and keeps no progress; what it found is found again after recovery.
 func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
-	if rt.isRefused() {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rt.mu.Lock()
+	if rt.refused {
+		rt.mu.Unlock()
 		return nil
 	}
+	rt.ctStop = cancel
+	rt.mu.Unlock()
 	err := rt.ctPoll(ctx)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.ctStop = nil
+	if rt.refused {
+		return nil
+	}
 	rt.ctLast, rt.ctErr = rt.clk.Now(), ""
 	if err != nil {
 		rt.ctErr = err.Error()

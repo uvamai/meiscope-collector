@@ -18,6 +18,8 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/runner"
+	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -439,4 +441,212 @@ func TestEnrolledRunDoesNotReadTheCABundle(t *testing.T) {
 		t.Fatalf("scopes not fetched with the pinned bundle: %v", err)
 	}
 	f.mTLSOnly(t, submit.ScopesPath)
+}
+
+// messages are the messages of the log lines at level.
+func (l *logBuffer) messages(t *testing.T, level string) []string {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(l.b.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if rec.Level == level {
+			out = append(out, rec.Msg)
+		}
+	}
+	return out
+}
+
+// emittingRuns replaces the runner: every run reports one observation and
+// its start, then holds until it is cancelled or finish is closed.
+type emittingRuns struct {
+	*fakeRuns
+	finish chan struct{}
+}
+
+func (e *emittingRuns) run(ctx context.Context, sc *scope.Scope, emit func(submit.Observation)) (runner.Report, error) {
+	emit(submit.Observation{
+		Target:     submit.Target{Kind: submit.KindFile, Host: "app01.example.test", Path: "/opt/app/k.jks"},
+		Method:     submit.MethodAdapter,
+		ObservedAt: time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC),
+		Outcome:    submit.OutcomeReached,
+		Adapter:    &submit.AdapterEvidence{Source: "osquery", File: &submit.FileDigest{SHA256: strings.Repeat("0a", 32)}},
+	})
+	e.started <- sc.ID
+	select {
+	case <-ctx.Done():
+		e.cancelled <- sc.ID
+		return runner.Report{}, ctx.Err()
+	case <-e.finish:
+		return runner.Report{}, nil
+	}
+}
+
+// refuse has the core answer 401 to two scope fetches a refresh interval
+// apart: the refusal is confirmed.
+func (f *refusedFixture) refuse(t *testing.T) {
+	t.Helper()
+	f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	f.clk.Advance(f.rt.refresh)
+	if f.fetch() || f.rt.status().Certificate.State != "refused" {
+		t.Fatalf("the refusal was not confirmed: %+v", f.rt.status().Certificate)
+	}
+}
+
+// restore has the core accept the collector again.
+func (f *refusedFixture) restore(t *testing.T) {
+	t.Helper()
+	f.core.Fail(submit.ScopesPath, 0)
+	f.clk.Advance(f.rt.refresh)
+	if !f.fetch() || f.rt.isRefused() {
+		t.Fatalf("not restored: %+v", f.rt.status().Certificate)
+	}
+}
+
+// TestEnrolledRefusedSendsNothing: the run that is cancelled when the refusal
+// is confirmed used to POST what it had seen (P40-2). A refused collector
+// sends no observation; its renewal attempts go on, quietly and with the
+// usual back-off; after recovery observations are sent again.
+func TestEnrolledRefusedSendsNothing(t *testing.T) {
+	f := newRefusedFixture(t)
+	rt, ctx := f.rt, context.Background()
+	runs := &emittingRuns{fakeRuns: f.runs, finish: make(chan struct{})}
+	rt.sched.runFn = runs.run
+	rt.sched.tick(ctx)
+	expect(t, runs.started, "scope-a")
+
+	f.refuse(t)
+	rt.sched.tick(ctx)
+	expect(t, runs.cancelled, "scope-a")
+	settle(t, rt.sched)
+	if n := f.core.Requests(submit.ObservationsPath); n != 0 {
+		t.Fatalf("%d POSTs to %s by a refused collector, want none", n, submit.ObservationsPath)
+	}
+	if n := f.log.count(t, "WARN", discardedMessage); n != 1 {
+		t.Fatalf("the discarded observations were logged %d times, want once", n)
+	}
+
+	// Renewal is still attempted from renew_at on (a restored collector near
+	// its expiry must renew): a refused attempt is a warning, never an error,
+	// and the waits are the renewer's usual back-off.
+	f.core.Fail(enrol.CertificatePath, http.StatusUnauthorized)
+	f.clk.Advance(rt.store.RenewAt().Sub(f.clk.Now()))
+	base := enrol.RenewBackoff.Base
+	for i, want := range []time.Duration{base, 2 * base, 4 * base} {
+		wait, err := rt.renewer.Step(ctx)
+		if err != nil || wait < want/2 || wait > want {
+			t.Fatalf("renewal attempt %d while refused: wait %s (want %s to %s), error %v", i+1, wait, want/2, want, err)
+		}
+		f.clk.Advance(wait)
+	}
+	if n := f.core.Requests(enrol.CertificatePath); n != 3 {
+		t.Fatalf("%d renewal requests while refused, want 3", n)
+	}
+	if n := f.log.count(t, "WARN", "collector certificate renewal failed; retrying"); n != 3 {
+		t.Fatalf("%d renewal warnings, want 3", n)
+	}
+	for _, msg := range f.log.messages(t, "ERROR") {
+		if strings.Contains(msg, "renew") {
+			t.Fatalf("a renewal attempt while refused was logged as an error: %s", msg)
+		}
+	}
+	if n := f.core.Requests(submit.ObservationsPath); n != 0 {
+		t.Fatalf("%d POSTs to %s by a refused collector, want none", n, submit.ObservationsPath)
+	}
+
+	// Restored: the scope runs again and its results are sent.
+	f.restore(t)
+	tickUntil(ctx, t, rt.sched, runs.started, "scope-a")
+	close(runs.finish)
+	settle(t, rt.sched)
+	if n := len(f.core.Submit.Batches()); n != 1 || len(f.core.Submit.Errors()) != 0 {
+		t.Fatalf("%d batches after recovery, want 1 (errors %v)", n, f.core.Submit.Errors())
+	}
+}
+
+// TestEnrolledRefusedStopsTheCTPollInProgress: a CT poll that is under way
+// when the refusal is confirmed submits nothing and keeps no progress; the
+// first poll after recovery finds and sends the same certificates.
+func TestEnrolledRefusedStopsTheCTPollInProgress(t *testing.T) {
+	issuances, err := os.ReadFile(fixtures + "certspotter/issuances-owned.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := &refusedFixture{enrolledFixture: newEnrolledFixture(t, clk, 0), clk: clk, log: &logBuffer{}}
+	asked, release := make(chan struct{}, 16), make(chan struct{})
+	ctService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		if r.URL.Query().Get("after") != "" {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		_, _ = w.Write(issuances)
+	}))
+	t.Cleanup(ctService.Close)
+	f.env[envCTInterval] = "1h"
+	f.env["MEISCOPE_CT_CERTSPOTTER_URL"] = ctService.URL
+	f.env["MEISCOPE_CT_CRTSH_FALLBACK"] = "false"
+	f.core.Submit.SetDomains("owned.example")
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(f.log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rt = rt
+	if !f.fetch() {
+		t.Fatal("the first fetch failed")
+	}
+
+	polled := make(chan error, 1)
+	go func() { polled <- rt.pollCT(context.Background()) }()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the CT service was not asked")
+	}
+	f.refuse(t)
+	close(release) // without the cancellation the poll would now go on and submit
+	select {
+	case err := <-polled:
+		if err != nil {
+			t.Fatalf("the cancelled poll reported %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the CT poll did not stop")
+	}
+	if n := f.core.Requests(submit.ObservationsPath); n != 0 {
+		t.Fatalf("%d POSTs to %s by a refused collector, want none", n, submit.ObservationsPath)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, ctStateFile)); !os.IsNotExist(err) {
+		t.Fatalf("CT progress was kept for a poll that sent nothing: %v", err)
+	}
+	if st := rt.status().CT; st.LastError != "" || !st.LastPoll.IsZero() {
+		t.Fatalf("CT status %+v: the cancelled poll is not a poll", st)
+	}
+
+	f.restore(t)
+	if err := rt.pollCT(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.core.Submit.Batches()); n != 1 || len(f.core.Submit.Errors()) != 0 {
+		t.Fatalf("%d batches after recovery, want 1 (errors %v)", n, f.core.Submit.Errors())
+	}
 }

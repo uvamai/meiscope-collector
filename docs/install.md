@@ -148,8 +148,16 @@ fetch made with the same certificate at least one refresh interval
 (`MEISCOPE_SCOPE_REFRESH`) after the first; a single 401 changes nothing,
 because a request sent just before a renewed certificate takes over can be
 refused once. From then on it drops its scopes (nothing is probed; a run in
-progress is cancelled within seconds), stops polling Certificate
-Transparency, and sends nothing. It logs one error, "the core refused this
+progress is cancelled within seconds and what it had seen is discarded,
+with one warning that gives the count), stops polling Certificate
+Transparency (a poll in progress is cancelled and keeps no progress), and
+sends no observation. Two calls to the core go on: the scope fetch, which
+is how the collector learns that it is accepted again, and, from `renew_at`
+on, the certificate renewal with its usual back-off (a refused attempt is a
+warning), so that a collector restored close to its expiry still renews.
+`adapter run` is a separate process and does not know the state: the core
+refuses its submissions, and with `MEISCOPE_BUFFER_DIR` its observations
+stay in the buffer and are sent after recovery. It logs one error, "the core refused this
 collector's certificate (HTTP 401): it was probably revoked or retired in
 the portal; nothing is scanned or sent. …", `/healthz` keeps answering and
 `GET /status` shows `"state": "refused"` with `refused_since`. It keeps

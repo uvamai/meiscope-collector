@@ -425,3 +425,41 @@ func TestUnknownRejectionCode(t *testing.T) {
 		t.Fatalf("core received %v", got)
 	}
 }
+
+// TestRefusedFlushLeavesTheBufferUntouched: a core that answers 401 (the
+// collector is revoked or retired) gets nothing acknowledged: the buffer
+// file is byte for byte what it was, and everything is sent, in order, once
+// the core accepts the collector again.
+func TestRefusedFlushLeavesTheBufferUntouched(t *testing.T) {
+	core := newCore(t)
+	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
+	sub := noRetry(core, clk)
+	b := open(t, dir, k, clk, nil)
+	if err := b.Enqueue(context.Background(), []submit.Observation{obs(0), obs(1), obs(2)}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, "buffer.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		core.FailNext(http.StatusUnauthorized)
+		if _, err := b.Flush(context.Background(), sub, 2); !submit.IsPermanent(err) {
+			t.Fatalf("flush against a refusing core: %v", err)
+		}
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "buffer.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Depth() != 3 || !bytes.Equal(before, after) || len(core.Batches()) != 0 {
+		t.Fatalf("depth %d, buffer changed %t, batches %d", b.Depth(), !bytes.Equal(before, after), len(core.Batches()))
+	}
+	res, err := b.Flush(context.Background(), sub, 2)
+	if err != nil || res.Sent != 3 || res.Accepted != 3 || res.Remaining != 0 {
+		t.Fatalf("flush after recovery %+v, %v", res, err)
+	}
+	if got := paths(t, core); !equal(got, wantPaths(3, 0)) {
+		t.Fatalf("core received %v", got)
+	}
+}
