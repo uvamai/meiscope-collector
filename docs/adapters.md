@@ -123,6 +123,12 @@ meiscope-collector adapter run --config adapters.json [--every 24h] [NAME...]
 meiscope-collector adapter pack [--format osquery|fleet] [--query NAME] [--max-file-bytes N] [--max-files N]
 ```
 
+**Packaged installs (deb, rpm), this release:** `adapter run` cannot submit
+to the core from a host where the collector runs as the packaged service,
+because only the service's own user can read the identity
+([install.md](install.md), "Running an enrolled collector"). Use it there as
+a dry run. Running adapters inside the enrolled service is planned.
+
 Without `MEISCOPE_CORE_URL` the run is a dry run: the observation batch goes to
 stdout and cursors are not saved. With it, observations go through the local
 buffer when `MEISCOPE_BUFFER_DIR` is set (recommended), else straight to the core.

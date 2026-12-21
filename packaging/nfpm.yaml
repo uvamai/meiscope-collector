@@ -16,6 +16,13 @@ vendor: UVAMAI
 homepage: https://github.com/uvamai/meiscope-collector
 license: Apache-2.0
 
+# Maintainer scripts (docs/install.md, "Removing a collector"): removing the
+# package stops and disables the service; a deb purge deletes the identity.
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh
+  postremove: packaging/scripts/postremove.sh
+
 contents:
   # nFPM does not expand variables in src; task package stages the binary for
   # the current GOARCH here before each run.

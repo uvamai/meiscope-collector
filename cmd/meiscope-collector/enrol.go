@@ -186,11 +186,16 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	cred, err := cl.Enrol(ctx, tok, name, plat, csr)
 	if err != nil {
+		var answered *enrol.Error
+		if !errors.As(err, &answered) && !errors.Is(err, enrol.ErrTokenRefused) && !errors.Is(err, enrol.ErrEnrolmentRefused) && !errors.Is(err, enrol.ErrNameTaken) {
+			// No answer: the core may or may not have used the code.
+			return fmt.Errorf("%w\nno answer came back from the core, so it is not known whether the code was used: try again with the same code. If it is then refused as already used, the core did enrol this collector and its answer was lost: ask your Meiscope admin for a re-register request for this collector", err)
+		}
 		return err
 	}
 	s, err := identity.Save(dir, cfg.CoreURL, key, cred)
 	if err != nil {
-		return fmt.Errorf("the core issued a certificate, but it could not be kept (the token is now used; ask for a new one): %w", err)
+		return fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
 	}
 	if tf != nil {
 		if werr := tf.wipe(); werr != nil {
@@ -199,6 +204,9 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	fmt.Fprintf(stdout, "enrolled as collector %s\ncertificate valid until %s (renewed automatically from %s)\nidentity kept in %s\n",
 		s.CollectorID(), s.NotAfter().UTC().Format(time.RFC3339), s.RenewAt().UTC().Format(time.RFC3339), dir)
+	// A collector that was started before it was enrolled reads the identity
+	// only when it starts.
+	fmt.Fprintln(stdout, "start the collector, or restart it if it is already running: systemctl restart meiscope-collector")
 	return nil
 }
 
