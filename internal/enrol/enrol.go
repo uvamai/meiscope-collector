@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/redirect"
 )
 
 // Endpoints below the core base URL.
@@ -42,8 +43,9 @@ var ErrNameTaken = errors.New("the tenant already has a collector of this token'
 var ErrEnrolmentRefused = errors.New("the core refused this enrolment: the device does not match the approved request (name, operating system, architecture or package); the tenant admin can see why")
 
 // ErrRedirected is any 3xx answer. The collector never follows a redirect,
-// so the token is never sent to another address.
-var ErrRedirected = errors.New("the core answered with a redirect; it is not followed and the token was not sent anywhere else: check MEISCOPE_CORE_URL")
+// so the token is never sent to another address. It is redirect.ErrRefused:
+// callers may check either.
+var ErrRedirected = redirect.ErrRefused
 
 // Platform is what the collector was built for (contract 0.10.0).
 type Platform struct {
@@ -96,7 +98,9 @@ func New(base string, hc *http.Client, userAgent string) (*Client, error) {
 	if hc == nil {
 		return nil, errors.New("enrol: no HTTP client")
 	}
-	return &Client{base: u, hc: hc, userAgent: userAgent}, nil
+	// Never follow a redirect: the token and the CSR go to the configured
+	// core only.
+	return &Client{base: u, hc: redirect.Client(hc), userAgent: userAgent}, nil
 }
 
 // Enrol redeems token with csr (PEM) and returns the issued credentials.
@@ -158,18 +162,13 @@ func (c *Client) post(ctx context.Context, path string, body []byte) (identity.C
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
-	// Never follow a redirect: a 307/308 would replay the body, and with it
-	// the token, to another address (AC-G3-14). Copy the client so the
-	// caller's own redirect policy is not changed.
-	hc := *c.hc
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := hc.Do(req)
+	resp, err := c.hc.Do(req)
 	if err != nil {
 		return identity.Credentials{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return identity.Credentials{}, ErrRedirected
+	if err := redirect.Check(resp); err != nil {
+		return identity.Credentials{}, err
 	}
 	if resp.StatusCode != http.StatusCreated {
 		return identity.Credentials{}, readError(resp)

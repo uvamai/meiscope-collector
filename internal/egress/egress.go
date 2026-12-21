@@ -27,6 +27,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/redirect"
 )
 
 // Config is the egress configuration (MEISCOPE_PROXY_URL,
@@ -41,7 +42,8 @@ type Config struct {
 	// CredentialRef names the proxy credential ("user:password", sent as
 	// Basic) in the credential source; empty: no proxy authentication.
 	CredentialRef string
-	// CABundle is a PEM file of extra trusted roots, added to the system pool.
+	// CABundle is a PEM file of extra trusted roots, added to the system pool
+	// (or used alone with Options.PinnedOnly).
 	CABundle string
 }
 
@@ -206,7 +208,10 @@ func bypassed(host string, entries []string) bool {
 	return false
 }
 
-// Client wraps a transport in an http.Client with a timeout.
+// Client wraps a transport in an http.Client with a timeout. It never
+// follows a redirect: a 3xx answer comes back to the caller as it is
+// (redirect.Check turns it into an error), so a request body or a token is
+// never replayed to a URL nobody configured.
 func Client(t http.RoundTripper, timeout time.Duration) *http.Client {
-	return &http.Client{Transport: t, Timeout: timeout}
+	return &http.Client{Transport: t, Timeout: timeout, CheckRedirect: redirect.Refuse}
 }

@@ -99,7 +99,7 @@ func defaultEnrolDeps() enrolDeps {
 func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps enrolDeps) error {
 	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	token := fs.String("token", "", "one-time enrolment token issued by the core (prefer --token-file: arguments are visible to other users)")
+	token := fs.String("token", "", "deprecated: use --token-file (arguments are visible to other users and kept in shell history)")
 	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
 	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
 	caFlag := fs.String("ca-bundle", "", "PEM file of the CA to trust for enrolment instead of the Meiscope CA bundle built into the package (default: MEISCOPE_CA_BUNDLE, else the built-in bundle); only for a core that is not Meiscope's own service")
@@ -117,7 +117,10 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		defer func() { _ = tf.Close() }()
 	}
 	if tok == "" {
-		return errors.New("a token is required: --token-file PATH (or - for standard input), or --token TOKEN")
+		return errors.New("a token is required: --token-file PATH, or --token-file - to read it from standard input")
+	}
+	if *token != "" {
+		fmt.Fprintln(stderr, "warning: --token is deprecated and will be removed: command-line arguments are visible to other users of this host and are kept in shell history; use --token-file PATH or --token-file - (standard input) instead")
 	}
 	name := strings.TrimSpace(*nameFlag)
 	if name == "" {
