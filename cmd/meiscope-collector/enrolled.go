@@ -76,7 +76,11 @@ func sameURL(a, b string) bool {
 // it from the egress settings, as run does.
 func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, error) {
 	dir := stateDir(getenv)
-	if !identity.Exists(dir) {
+	enrolled, err := identity.Exists(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !enrolled {
 		return nil, nil //nolint:nilnil // not enrolled: no pinned client
 	}
 	store, err := identity.Load(dir)

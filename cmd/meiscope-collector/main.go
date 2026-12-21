@@ -112,7 +112,11 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	if err != nil {
 		return err
 	}
-	if identity.Exists(stateDir(getenv)) {
+	enrolled, err := identity.Exists(stateDir(getenv))
+	if err != nil {
+		return err
+	}
+	if enrolled {
 		rt, err := newEnrolledRuntime(getenv, cfg, log, defaultEnrolledDeps())
 		if err != nil {
 			return err

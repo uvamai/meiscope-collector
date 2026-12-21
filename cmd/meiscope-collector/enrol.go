@@ -143,7 +143,11 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return errors.New("MEISCOPE_CORE_URL is not set: the https URL of the core's collector endpoint")
 	}
 	dir := stateDir(getenv)
-	if identity.Exists(dir) {
+	enrolled, err := identity.Exists(dir)
+	if err != nil {
+		return err
+	}
+	if enrolled {
 		if s, lerr := identity.Load(dir); lerr == nil {
 			return fmt.Errorf("already enrolled as collector %s in %s; to enrol again, stop the collector and move that directory away", s.CollectorID(), dir)
 		}
