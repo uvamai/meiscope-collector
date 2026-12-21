@@ -141,6 +141,24 @@ refused) and drops its scopes; `/healthz` keeps answering and `GET /status`
 shows `"state": "expired"`. Enrol again with the code of a re-register
 request (see "Enrolling again").
 
+If the core refuses the collector's certificate (it answers HTTP 401 to the
+collector's mTLS calls: the collector was revoked or retired in the portal),
+the collector stops working for that core. It acts on a second refused scope
+fetch made with the same certificate at least one refresh interval
+(`MEISCOPE_SCOPE_REFRESH`) after the first; a single 401 changes nothing,
+because a request sent just before a renewed certificate takes over can be
+refused once. From then on it drops its scopes (nothing is probed; a run in
+progress is cancelled within seconds), stops polling Certificate
+Transparency, and sends nothing. It logs one error, "the core refused this
+collector's certificate (HTTP 401): it was probably revoked or retired in
+the portal; nothing is scanned or sent. …", `/healthz` keeps answering and
+`GET /status` shows `"state": "refused"` with `refused_since`. It keeps
+asking for its scopes at the refresh interval: if the collector is restored
+at the core, the first fetch that succeeds brings the scopes back and normal
+operation resumes by itself (one info line says so). A network error, a 5xx
+answer or 403 (for example `source_ip_not_allowed` after the collector moved
+to another address) is not a refusal: the last good set is kept as before.
+
 **Scope-signing keys are pinned at enrolment, and a renewal cannot add or
 replace one.** The core's renewal answer may repeat the pinned keys or drop
 one (the core retires a key), never anything else. A renewal is
@@ -299,9 +317,12 @@ that `enrol` is spent, so ask for a new re-register request.
    state files are wherever you configured them (`MEISCOPE_BUFFER_DIR`,
    `MEISCOPE_CT_STATE_FILE`, `MEISCOPE_ADAPTER_STATE_FILE`).
 
-A collector that is revoked in the portal but still installed is refused by
-the core at every call; it holds no new scopes, but see `GET /status` and
-its log, and remove it.
+A collector that is revoked or retired in the portal but still installed is
+refused by the core at every call. Within about two scope refresh intervals
+it drops its scopes and stops scanning, polling and sending; its log has the
+error "the core refused this collector's certificate (HTTP 401) …" and
+`GET /status` shows `"state": "refused"`. It goes on asking the core for its
+scopes at the refresh interval until it is removed: remove it.
 
 ### Local listener
 
@@ -345,7 +366,9 @@ $ curl -s http://127.0.0.1:8090/status
 
 `probing.state` is `active`, `paused` (after `POST /pause`) or `stopped`
 (the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
-the current certificate still works) or `expired`. `/status` never shows
+the current certificate still works), `refused` (the core answers 401 to
+this collector: revoked or retired in the portal; `certificate.refused_since`
+is the time of the first refusal, and `scopes.count` is 0) or `expired`. `/status` never shows
 keys, tokens or credentials; `/healthz` is unchanged (liveness only).
 `/status` is served only by an enrolled collector.
 

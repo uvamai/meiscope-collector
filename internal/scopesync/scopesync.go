@@ -205,6 +205,18 @@ func (s *Set) Stop(reason string) {
 	s.held = map[string]entry{}
 }
 
+// Drop empties the set without stopping it: nothing may run until a later
+// Refresh brings scopes back (the core refuses this collector for now).
+func (s *Set) Drop(ctx context.Context, reason string) {
+	s.mu.Lock()
+	prev := s.held
+	s.held = map[string]entry{}
+	s.mu.Unlock()
+	for id := range prev {
+		s.log.InfoContext(ctx, "scope dropped: "+reason, "scope", id)
+	}
+}
+
 // Stopped returns the reason the set was stopped, or "".
 func (s *Set) Stopped() string {
 	s.mu.Lock()

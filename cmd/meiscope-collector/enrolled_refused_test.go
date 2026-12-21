@@ -1,0 +1,371 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/enrol"
+	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/submit"
+)
+
+// logBuffer collects the JSON log of a runtime under test.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+// count is the number of log lines at level whose message is msg.
+func (l *logBuffer) count(t *testing.T, level, msg string) int {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(l.b.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if rec.Level == level && rec.Msg == msg {
+			n++
+		}
+	}
+	return n
+}
+
+const recoveredMessage = "the core accepts this collector's certificate again: scanning and sending resume"
+
+// refusedFixture is an enrolled runtime on a fake clock, holding scope-a,
+// with its log captured, fake runs and CT polling of a counting CT service.
+type refusedFixture struct {
+	*enrolledFixture
+	clk    *clock.Fake
+	rt     *enrolledRuntime
+	runs   *fakeRuns
+	log    *logBuffer
+	ctHits *atomic.Int64
+}
+
+func newRefusedFixture(t *testing.T) *refusedFixture {
+	t.Helper()
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := &refusedFixture{enrolledFixture: newEnrolledFixture(t, clk, 0), clk: clk, runs: newFakeRuns(), log: &logBuffer{}, ctHits: &atomic.Int64{}}
+	ctService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f.ctHits.Add(1)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(ctService.Close)
+	f.env[envCTInterval] = "1h"
+	f.env["MEISCOPE_CT_CERTSPOTTER_URL"] = ctService.URL
+	f.env["MEISCOPE_CT_CRTSH_FALLBACK"] = "false"
+	f.core.Submit.SetDomains("owned.example")
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(f.log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rt = rt
+	rt.sched.runFn = f.runs.run
+	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
+	if err := rt.scopes.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// fetch runs one scope refresh and reports whether it succeeded.
+func (f *refusedFixture) fetch() bool { return f.rt.scopes.Refresh(context.Background()) == nil }
+
+// wantNormal fails unless the collector works as usual: certificate state
+// want, scope-a held, no refusal logged.
+func (f *refusedFixture) wantNormal(t *testing.T, want string) {
+	t.Helper()
+	st := f.rt.status()
+	if st.Certificate.State != want || !st.Certificate.RefusedSince.IsZero() {
+		t.Fatalf("certificate %+v, want state %s and no refusal", st.Certificate, want)
+	}
+	if st.Scopes.Count != 1 || len(f.rt.scopes.Signed()) != 1 {
+		t.Fatalf("scopes %+v: the held scope must stay", st.Scopes)
+	}
+	if n := f.log.count(t, "ERROR", refusedMessage); n != 0 {
+		t.Fatalf("the refusal was logged %d times", n)
+	}
+}
+
+// TestEnrolledRefusedByTheCoreStopsAndRecovers: a collector that the core
+// answers 401 (revoked or retired in the portal) used to keep probing its
+// last good scopes and show certificate "valid" (COL-C). Once the refusal is
+// confirmed it drops its scopes, probes and polls nothing, says so once, and
+// keeps asking; the first fetch that succeeds restores it.
+func TestEnrolledRefusedByTheCoreStopsAndRecovers(t *testing.T) {
+	f := newRefusedFixture(t)
+	rt, ctx := f.rt, context.Background()
+	rt.sched.tick(ctx)
+	expect(t, f.runs.started, "scope-a@1")
+	if err := rt.pollCT(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ctBefore, domainsBefore := f.ctHits.Load(), f.core.Requests(submit.OwnedDomainsPath)
+	if ctBefore == 0 || domainsBefore != 1 {
+		t.Fatalf("CT was not polled before the refusal: %d CT requests, %d owned-domains requests", ctBefore, domainsBefore)
+	}
+
+	// The first 401 is not acted on.
+	f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+	firstRefusal := f.clk.Now()
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	f.wantNormal(t, "valid")
+	// Nor is a second one sooner than a refresh interval after the first.
+	f.clk.Advance(rt.refresh - time.Second)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	f.wantNormal(t, "valid")
+	rt.sched.tick(ctx)
+	wantRunning(t, rt.sched, 1)
+
+	// A refusal a refresh interval after the first, with the same
+	// certificate, is confirmed.
+	f.clk.Advance(time.Second)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	st := rt.status()
+	if st.Certificate.State != "refused" || !st.Certificate.RefusedSince.Equal(firstRefusal) {
+		t.Fatalf("certificate %+v, want refused since %s", st.Certificate, firstRefusal)
+	}
+	if st.Scopes.Count != 0 || len(rt.scopes.Signed()) != 0 || st.Scopes.Stopped != "" {
+		t.Fatalf("scopes %+v: they must be dropped, and the set not stopped for good", st.Scopes)
+	}
+	// The run in progress is cancelled at the next tick and nothing starts.
+	rt.sched.tick(ctx)
+	expect(t, f.runs.cancelled, "scope-a@1")
+	settle(t, rt.sched)
+	rt.sched.tick(ctx)
+	if p := rt.status().Probing; p.Scopes != 0 || p.Running != 0 {
+		t.Fatalf("probing %+v after the refusal", p)
+	}
+	select {
+	case got := <-f.runs.started:
+		t.Fatalf("%s started while the core refuses the collector", got)
+	default:
+	}
+	// CT: nothing is asked of the core or of a public CT service.
+	if err := rt.pollCT(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c, d := f.ctHits.Load(), f.core.Requests(submit.OwnedDomainsPath); c != ctBefore || d != domainsBefore {
+		t.Fatalf("CT polled for a refused collector: CT requests %d -> %d, owned-domains requests %d -> %d", ctBefore, c, domainsBefore, d)
+	}
+	if n := len(f.core.Submit.Batches()); n != 0 {
+		t.Fatalf("%d batches submitted", n)
+	}
+
+	// It keeps asking at the refresh interval, and says so only once.
+	asked := f.core.Requests(submit.ScopesPath)
+	for range 3 {
+		if w := rt.scopes.Wait(rt.refresh); w > rt.refresh {
+			t.Fatalf("next fetch in %s, later than the refresh interval", w)
+		}
+		f.clk.Advance(rt.refresh)
+		if f.fetch() {
+			t.Fatal("the fetch should have been refused")
+		}
+	}
+	if n := f.core.Requests(submit.ScopesPath); n != asked+3 {
+		t.Fatalf("%d scope fetches while refused, want %d", n-asked, 3)
+	}
+	if n := f.log.count(t, "ERROR", refusedMessage); n != 1 {
+		t.Fatalf("the refusal was logged %d times, want once", n)
+	}
+	if st := rt.status().Certificate; st.State != "refused" || !st.RefusedSince.Equal(firstRefusal) {
+		t.Fatalf("certificate %+v", st)
+	}
+
+	// /healthz still answers; /status says refused, and since when.
+	h := rt.handler(platform.HealthHandler())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", http.NoBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/healthz answered %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	var got struct {
+		Enrolled    bool `json:"enrolled"`
+		Certificate struct {
+			State        string    `json:"state"`
+			RefusedSince time.Time `json:"refused_since"`
+			NotAfter     time.Time `json:"not_after"`
+		} `json:"certificate"`
+		Scopes struct {
+			Count     int    `json:"count"`
+			LastError string `json:"last_error"`
+		} `json:"scopes"`
+		Probing struct {
+			State   string `json:"state"`
+			Scopes  int    `json:"scopes"`
+			Running int    `json:"running"`
+		} `json:"probing"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s: %v", rec.Code, rec.Body.String(), err)
+	}
+	if !got.Enrolled || got.Certificate.State != "refused" || !got.Certificate.RefusedSince.Equal(firstRefusal) || got.Certificate.NotAfter.IsZero() ||
+		got.Scopes.Count != 0 || !strings.Contains(got.Scopes.LastError, "HTTP 401") || got.Probing.Scopes != 0 || got.Probing.Running != 0 {
+		t.Fatalf("status %s", rec.Body.String())
+	}
+
+	// The collector is restored at the core: the next fetch brings it back.
+	f.core.Fail(submit.ScopesPath, 0)
+	f.clk.Advance(rt.refresh)
+	if !f.fetch() {
+		t.Fatal("the fetch should have succeeded")
+	}
+	f2 := rt.status()
+	if f2.Certificate.State != "valid" || !f2.Certificate.RefusedSince.IsZero() || f2.Scopes.Count != 1 {
+		t.Fatalf("status after recovery %+v", f2)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	if strings.Contains(rec.Body.String(), "refused_since") {
+		t.Fatalf("refused_since still shown after recovery: %s", rec.Body.String())
+	}
+	if n := f.log.count(t, "INFO", recoveredMessage); n != 1 {
+		t.Fatalf("the recovery was logged %d times, want once", n)
+	}
+	tickUntil(ctx, t, rt.sched, f.runs.started, "scope-a@1")
+	if err := rt.pollCT(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c, d := f.ctHits.Load(), f.core.Requests(submit.OwnedDomainsPath); c == ctBefore || d != domainsBefore+1 {
+		t.Fatalf("CT not polled after recovery: CT requests %d -> %d, owned-domains requests %d -> %d", ctBefore, c, domainsBefore, d)
+	}
+	// A later refusal needs confirming again.
+	f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+	f.clk.Advance(rt.refresh)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	if st := rt.status(); st.Certificate.State != "valid" || st.Scopes.Count != 1 {
+		t.Fatalf("one refusal after a recovery was acted on: %+v", st)
+	}
+	if n := f.log.count(t, "ERROR", refusedMessage); n != 1 {
+		t.Fatalf("the refusal was logged %d times, want once", n)
+	}
+}
+
+// TestEnrolledSingleRefusalThenSuccessChangesNothing: a 401 followed by a
+// fetch that succeeds is forgotten, however often that happens.
+func TestEnrolledSingleRefusalThenSuccessChangesNothing(t *testing.T) {
+	f := newRefusedFixture(t)
+	for range 4 {
+		f.core.FailNext(submit.ScopesPath, http.StatusUnauthorized)
+		f.clk.Advance(f.rt.refresh)
+		if f.fetch() {
+			t.Fatal("the fetch should have been refused")
+		}
+		f.wantNormal(t, "valid")
+		f.clk.Advance(f.rt.refresh)
+		if !f.fetch() {
+			t.Fatal("the fetch should have succeeded")
+		}
+		f.wantNormal(t, "valid")
+	}
+	if n := f.log.count(t, "INFO", recoveredMessage); n != 0 {
+		t.Fatalf("a recovery was logged %d times though the refusal was never confirmed", n)
+	}
+}
+
+// TestEnrolledOtherFailuresAreNotARefusal: only 401 is the core's answer
+// about the certificate. 403 (source_ip_not_allowed: the collector moved) and
+// 503 keep the last good set, however long they last.
+func TestEnrolledOtherFailuresAreNotARefusal(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f := newRefusedFixture(t)
+			f.core.Fail(submit.ScopesPath, status)
+			for range 4 {
+				if f.fetch() {
+					t.Fatal("the fetch should have failed")
+				}
+				f.wantNormal(t, "valid")
+				f.clk.Advance(f.rt.refresh)
+			}
+			// They do not confirm a single earlier 401 either, and do not make
+			// the collector forget it: only a fetch that succeeds does.
+			f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+			if f.fetch() {
+				t.Fatal("the fetch should have been refused")
+			}
+			f.core.Fail(submit.ScopesPath, status)
+			f.clk.Advance(f.rt.refresh)
+			if f.fetch() {
+				t.Fatal("the fetch should have failed")
+			}
+			f.wantNormal(t, "valid")
+			f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+			if f.fetch() {
+				t.Fatal("the fetch should have been refused")
+			}
+			if st := f.rt.status().Certificate; st.State != "refused" {
+				t.Fatalf("certificate %+v: a second 401 a refresh interval after the first must be confirmed", st)
+			}
+		})
+	}
+}
+
+// TestEnrolledRefusalOfASupersededCertificateIsNotConfirmed: the renewal
+// race. A request sent with the old certificate is refused once the core has
+// seen the renewed one; a refusal of the NEW certificate later is its first,
+// not the confirmation of the old one's.
+func TestEnrolledRefusalOfASupersededCertificateIsNotConfirmed(t *testing.T) {
+	f := newRefusedFixture(t)
+	rt, ctx := f.rt, context.Background()
+	f.core.FailNext(submit.ScopesPath, http.StatusUnauthorized)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	gen := rt.store.Generation()
+	f.clk.Advance(rt.store.RenewAt().Sub(f.clk.Now()))
+	if _, err := rt.renewer.Step(ctx); err != nil || rt.store.Generation() == gen || f.core.Requests(enrol.CertificatePath) != 1 {
+		t.Fatalf("not renewed: %v, generation %d -> %d", err, gen, rt.store.Generation())
+	}
+	f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+	secondRefusal := f.clk.Now()
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	f.wantNormal(t, "valid")
+	// The same certificate refused again a refresh interval later: confirmed.
+	f.clk.Advance(rt.refresh)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	if st := rt.status().Certificate; st.State != "refused" || !st.RefusedSince.Equal(secondRefusal) {
+		t.Fatalf("certificate %+v, want refused since %s", st, secondRefusal)
+	}
+}

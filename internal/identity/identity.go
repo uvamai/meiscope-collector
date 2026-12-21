@@ -494,6 +494,15 @@ func (s *Store) ScopeKeys() []ScopeSigningKey {
 	return append([]ScopeSigningKey(nil), s.keys...)
 }
 
+// Generation counts the identities this store has held: it changes every
+// time a renewed certificate becomes current. Two requests made under the
+// same generation presented the same certificate.
+func (s *Store) Generation() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gen
+}
+
 // current returns the certificate, roots and generation in effect.
 func (s *Store) current() (*tls.Certificate, *x509.CertPool, uint64) {
 	s.mu.RLock()
