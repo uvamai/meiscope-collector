@@ -283,6 +283,55 @@ func TestPauseStopsAtOnce(t *testing.T) {
 	t.Logf("pause took %v with %d connections open", took, before)
 }
 
+// FS-1: a canary batch that fails outright (every attempt refused) must
+// stop the run instead of being treated as a pass, so the full target list
+// is never scanned. The two canary targets are closed ports; the third
+// target is a real TLS server that must never see a connection.
+func TestCanaryAllFailedStopsBeforeRest(t *testing.T) {
+	rest := tlsServer(t, newPKI(t))
+	sc := testScope(
+		scope.Target{Host: "127.0.0.1", Port: closedPort(t), Protocol: scope.ProtocolTLS},
+		scope.Target{Host: "127.0.0.1", Port: closedPort(t), Protocol: scope.ProtocolTLS},
+		scope.Target{Host: "127.0.0.1", Port: rest.port(), Protocol: scope.ProtocolTLS},
+	)
+	sc.Policy.CanaryPercent = 50 // ceil(3*50/100) = 2: the two closed ports
+	var s sink
+	rep, err := New(Options{}).Run(context.Background(), sc, s.emit)
+	if !errors.Is(err, ErrCanaryFailed) {
+		t.Fatalf("err = %v, want ErrCanaryFailed", err)
+	}
+	if rest.conns.Load() != 0 {
+		t.Fatalf("rest target received %d connections after an all-failed canary", rest.conns.Load())
+	}
+	if rep.Attempts != 2 || rep.Outcomes[submit.OutcomeRefused] != 2 || rep.NotRun != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// A canary batch where at least one attempt got an answer (here, both a
+// refusal and a reachable target) passes, and the rest of the list runs.
+func TestCanaryPartialPassRunsRest(t *testing.T) {
+	rest := tlsServer(t, newPKI(t))
+	sc := testScope(
+		scope.Target{Host: "127.0.0.1", Port: closedPort(t), Protocol: scope.ProtocolTLS},
+		scope.Target{Host: "127.0.0.1", Port: rest.port(), Protocol: scope.ProtocolTLS},
+		scope.Target{Host: "127.0.0.1", Port: rest.port(), Protocol: scope.ProtocolTLS},
+	)
+	sc.NamesByIP = map[string][]string{"127.0.0.1": {"a.example.test"}}
+	sc.Policy.CanaryPercent = 34 // ceil(3*34/100) = 2: the closed port and the first rest target
+	var s sink
+	rep, err := New(Options{}).Run(context.Background(), sc, s.emit)
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if rest.conns.Load() != 2 {
+		t.Fatalf("rest target received %d connections, want 2 (both targets on it ran)", rest.conns.Load())
+	}
+	if rep.NotRun != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
 func TestPlan(t *testing.T) {
 	sc := testScope(
 		scope.Target{Host: "192.0.2.1", Port: 443},
