@@ -169,22 +169,47 @@ started on the enrolled host with the same state directory
 certificate and trust only the pinned bundle for the core; the system roots
 and `MEISCOPE_CA_BUNDLE` are not used for that connection. They never renew
 the certificate (`run` does) and they read the identity once, when they
-start: a long-lived `adapter run --every` or `ct-poll --every` keeps the
-certificate it started with, which the core accepts until it expires, so
-restart such a process at least once per certificate lifetime (30 days),
-or run the command once per interval from a scheduler instead. If the
-identity cannot be loaded, or
-`MEISCOPE_CORE_URL` names another core than the one enrolled with, they stop
-with an error instead of falling back.
+start. If the state directory cannot be read, the identity cannot be loaded,
+or `MEISCOPE_CORE_URL` names another core than the one enrolled with, they
+stop with an error instead of falling back.
 
-**The exception: no identity in the state directory.** `adapter run`,
-`ct-poll` and `run` with `MEISCOPE_CORE_URL` set then call the core without
-a client certificate and check its TLS certificate against the system roots
-(`adapter run` also against `MEISCOPE_CA_BUNDLE`), not against a pinned CA;
-`adapter run` and `ct-poll` log a warning that says so. This is for
-development and lab cores. A core that follows the collector API contract
-authenticates every request by the collector certificate and refuses these
-calls, so enrol the host before sending anything to Meiscope's service.
+**Run them from a scheduler, one run per interval** (a systemd timer, cron),
+not as a long-lived `adapter run --every` or `ct-poll --every`. A long-lived
+process keeps the certificate it started with, and that certificate may be
+close to its end: `run` renews at two thirds of the lifetime, so of the 30
+days the core issues, as little as 10 days can be left when the process
+starts (less while renewals are failing). When that certificate expires the
+core refuses every submission from the process until it is restarted. If
+you do keep such a process running, restart it at least every 10 days.
+
+**No identity in the state directory: release packages refuse to submit.**
+Observations are sent to the core only with the collector certificate, over
+the pinned connection made at enrolment. With `MEISCOPE_CORE_URL` set and no
+identity:
+
+- `adapter run` and `ct-poll` stop before any network call with "this host
+  is not enrolled … run "meiscope-collector enrol" … or unset
+  MEISCOPE_CORE_URL for a dry run";
+- `run` with a scope file (`MEISCOPE_SCOPE_FILE`) stops at start with the
+  same error;
+- `run` without a scope file keeps serving `/healthz`, so the service can be
+  started before `enrol`, and logs one warning: the collector is not
+  enrolled, nothing is collected or sent, run `meiscope-collector enrol`.
+
+Without `MEISCOPE_CORE_URL` the commands do a dry run, as before: the
+observations are written out and nothing is sent.
+
+Only a development build (`task build:dev`, `-tags devcredentials`; never
+shipped) submits from a host that is not enrolled: it calls the core without
+a client certificate, checks the core's TLS certificate against the system
+roots (`adapter run` also against `MEISCOPE_CA_BUNDLE`) instead of a pinned
+CA, and logs a warning that says so. That is for development and lab cores
+only.
+
+"No identity" means the identity file is missing. A state directory that
+cannot be examined (no permission, a path that is not a directory) is an
+error, "state directory …: the identity could not be read", for `enrol`,
+`run`, `adapter run` and `ct-poll`; it is never treated as "not enrolled".
 
 No HTTP client of the collector follows redirects (to the core, CT services
 or adapter APIs): a 3xx answer is an error that names the status and the
@@ -238,10 +263,28 @@ keys, tokens or credentials; `/healthz` is unchanged (liveness only).
 `/status` is served only by an enrolled collector.
 
 The systemd unit runs as a dynamic unprivileged user whose state directory
-is `/var/lib/meiscope-collector`; systemd hands the identity written by
-`sudo … enrol` to that user when the service starts. Do not run a second
-`run` or a `ct-poll` against the same state directory: the one process
-renews the certificate, so there is never a second renewer.
+is `/var/lib/meiscope-collector` (mode 0700); systemd hands the identity
+written by `sudo … enrol` to that user when the service starts.
+
+Run one `run` per state directory, never two: `run` is the only command
+that renews the certificate and writes the identity, and two of them would
+each renew and overwrite the other's key and certificate. `adapter run` and
+`ct-poll` only read the identity and never renew, so they do not disturb the
+service's certificate. An enrolled `run` already polls CT itself
+(`MEISCOPE_CT_INTERVAL`), so a `ct-poll` next to it is not needed; if you
+run one anyway, do not point its `MEISCOPE_CT_STATE_FILE` at the service's
+`ct-state.json`: both would save to it and overwrite each other's progress.
+
+On a packaged install only root and the service's user can read the state
+directory. A standalone `adapter run` or `ct-poll` started as any other
+user stops with "state directory …: the identity could not be read"; it does
+not submit. Being able to read the directory is not enough either: the
+identity is loaded only when its files belong to the user running the
+command or to root. Until the service has first started, the files written
+by `sudo … enrol` are root's and the command must run as root. Once the
+service has started, they belong to the service's user: the command must
+then run as that user, and as root it stops with "… is owned by uid …, not
+by the collector's user (uid 0) or root".
 
 ## The Meiscope CA bundle
 
