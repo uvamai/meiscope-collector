@@ -266,7 +266,18 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	var buf *buffer.Buffer
 	stateFile := getenv("MEISCOPE_ADAPTER_STATE_FILE")
 	if cfg.CoreURL != "" {
-		sub, err = submit.New(cfg.CoreURL, hc, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
+		// hc is the adapters' client: system roots plus MEISCOPE_CA_BUNDLE,
+		// for the customer's own APIs. On an enrolled host the core gets
+		// its own client instead: mTLS, pinned CA only (as run does).
+		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
+		if err != nil {
+			return err
+		}
+		if coreHC == nil {
+			coreHC = hc
+			log.Warn("this host is not enrolled: the core is reached without a collector certificate and its TLS certificate is checked against the system roots and MEISCOPE_CA_BUNDLE, not a pinned CA (docs/install.md)")
+		}
+		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
 		if err != nil {
 			return err
 		}

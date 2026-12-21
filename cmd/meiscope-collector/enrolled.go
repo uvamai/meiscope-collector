@@ -64,6 +64,37 @@ func sameURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
+// enrolledCoreClient returns the client that a standalone command (adapter
+// run, ct-poll) uses for the core at coreURL when this host is enrolled:
+// like run, it presents the collector certificate and trusts only the CA
+// bundle pinned at enrolment, never the system roots or MEISCOPE_CA_BUNDLE.
+// It returns nil when the state directory holds no identity (the caller
+// keeps its own client). An identity that cannot be loaded, or that belongs
+// to another core, is an error: the command never falls back to the system
+// roots on an enrolled host. The identity is only read; the certificate is
+// renewed by run. base carries the proxy settings and is cloned; nil builds
+// it from the egress settings, as run does.
+func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, error) {
+	dir := stateDir(getenv)
+	if !identity.Exists(dir) {
+		return nil, nil //nolint:nilnil // not enrolled: no pinned client
+	}
+	store, err := identity.Load(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !sameURL(coreURL, store.CoreURL()) {
+		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
+			coreURL, store.CoreURL())
+	}
+	if base == nil {
+		if base, err = egress.Transport(egress.LoadConfig(getenv), creds, egress.Options{}); err != nil {
+			return nil, err
+		}
+	}
+	return egress.Client(store.Transport(base), timeout), nil
+}
+
 // enrolledDeps are the injectable parts of an enrolled run (tests replace them).
 type enrolledDeps struct {
 	clk clock.Clock
