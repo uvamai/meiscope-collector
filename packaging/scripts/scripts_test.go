@@ -185,6 +185,9 @@ var (
 	restart  = "try-restart " + unit
 )
 
+// disableFailed is what preremove.sh says when "systemctl disable --now" fails.
+const disableFailed = `meiscope-collector: "systemctl disable --now ` + unit + `" failed: the unit may still be enabled and start at the next boot; check with: systemctl is-enabled ` + unit + "\n"
+
 // TestPreremove: removing the package (deb remove, rpm 0) stops and disables
 // the service, and is refused, loudly, when the service is still running
 // afterwards. An upgrade stops nothing.
@@ -219,12 +222,20 @@ func TestPreremove(t *testing.T) {
 			if !strings.Contains(r.stderr, "still running") {
 				t.Errorf("stderr %q does not say the service is still running", r.stderr)
 			}
+			if !strings.Contains(r.stderr, disableFailed) {
+				t.Errorf("stderr %q does not name the unit that may still be enabled", r.stderr)
+			}
 		})
 		t.Run(arg+"/stop fails, not running", func(t *testing.T) {
 			r := newHost(t, true).run(name, []string{"STUB_FAIL=disable", "STUB_STATE=inactive", "STUB_RC=3"}, arg)
 			want(t, r, 0, stop, isActive)
 			if !strings.Contains(r.stderr, "disable failed") {
 				t.Errorf("stderr %q: the failed stop must not pass in silence", r.stderr)
+			}
+			// The script's own line: it names the unit and says that it may
+			// still be enabled (N-4); the exit code stays 0, nothing is running.
+			if !strings.Contains(r.stderr, disableFailed) || strings.Contains(r.stderr, "still running") {
+				t.Errorf("stderr %q: want the line about the unit that may still be enabled, and no claim that it is running", r.stderr)
 			}
 		})
 		for _, state := range []string{"failed", "unknown"} {
