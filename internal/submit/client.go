@@ -200,7 +200,19 @@ func encode(obs []Observation) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode batch: %w", err)
 	}
-	if containsPrivateKey(raw) {
+	// containsPrivateKey(raw) is a fast first pass over the batch's
+	// marshalled JSON, which this encoding needs anyway; it catches armour
+	// in string fields but not in a []byte/[][]byte field (base64-encoded
+	// by the marshal), so the raw scan below is also needed. Either path
+	// falls through to CheckObservations to name the offending index.
+	rawHit := false
+	for i := range obs {
+		if containsPrivateKeyRaw(&obs[i]) {
+			rawHit = true
+			break
+		}
+	}
+	if containsPrivateKey(raw) || rawHit {
 		if err := CheckObservations(obs); err != nil {
 			return nil, err
 		}

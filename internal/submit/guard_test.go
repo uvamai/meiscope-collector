@@ -42,3 +42,41 @@ func TestSubmitRefusesPrivateKeyMaterial(t *testing.T) {
 		t.Fatalf("certificate armour refused: %v", err)
 	}
 }
+
+// TestSubmitRefusesPrivateKeyMaterialInByteFields: armour placed directly
+// in a []byte/[][]byte field (ServedChain, CTEntry.LogID) is refused too,
+// not only when it is in a string field (SENT-1). JSON base64-encodes
+// those fields, which would hide literal armour from a scan of the
+// marshalled JSON; guard.go must scan their raw bytes instead.
+func TestSubmitRefusesPrivateKeyMaterialInByteFields(t *testing.T) {
+	armour := []byte("-----BEGIN PRIVATE KEY-----")
+
+	servedChain := ctObservation(1)
+	servedChain.ServedChain = [][]byte{armour}
+
+	logID := ctObservation(1)
+	logID.CTEntry.LogID = armour
+
+	for name, bad := range map[string]submit.Observation{
+		"ServedChain":   servedChain,
+		"CTEntry.LogID": logID,
+	} {
+		t.Run(name, func(t *testing.T) {
+			core := newCore(t)
+			cl, err := submit.New(core.URL, core.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs := []submit.Observation{ctObservation(0), bad}
+			if _, err := cl.Submit(context.Background(), obs); !errors.Is(err, submit.ErrPrivateKeyMaterial) || !strings.Contains(err.Error(), "observation 1") {
+				t.Fatalf("err %v", err)
+			}
+			if err := submit.CheckObservations(obs); !errors.Is(err, submit.ErrPrivateKeyMaterial) {
+				t.Fatalf("CheckObservations: %v", err)
+			}
+			if n := len(core.Batches()); n != 0 {
+				t.Fatalf("%d batches reached the core", n)
+			}
+		})
+	}
+}

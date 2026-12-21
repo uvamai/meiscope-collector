@@ -65,6 +65,12 @@ type Observation struct {
 	// ServedChain is leaf first, each certificate DER (base64 in JSON). For
 	// method ct it is the logged certificate or precertificate, then the
 	// chain the entry carried.
+	//
+	// This is a []byte-typed field: JSON base64-encodes it, which hides
+	// literal PEM private-key armour from guard.go's marshalled-JSON scan
+	// (containsPrivateKey). It is covered instead by containsPrivateKeyRaw's
+	// explicit raw-byte scan. A new []byte/[][]byte field added to
+	// Observation (or anything it embeds) must be added there too.
 	ServedChain [][]byte   `json:"served_chain,omitempty"`
 	TLS         *TLSParams `json:"tls,omitempty"`
 	CTEntry     *CTEntry   `json:"ct_entry,omitempty"`
@@ -118,6 +124,9 @@ type CTEntry struct {
 	Source string `json:"source"`
 	// LogID is the 32-byte log ID (SHA-256 of the log key), base64 in JSON;
 	// omitted when not known.
+	//
+	// This is a []byte field: see the same note on Observation.ServedChain
+	// above. It is covered by containsPrivateKeyRaw in guard.go.
 	LogID      []byte     `json:"log_id,omitempty"`
 	EntryIndex *int64     `json:"entry_index,omitempty"`
 	Timestamp  *time.Time `json:"timestamp,omitempty"`

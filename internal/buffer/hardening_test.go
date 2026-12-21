@@ -168,3 +168,24 @@ func TestEnqueueRefusesPrivateKeyMaterial(t *testing.T) {
 		t.Fatalf("%d bytes written", st.Size())
 	}
 }
+
+// TestEnqueueRefusesPrivateKeyMaterialInServedChain: armour placed
+// directly in the []byte-typed ServedChain field is refused too, not only
+// when it is in a string field (SENT-1). JSON base64-encodes ServedChain,
+// which would hide literal armour from a scan of the marshalled JSON.
+func TestEnqueueRefusesPrivateKeyMaterialInServedChain(t *testing.T) {
+	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
+	b := open(t, dir, k, clk, nil)
+	bad := obs(1)
+	bad.ServedChain = [][]byte{[]byte("-----BEGIN PRIVATE KEY-----")}
+	err := b.Enqueue(context.Background(), []submit.Observation{obs(0), bad})
+	if !errors.Is(err, submit.ErrPrivateKeyMaterial) || !strings.Contains(err.Error(), "observation 1") {
+		t.Fatalf("err %v", err)
+	}
+	if b.Depth() != 0 {
+		t.Fatalf("depth %d after refused call", b.Depth())
+	}
+	if st, _ := os.Stat(filepath.Join(dir, "buffer.log")); st.Size() != 0 {
+		t.Fatalf("%d bytes written", st.Size())
+	}
+}
