@@ -212,7 +212,13 @@ func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error
 // stdoutSink collects a dry run's observations.
 type stdoutSink struct{ obs []submit.Observation }
 
+// Enqueue refuses a result that carries private-key material, as the buffer
+// and the submit client do, so that adapter run fails for that instance and
+// keeps nothing of it to print.
 func (s *stdoutSink) Enqueue(_ context.Context, obs []submit.Observation) error {
+	if err := submit.CheckObservations(obs); err != nil {
+		return err
+	}
 	s.obs = append(s.obs, obs...)
 	return nil
 }
@@ -350,13 +356,9 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 		// Heartbeat fields until the core's heartbeat endpoint exists (WP0.3).
 		log.Info("collector heartbeat", "buffer_depth", buf.Depth(), "buffer_expired", buf.Expired(), "sent", res.Sent, "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", res.Rejected, "rejected_reasons", res.Reasons)
 	}
-	if sub == nil {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if len(dry.obs) > 0 {
-			if err := enc.Encode(submit.ObservationBatch{Observations: dry.obs}); err != nil {
-				errs = append(errs, err)
-			}
+	if sub == nil && len(dry.obs) > 0 {
+		if err := writeDryRun(stdout, dry.obs, "  "); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

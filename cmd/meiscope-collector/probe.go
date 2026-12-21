@@ -396,7 +396,7 @@ func newProbeSchedule(getenv func(string) string, sub *submit.Client, stdout io.
 		s.submit = func(_ context.Context, obs []submit.Observation) error {
 			mu.Lock()
 			defer mu.Unlock()
-			return json.NewEncoder(stdout).Encode(submit.ObservationBatch{Observations: obs})
+			return writeDryRun(stdout, obs, "")
 		}
 	}
 	return s, nil

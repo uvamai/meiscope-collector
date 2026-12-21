@@ -138,18 +138,7 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 		log.Info("CT source", "source", src, "scanned", s.Scanned, "matched", s.Matched, "new", s.New, "errors", s.Errors)
 	}
 	if sub == nil {
-		w := stdout
-		if out != "" {
-			f, err := os.Create(filepath.Clean(out))
-			if err != nil {
-				return err
-			}
-			defer func() { _ = f.Close() }()
-			w = f
-		}
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(submit.ObservationBatch{Observations: obs})
+		return ctDryRun(obs, out, stdout)
 	}
 	if len(obs) > 0 {
 		res, err := sub.Submit(ctx, obs)
@@ -174,6 +163,25 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 		log.Warn("CT poll finished with source errors", "errors", len(cycle.Errors))
 	}
 	return nil
+}
+
+// ctDryRun writes a poll's observations to the file out, or to stdout when
+// out is empty (ct-poll without a core). The private-key guard runs before
+// the file is created, so a refused batch leaves no file and does not
+// truncate an earlier one.
+func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
+	if out == "" {
+		return writeDryRun(stdout, obs, "  ")
+	}
+	if err := submit.CheckObservations(obs); err != nil {
+		return err
+	}
+	f, err := os.Create(filepath.Clean(out))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return writeDryRun(f, obs, "  ")
 }
 
 // ownedDomains reads the tenant's owned domains from the core. A domain the
