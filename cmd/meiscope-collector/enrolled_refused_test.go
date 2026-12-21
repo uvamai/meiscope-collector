@@ -650,3 +650,60 @@ func TestEnrolledRefusedStopsTheCTPollInProgress(t *testing.T) {
 		t.Fatalf("%d batches after recovery, want 1 (errors %v)", n, f.core.Submit.Errors())
 	}
 }
+
+// TestEnrolledRefusedLogsOneErrorAndStatusSaysRefused: while refused, every
+// scope fetch used to log the error "scopes not fetched; keeping the last
+// good set" (a set that had been dropped), and probing.state said "active"
+// (P40-6). The refusal is one error; the fetches that fail after it are
+// quiet; /status says refused for probing too.
+func TestEnrolledRefusedLogsOneErrorAndStatusSaysRefused(t *testing.T) {
+	const notFetched = "scopes not fetched; keeping the last good set"
+	f := newRefusedFixture(t)
+	rt := f.rt
+	if st := rt.status().Probing.State; st != "active" {
+		t.Fatalf("probing.state %q before the refusal", st)
+	}
+	f.refuse(t)
+	// The first 401 is an ordinary failed fetch (the set is kept); the one
+	// that confirms the refusal logs the refusal only.
+	if n := f.log.count(t, "ERROR", notFetched); n != 1 {
+		t.Fatalf("%q logged %d times up to the refusal, want once (the first 401)", notFetched, n)
+	}
+	for range 5 {
+		f.clk.Advance(rt.refresh)
+		if f.fetch() {
+			t.Fatal("the fetch should have been refused")
+		}
+	}
+	if got := f.log.messages(t, "ERROR"); len(got) != 2 || f.log.count(t, "ERROR", refusedMessage) != 1 || f.log.count(t, "ERROR", notFetched) != 1 {
+		t.Fatalf("errors logged by a refused collector: %q, want the first failed fetch and the refusal", got)
+	}
+	if got := f.log.messages(t, "WARN"); len(got) != 0 {
+		t.Fatalf("warnings logged by a refused collector: %q", got)
+	}
+
+	rec := httptest.NewRecorder()
+	rt.handler(platform.HealthHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	if !strings.Contains(strings.Join(strings.Fields(rec.Body.String()), ""), `"probing":{"state":"refused",`) {
+		t.Fatalf("/status of a refused collector: %s", rec.Body.String())
+	}
+	// An operator's pause is still shown as such.
+	rt.sched.run.Pause()
+	if st := rt.status().Probing.State; st != "paused" {
+		t.Fatalf("probing.state %q for a paused, refused collector", st)
+	}
+	rt.sched.run.Resume()
+
+	f.restore(t)
+	if st := rt.status().Probing.State; st != "active" {
+		t.Fatalf("probing.state %q after recovery", st)
+	}
+	// After recovery a failed fetch is an error again.
+	f.core.FailNext(submit.ScopesPath, http.StatusForbidden)
+	if f.fetch() {
+		t.Fatal("the fetch should have failed")
+	}
+	if n := f.log.count(t, "ERROR", notFetched); n != 2 {
+		t.Fatalf("%q logged %d times, want 2: a failed fetch after recovery is an error again", notFetched, n)
+	}
+}

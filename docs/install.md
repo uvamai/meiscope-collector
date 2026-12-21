@@ -157,10 +157,14 @@ on, the certificate renewal with its usual back-off (a refused attempt is a
 warning), so that a collector restored close to its expiry still renews.
 `adapter run` is a separate process and does not know the state: the core
 refuses its submissions, and with `MEISCOPE_BUFFER_DIR` its observations
-stay in the buffer and are sent after recovery. It logs one error, "the core refused this
-collector's certificate (HTTP 401): it was probably revoked or retired in
-the portal; nothing is scanned or sent. …", `/healthz` keeps answering and
-`GET /status` shows `"state": "refused"` with `refused_since`. It keeps
+stay in the buffer and are sent after recovery. The collector logs one
+error when the refusal is confirmed, "the core refused this collector's
+certificate (HTTP 401): it was probably revoked or retired in the portal;
+nothing is scanned or sent. …"; the scope fetches that fail after that are
+logged at debug level only (the 401s before it each log the error "scopes
+not fetched; keeping the last good set"). `/healthz` keeps answering and
+`GET /status` shows the certificate's `"state": "refused"` with
+`refused_since`, and `"state": "refused"` for `probing` too. It keeps
 asking for its scopes at the refresh interval: if the collector is restored
 at the core, the first fetch that succeeds brings the scopes back and normal
 operation resumes by itself (one info line says so). A network error, a 5xx
@@ -375,8 +379,9 @@ $ curl -s http://127.0.0.1:8090/status
 }
 ```
 
-`probing.state` is `active`, `paused` (after `POST /pause`) or `stopped`
-(the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
+`probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
+core refuses the collector, see `certificate.state`; a paused collector
+stays `paused`) or `stopped` (the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
 the current certificate still works), `refused` (the core answers 401 to
 this collector: revoked or retired in the portal; `certificate.refused_since`
 is the time of the first refusal, and `scopes.count` is 0) or `expired`. `/status` never shows

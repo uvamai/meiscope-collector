@@ -476,6 +476,9 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	defer rt.mu.Unlock()
 	if state == "refused" {
 		st.Certificate.RefusedSince = rt.refusedAt
+		if st.Probing.State == "active" {
+			st.Probing.State = "refused" // nothing runs, whatever the schedule would do
+		}
 	}
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
 	if rt.ctPoll != nil {
