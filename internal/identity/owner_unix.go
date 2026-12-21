@@ -3,10 +3,8 @@
 package identity
 
 import (
-	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"syscall"
 )
 
@@ -18,32 +16,39 @@ func fileOwner(st fs.FileInfo) (int, bool) {
 	return 0, false
 }
 
-// handOver gives the files names in dir to the user who owns dir, when the
-// caller is root and dir belongs to someone else.
+// owner is the user and group the identity files are handed to. A nil owner
+// means the files stay with the caller.
+type owner struct{ uid, gid int }
+
+// handOverTo returns the owner of dir when the caller is root and dir belongs
+// to someone else, and nil otherwise.
 //
 // The packaged service runs as a dynamic user that owns the state directory
 // from its first start (systemd DynamicUser, StateDirectory). "enrol" is run
 // as root, and a directory that already belongs to that user is not owned
-// again by systemd at the next start: without this the service could not
-// read the identity that was just written, and would fail at every start.
-// Lchown never follows a symbolic link, so a link planted in the directory
-// is not a way to change the owner of another file.
-func handOver(dir string, names []string) error {
+// again by systemd at the next start: without the hand-over the service could
+// not read the identity that was just written, and would fail at every start.
+func handOverTo(dir string) (*owner, error) {
 	if os.Geteuid() != 0 {
-		return nil
+		return nil, nil
 	}
 	st, err := os.Stat(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s, ok := st.Sys().(*syscall.Stat_t)
 	if !ok || s.Uid == 0 {
+		return nil, nil
+	}
+	return &owner{uid: int(s.Uid), gid: int(s.Gid)}, nil
+}
+
+// take gives the open file to o. It works on the descriptor, never on a
+// path: a path in a directory another user owns can be swapped for a hard
+// link to a file elsewhere, and root would then change that file's owner.
+func (o *owner) take(f *os.File) error {
+	if o == nil {
 		return nil
 	}
-	for _, name := range names {
-		if err := os.Lchown(filepath.Join(dir, name), int(s.Uid), int(s.Gid)); err != nil {
-			return fmt.Errorf("hand %s to the owner of %s: %w", name, dir, err)
-		}
-	}
-	return nil
+	return f.Chown(o.uid, o.gid)
 }
