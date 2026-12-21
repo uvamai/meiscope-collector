@@ -211,9 +211,11 @@ Environment variables of an enrolled `run` (all optional):
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
 to the core trusts only the CA bundle pinned in the state directory.
-An enrolled `run` does not read `MEISCOPE_CA_BUNDLE` at all, so it may stay
-set in `collector.env` even when the service user cannot read the file (the
-unit's `ProtectHome=yes` hides `/root` and `/home`).
+An enrolled `run`, and `ct-poll` on an enrolled host, do not read
+`MEISCOPE_CA_BUNDLE` at all, so it may stay set in `collector.env` even when
+the service user cannot read the file (the unit's `ProtectHome=yes` hides
+`/root` and `/home`). `adapter run` still reads it, for the customer's own
+APIs that its adapters call, never for the core.
 
 That holds for `run`, and for `adapter run` and `ct-poll` when they are
 started on the enrolled host with the same state directory

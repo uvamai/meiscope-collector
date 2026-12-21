@@ -245,3 +245,26 @@ func TestEnrolledCTPollOwnedDomainsFromCore(t *testing.T) {
 	}
 	f.mTLSOnly(t, submit.OwnedDomainsPath)
 }
+
+// TestEnrolledCTPollDoesNotReadTheCABundle: on an enrolled host ct-poll
+// trusts the core through the bundle pinned in the state directory only, as
+// run does. MEISCOPE_CA_BUNDLE is for the first contact by "enrol"; a file
+// the calling user cannot read (here: one that is not there) used to stop
+// the command before any request (N-3).
+func TestEnrolledCTPollDoesNotReadTheCABundle(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{
+		"MEISCOPE_CA_BUNDLE":     filepath.Join(t.TempDir(), "unreadable", "core-ca.pem"),
+		"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json"),
+	})
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(context.Background(), nil, &out, &errb, getenv, testDeps(nil)); err != nil {
+		t.Fatalf("an enrolled ct-poll stopped on MEISCOPE_CA_BUNDLE: %v\n%s", err, errb.String())
+	}
+	if n := len(f.core.Submit.Batches()); n != 1 {
+		t.Fatalf("%d batches, want 1", n)
+	}
+	f.mTLSOnly(t, submit.OwnedDomainsPath)
+	f.mTLSOnly(t, submit.ObservationsPath)
+}

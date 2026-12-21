@@ -109,7 +109,12 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL()))
 	}
 	if base == nil {
-		if base, err = egress.Transport(egress.LoadConfig(getenv), creds, egress.Options{}); err != nil {
+		// As in run, MEISCOPE_CA_BUNDLE is not read: this transport only
+		// reaches the core, which is trusted through the pinned bundle, and
+		// a file this user cannot read must not stop the command.
+		ecfg := egress.LoadConfig(getenv)
+		ecfg.CABundle = ""
+		if base, err = egress.Transport(ecfg, creds, egress.Options{}); err != nil {
 			return nil, err
 		}
 	}
