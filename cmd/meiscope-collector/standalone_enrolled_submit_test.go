@@ -1,0 +1,247 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/submit"
+)
+
+// The tests in this file are the submit-path tests of
+// unenrolled_dev_test.go on an enrolled host: the commands reach the core as
+// the shipped binary does, with the collector certificate over the pinned
+// connection, so they run in the release tag set too (Sentinel P38-3 on
+// collector #38). The development-build originals stay where they are.
+
+// newSubmitFixture is an enrolled host. Its fake core checks every batch
+// against the vendored contract (the originals use the proposed 0.5.0 one).
+func newSubmitFixture(t *testing.T) *enrolledFixture {
+	t.Helper()
+	return newEnrolledFixture(t, clock.NewFake(time.Now().Truncate(time.Second)), 0)
+}
+
+// adapterEnv is the environment of an adapter run on the enrolled host.
+func (f *enrolledFixture) adapterEnv(extra map[string]string) func(string) string {
+	all := map[string]string{
+		envStateDir: f.dir, "MEISCOPE_CORE_URL": f.core.URL, "MEISCOPE_LOG_FORMAT": "text", "MEISCOPE_FEATURE_LOCAL_STORE_V1": "true",
+	}
+	for k, v := range extra {
+		all[k] = v
+	}
+	return envOf(all)
+}
+
+// ctEnv is the environment of a ct-poll on the enrolled host.
+func (f *enrolledFixture) ctEnv(t *testing.T, extra map[string]string) func(string) string {
+	t.Helper()
+	cs, _ := fakeCTServices(t)
+	all := map[string]string{
+		envStateDir: f.dir, "MEISCOPE_CORE_URL": f.core.URL, "MEISCOPE_LOG_FORMAT": "text",
+		"MEISCOPE_CT_CERTSPOTTER_URL": cs.URL, "MEISCOPE_CT_CRTSH_FALLBACK": "false",
+	}
+	for k, v := range extra {
+		all[k] = v
+	}
+	return envOf(all)
+}
+
+// TestEnrolledAdapterRunBuffersWhileCoreIsDownAndReplays runs the command
+// twice on an enrolled host with MEISCOPE_BUFFER_DIR set: the core is down
+// during the first run (observations stay in the buffer), up during the
+// second (they arrive, once).
+func TestEnrolledAdapterRunBuffersWhileCoreIsDownAndReplays(t *testing.T) {
+	f := newSubmitFixture(t)
+	core := f.core.Submit
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	state := t.TempDir()
+	env := f.adapterEnv(map[string]string{
+		"MEISCOPE_BUFFER_DIR":         filepath.Join(state, "buffer"),
+		"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(state, "cursors.json"),
+	})
+	deps := adapterTestDeps(staticCreds{"buffer_key": key})
+	cfg := writeConfig(t)
+
+	f.core.Fail(submit.ObservationsPath, http.StatusServiceUnavailable)
+	var out, errb bytes.Buffer
+	if err := adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, env, deps); err == nil {
+		t.Fatal("run succeeded while the core was down")
+	}
+	if len(core.Batches()) != 0 {
+		t.Fatal("batches reached a failing core")
+	}
+	if f.core.Requests(submit.ObservationsPath) == 0 {
+		t.Fatal("the core was never asked: the run failed for another reason")
+	}
+	if !strings.Contains(errb.String(), "buffer_depth=125") {
+		t.Fatalf("heartbeat does not report the buffer depth:\n%s", errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(state, "cursors.json")); err != nil {
+		t.Fatalf("cursor not saved after the observations were buffered: %v", err)
+	}
+
+	f.core.Fail(submit.ObservationsPath, 0)
+	errb.Reset()
+	if err := adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, env, deps); err != nil {
+		t.Fatalf("%v\n%s", err, errb.String())
+	}
+	total := 0
+	for _, raw := range core.Batches() {
+		total += strings.Count(string(raw), `"method":"adapter"`)
+	}
+	if total != 125 || len(core.Rejected()) != 0 {
+		t.Fatalf("core holds %d observations (want 125 exactly once), rejected %v", total, core.Rejected())
+	}
+	if !strings.Contains(errb.String(), "buffer_depth=0") {
+		t.Fatalf("heartbeat after recovery:\n%s", errb.String())
+	}
+	// The unchanged outputs are not read again: nothing new is submitted.
+	errb.Reset()
+	if err := adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, env, deps); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(core.Batches()); n != 1 {
+		t.Fatalf("third run changed the batch count to %d", n)
+	}
+	// Every request, the refused ones included, presented the certificate.
+	f.mTLSOnly(t, submit.ObservationsPath)
+	if out.Len() != 0 || strings.Contains(errb.String(), notEnrolledWarning) {
+		t.Fatalf("stdout %q, stderr:\n%s", out.String(), errb.String())
+	}
+}
+
+func TestEnrolledBufferKeyProblemsNameNoValue(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_BUFFER_DIR": t.TempDir()})
+	cfg := writeConfig(t)
+	var out, errb bytes.Buffer
+	for name, creds := range map[string]staticCreds{"missing": {}, "short": {"buffer_key": "c2VjcmV0LXNob3J0LXZhbHVl"}, "not base64": {"buffer_key": "!!secret-key-material!!"}} {
+		err := adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, env, adapterTestDeps(creds))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "buffer key") {
+			t.Errorf("%s: failed for another reason: %v", name, err)
+		}
+		for _, leak := range []string{"secret-key-material", "c2VjcmV0LXNob3J0LXZhbHVl", "secret-short-value"} {
+			if strings.Contains(err.Error(), leak) || strings.Contains(errb.String(), leak) {
+				t.Errorf("%s: key material in output", name)
+			}
+		}
+	}
+	if n := len(f.core.Submit.Batches()); n != 0 {
+		t.Fatalf("%d batches submitted without a usable buffer key", n)
+	}
+}
+
+// TestEnrolledAdapterRunSubmitsDirectlyWithoutABuffer covers the no-buffer
+// path on an enrolled host.
+func TestEnrolledAdapterRunSubmitsDirectlyWithoutABuffer(t *testing.T) {
+	f := newSubmitFixture(t)
+	core := f.core.Submit
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	var out, errb bytes.Buffer
+	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, env, adapterTestDeps(nil)); err != nil {
+		t.Fatalf("%v\n%s", err, errb.String())
+	}
+	if !strings.Contains(errb.String(), "MEISCOPE_BUFFER_DIR is not set") || len(core.Batches()) == 0 {
+		t.Fatalf("direct submission: batches %d\n%s", len(core.Batches()), errb.String())
+	}
+	var total int
+	for _, b := range core.Batches() {
+		var batch struct {
+			Observations []json.RawMessage `json:"observations"`
+		}
+		_ = json.Unmarshal(b, &batch)
+		total += len(batch.Observations)
+	}
+	if total != 125 || len(core.Rejected()) != 0 || len(core.Errors()) != 0 {
+		t.Fatalf("%d observations, want 125; rejected %v, errors %v", total, core.Rejected(), core.Errors())
+	}
+	f.mTLSOnly(t, submit.ObservationsPath)
+	// An unknown adapter name or instance fails clearly.
+	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t), "nope"}, &out, &errb, env, adapterTestDeps(nil)); err == nil {
+		t.Fatal("unknown instance accepted")
+	}
+}
+
+func TestEnrolledCTPollSubmitsAndSavesProgress(t *testing.T) {
+	f := newSubmitFixture(t)
+	core := f.core.Submit
+	// The owned domains come from the core; MEISCOPE_CT_DOMAINS is then
+	// ignored (with a warning).
+	core.SetDomains("owned.example")
+	state := filepath.Join(t.TempDir(), "ct-state.json")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_DOMAINS": "example.org", "MEISCOPE_CT_STATE_FILE": state})
+	for i := range 2 {
+		var out, errb bytes.Buffer
+		if err := ctPollCmd(context.Background(), nil, &out, &errb, getenv, testDeps(nil)); err != nil {
+			t.Fatalf("run %d: %v\n%s", i, err, errb.String())
+		}
+		if !strings.Contains(errb.String(), "MEISCOPE_CT_DOMAINS is ignored") {
+			t.Fatalf("run %d: expected a warning, got %s", i, errb.String())
+		}
+	}
+	// The second run finds nothing new (state saved), so one batch only.
+	if n := len(core.Batches()); n != 1 || len(core.Errors()) != 0 || len(core.Rejected()) != 0 {
+		t.Fatalf("%d batches, errors %v, rejected %v", n, core.Errors(), core.Rejected())
+	}
+	var batch submit.ObservationBatch
+	if err := json.Unmarshal(core.Batches()[0], &batch); err != nil || len(batch.Observations) != 4 {
+		t.Fatalf("batch of %d, %v", len(batch.Observations), err)
+	}
+	for _, o := range batch.Observations {
+		if o.Target.Kind != submit.KindCTLog || o.Target.Host != "127.0.0.1" || o.CTEntry == nil || o.CTEntry.Source != submit.CTSourceCertSpotter {
+			t.Fatalf("observation %+v", o)
+		}
+	}
+	b, err := os.ReadFile(filepath.Clean(state))
+	if err != nil || !strings.Contains(string(b), `"owned.example": "17495069787"`) {
+		t.Fatalf("state %s, %v", b, err)
+	}
+	f.mTLSOnly(t, submit.OwnedDomainsPath)
+	f.mTLSOnly(t, submit.ObservationsPath)
+}
+
+// TestEnrolledCTPollOwnedDomainsFromCore: without MEISCOPE_CT_DOMAINS the
+// domains come from the core; a failure to read them fails the poll and
+// saves no progress; an empty list polls nothing.
+func TestEnrolledCTPollOwnedDomainsFromCore(t *testing.T) {
+	f := newSubmitFixture(t)
+	core := f.core.Submit
+	state := filepath.Join(t.TempDir(), "ct-state.json")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": state})
+	run := func() (string, error) {
+		var out, errb bytes.Buffer
+		err := ctPollCmd(context.Background(), nil, &out, &errb, getenv, testDeps(nil))
+		return errb.String(), err
+	}
+
+	f.core.FailNext(submit.OwnedDomainsPath, http.StatusUnauthorized)
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "owned domains") {
+		t.Fatalf("want an owned-domains error, got %v", err)
+	}
+	if _, err := os.Stat(state); err == nil {
+		t.Fatal("no progress may be saved when the domains could not be read")
+	}
+
+	if logs, err := run(); err != nil || !strings.Contains(logs, "no owned domains") || len(core.Batches()) != 0 {
+		t.Fatalf("empty list: %v, %d batches\n%s", err, len(core.Batches()), logs)
+	}
+
+	core.SetDomains("owned.example", "localhost") // a single label cannot be queried and is skipped
+	logs, err := run()
+	if err != nil || len(core.Batches()) != 1 || !strings.Contains(logs, "owned domain skipped") {
+		t.Fatalf("%v, %d batches\n%s", err, len(core.Batches()), logs)
+	}
+	f.mTLSOnly(t, submit.OwnedDomainsPath)
+}
