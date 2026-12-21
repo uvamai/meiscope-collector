@@ -5,7 +5,10 @@
 set -e
 
 [ -d /run/systemd/system ] || exit 0
-systemctl daemon-reload
+# systemd may be out of reach (a container or image build with /run bound
+# in): that must not fail the install.
+systemctl daemon-reload ||
+	echo "meiscope-collector: systemd could not be reached (daemon-reload failed); run: systemctl daemon-reload" >&2
 
 upgrade=no
 case "$1" in
