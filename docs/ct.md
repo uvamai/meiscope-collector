@@ -97,7 +97,7 @@ queried (for example a single label) is skipped with a warning.
 | `MEISCOPE_CT_STATE_FILE` | (none) | Where progress is kept (Cert Spotter cursors, log positions, fingerprints already sent), e.g. `/var/lib/meiscope-collector/ct-state.json`. Without it, every start begins afresh. Holds public CT data only. |
 | `MEISCOPE_CT_CONTACT` | (none) | Contact details added to the User-Agent. |
 | `MEISCOPE_CT_CERTSPOTTER_URL`, `MEISCOPE_CT_CRTSH_URL` | the public services | For tests and mirrors only. With a Cert Spotter API key configured, an `http://` Cert Spotter URL is refused (the key is never sent in clear text). Redirects are never followed. |
-| `MEISCOPE_CORE_URL` | (none) | The core: the owned domains are read from it and the observations submitted to it. Without it, `ct-poll` prints the observation batch instead of submitting it and saves no progress (a dry run). On an enrolled host `ct-poll` reaches the core as `run` does (collector certificate, pinned CA only); without an identity it presents no certificate and trusts the system roots, with a warning ([install.md](install.md), "Enrolment"). |
+| `MEISCOPE_CORE_URL` | (none) | The core: the owned domains are read from it and the observations submitted to it. Without it, `ct-poll` prints the observation batch instead of submitting it and saves no progress (a dry run). On an enrolled host `ct-poll` reaches the core as `run` does (collector certificate, pinned CA only). Without an identity a release package does not call the core: `ct-poll` stops with an error that says to run `meiscope-collector enrol`, or to unset this variable for a dry run; a state directory that cannot be read is an error too. Only a development build (`-tags devcredentials`) calls the core without an identity (no certificate, system roots, a warning). See [install.md](install.md), "Running an enrolled collector". |
 
 ### The Cert Spotter API key
 
@@ -122,7 +122,10 @@ not use this in production.
 # batch printed
 MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll
 
-# Poll every hour until stopped (the cadence in integration-architecture.md)
+# Poll every hour until stopped (the cadence in integration-architecture.md).
+# With a core, prefer one poll per interval from a scheduler: a long-lived
+# process keeps the collector certificate it started with (install.md). An
+# enrolled "run" already polls CT itself.
 meiscope-collector ct-poll --every 1h
 
 # Coverage against the crt.sh baseline for one domain (WP0.4 acceptance:

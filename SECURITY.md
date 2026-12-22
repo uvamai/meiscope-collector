@@ -39,6 +39,11 @@ the code-signing certificate exists.
 ## Design commitments
 
 - Outbound-only connections; mutually authenticated TLS to the core.
+  Release builds send observations to the core only with the collector
+  certificate, over the connection pinned at enrolment: on a host with no
+  identity they refuse to submit, and a state directory that cannot be read
+  is an error, never "not enrolled". Submitting without an identity exists
+  only in development builds (`-tags devcredentials`).
 - Private keys never leave the host; credentials come from the customer's
   vault (WP3.4) or the collector's age-encrypted credential file, and are
   never written to disk in clear text, logs or observations.

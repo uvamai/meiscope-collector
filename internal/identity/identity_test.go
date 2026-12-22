@@ -90,8 +90,8 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		got.ScopeKeys()[0] != core.ScopeKeys()[0] {
 		t.Fatalf("loaded %+v, saved %+v", got, s)
 	}
-	if !identity.Exists(dir) {
-		t.Fatal("Exists is false after Save")
+	if ok, err := identity.Exists(dir); !ok || err != nil {
+		t.Fatalf("Exists after Save: %v, %v", ok, err)
 	}
 	if runtime.GOOS == "windows" {
 		return

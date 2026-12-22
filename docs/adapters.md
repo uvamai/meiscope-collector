@@ -130,11 +130,18 @@ buffer when `MEISCOPE_BUFFER_DIR` is set (recommended), else straight to the cor
 On an enrolled host (an identity in `MEISCOPE_STATE_DIR`, docs/install.md)
 the connection to the core is the one `run` uses: the collector certificate
 is presented and only the CA bundle pinned at enrolment is trusted. Without
-an identity the core is called with no client certificate and its
-certificate is checked against the system roots and `MEISCOPE_CA_BUNDLE`; a
-warning says so, and a core that requires the collector certificate refuses
-the call (docs/install.md, "Enrolment"). The adapters' own API calls are not
-affected either way.
+an identity, a release package does not submit: with `MEISCOPE_CORE_URL` set
+`adapter run` stops before any network call and says to run
+`meiscope-collector enrol`, or to unset `MEISCOPE_CORE_URL` for a dry run.
+A state directory that cannot be read is an error too, not "not enrolled"
+(on a packaged install only root and the service's user can read it). Only
+a development build (`-tags devcredentials`) calls the core without an
+identity: no client certificate, the core's certificate checked against the
+system roots and `MEISCOPE_CA_BUNDLE`, and a warning that says so
+(docs/install.md, "Running an enrolled collector"). The adapters' own API
+calls are not affected either way. Prefer one run per interval from a
+scheduler to a long-lived `--every`: the process keeps the certificate it
+started with (docs/install.md).
 
 | Variable | Meaning |
 |---|---|
@@ -175,7 +182,7 @@ refused, since it would leak into logs. Proxy authentication comes only from the
 credential source: set `MEISCOPE_PROXY_CREDENTIAL` to a reference whose value is
 `user:password`; it is read for each CONNECT and sent only in
 `Proxy-Authorization`. `MEISCOPE_CA_BUNDLE` adds trusted roots (a TLS-inspecting
-proxy, a private core CA on a host that is not enrolled); for `enrol` it
+proxy; in a development build, a private core CA on a host that is not enrolled); for `enrol` it
 replaces the built-in Meiscope CA bundle instead (docs/install.md,
 "Enrolment"), and on an enrolled host it is not used for the core at all. No adapter client follows HTTP
 redirects: a 3xx answer is an error naming the status and target host, so an

@@ -163,10 +163,21 @@ func check(key crypto.Signer, cred Credentials) (parsed, error) {
 	}, nil
 }
 
-// Exists reports whether dir holds an identity.
-func Exists(dir string) bool {
+// Exists reports whether dir holds an identity. Only a missing identity file
+// means "not enrolled" (false, nil). Any other failure to look, such as a
+// state directory this user may not read or a path through a regular file
+// (ENOTDIR on Unix), is an error: an enrolled host must never be taken for
+// one that is not enrolled. Windows reports a path through a regular file as
+// "not found", so there it reads as no identity.
+func Exists(dir string) (bool, error) {
 	_, err := os.Stat(filepath.Join(dir, identityFile))
-	return err == nil
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	}
+	return false, fmt.Errorf("state directory %s: the identity could not be read: %w (run as the service user or root, or check MEISCOPE_STATE_DIR)", dir, err)
 }
 
 // Save checks cred against key and writes the identity into dir, creating

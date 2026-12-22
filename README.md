@@ -20,7 +20,8 @@ pipeline in `.github/workflows` and signed (cosign keyless, SBOM, provenance).
 > ([docs/install.md](docs/install.md#running-an-enrolled-collector)).
 > It probes exactly the signed scopes it holds, under the same ScanPolicy as
 > a scope file; a collector that is not enrolled can still probe a signed
-> scope from a file ([docs/probe.md](docs/probe.md)).
+> scope from a file as a dry run ([docs/probe.md](docs/probe.md)). Release
+> packages send observations to the core only from an enrolled host.
 
 ## What the collector sends, and what it never sends
 
@@ -59,7 +60,7 @@ curl http://127.0.0.1:8090/healthz
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MEISCOPE_CORE_URL` | (unset) | https base URL of the Meiscope core |
+| `MEISCOPE_CORE_URL` | (unset) | https base URL of the Meiscope core. Needed by `enrol`. On a host that is not enrolled, `adapter run`, `ct-poll` and `run` with a scope file refuse to submit to it; leave it unset for a dry run |
 | `MEISCOPE_HEALTH_ADDR` | `127.0.0.1:8090` | listen address of `/healthz` (`0.0.0.0:8090` in the container image); `/status`, `/pause` and `/resume` on it answer loopback callers only (see [docs/install.md](docs/install.md#local-listener)) |
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer non-loopback callers |
 | `MEISCOPE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |

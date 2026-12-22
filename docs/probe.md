@@ -43,7 +43,7 @@ Until enrolment with the core is available, the scope and the pinned keys come f
 | `MEISCOPE_SCOPE_FILE` | A signed scope `{"payload": …, "signature": …, "key_id": …}`, or `{"scopes": [ … ]}` as the core serves them. It is re-read every 5 s. |
 | `MEISCOPE_SCOPE_KEYS` | The pinned scope-signing keys: `[{"key_id": "…", "public_key": "<base64 Ed25519>"}]`. Required when a scope file is set. |
 | `MEISCOPE_SCOPE_STATE_FILE` | Remembers the accepted scope versions, so a replayed older scope is refused after a restart too. |
-| `MEISCOPE_CORE_URL` | Where observations are submitted. When unset, they are written to standard output. |
+| `MEISCOPE_CORE_URL` | Leave it unset: observations are then written to standard output (a dry run). Release packages send observations to the core only from an enrolled host, which takes its scopes from the core and not from a file ([install.md](install.md)); with a scope file, this variable and no identity, `run` stops at start with an error. Only a development build (`-tags devcredentials`) submits to this URL from a host that is not enrolled, with a warning. |
 
 ```sh
 meiscope-collector run

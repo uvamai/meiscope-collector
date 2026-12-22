@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -64,20 +65,54 @@ func sameURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
+// redactURL is raw for an error message or a log line, with any user name
+// and password replaced: a core URL may carry credentials.
+func redactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "(a URL that cannot be parsed)"
+	}
+	if u.User != nil {
+		u.User = url.User("REDACTED")
+	}
+	return u.String()
+}
+
+// errNotEnrolled is a release build's refusal to submit from a host with no
+// identity in dir.
+func errNotEnrolled(dir string) error {
+	return fmt.Errorf("this host is not enrolled (no identity in %s): observations are sent to the core only with the collector certificate, over the pinned connection made at enrolment; run \"meiscope-collector enrol\" (docs/install.md), or unset MEISCOPE_CORE_URL for a dry run", dir)
+}
+
+// unenrolledWarning is what a development build logs before it submits from
+// a host with no identity in dir; roots names what the core's certificate is
+// checked against instead of the pinned CA.
+func unenrolledWarning(dir, roots string) string {
+	return fmt.Sprintf("this host is not enrolled (no identity in %s) and this is a development build: the core is reached without a collector certificate and its TLS certificate is checked against %s, not a pinned CA; release builds refuse to submit (docs/install.md)", dir, roots)
+}
+
 // enrolledCoreClient returns the client that a standalone command (adapter
 // run, ct-poll) uses for the core at coreURL when this host is enrolled:
 // like run, it presents the collector certificate and trusts only the CA
 // bundle pinned at enrolment, never the system roots or MEISCOPE_CA_BUNDLE.
-// It returns nil when the state directory holds no identity (the caller
-// keeps its own client). An identity that cannot be loaded, or that belongs
-// to another core, is an error: the command never falls back to the system
-// roots on an enrolled host. The identity is only read; the certificate is
+// With no identity in the state directory a release build refuses
+// (errNotEnrolled); a development build returns nil and the caller keeps its
+// own client. A state directory that cannot be read, an identity that cannot
+// be loaded or one that belongs to another core is an error in every build:
+// the command never falls back to the system roots on an enrolled host. The identity is only read; the certificate is
 // renewed by run. base carries the proxy settings and is cloned; nil builds
 // it from the egress settings, as run does.
 func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, error) {
 	dir := stateDir(getenv)
-	if !identity.Exists(dir) {
-		return nil, nil //nolint:nilnil // not enrolled: no pinned client
+	enrolled, err := identity.Exists(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !enrolled {
+		if !unenrolledSubmitAllowed {
+			return nil, errNotEnrolled(dir)
+		}
+		return nil, nil //nolint:nilnil // development build, not enrolled: no pinned client
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
@@ -85,7 +120,7 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 	}
 	if !sameURL(coreURL, store.CoreURL()) {
 		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
-			coreURL, store.CoreURL())
+			redactURL(coreURL), redactURL(store.CoreURL()))
 	}
 	if base == nil {
 		if base, err = egress.Transport(egress.LoadConfig(getenv), creds, egress.Options{}); err != nil {
@@ -145,7 +180,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	if cfg.CoreURL != "" && !sameURL(cfg.CoreURL, store.CoreURL()) {
 		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: unset MEISCOPE_CORE_URL, or enrol again against the new core",
-			cfg.CoreURL, store.CoreURL())
+			redactURL(cfg.CoreURL), redactURL(store.CoreURL()))
 	}
 	refresh, err := durationSetting(getenv, envScopeRefresh, scopesync.DefaultRefresh, scopesync.MinRefresh, scopesync.MaxRefresh, false)
 	if err != nil {

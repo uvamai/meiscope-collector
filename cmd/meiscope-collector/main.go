@@ -7,7 +7,8 @@
 // Certificate Transparency for the owned domains and serves GET /status. A
 // collector that is not enrolled can instead probe the scope in
 // MEISCOPE_SCOPE_FILE, verified against the pinned keys in
-// MEISCOPE_SCOPE_KEYS, on its rescan schedule (D1).
+// MEISCOPE_SCOPE_KEYS, on its rescan schedule (D1), as a dry run: release
+// builds send observations to the core only from an enrolled host.
 package main
 
 import (
@@ -34,13 +35,18 @@ const usage = `Usage: meiscope-collector <command> [flags]
 Commands:
   version             print build information
   run                 run the collector: /healthz; once enrolled, renewal, scopes and CT over mTLS (docs/install.md);
-                      not enrolled, the probe schedule when MEISCOPE_SCOPE_FILE is set (docs/probe.md)
+                      not enrolled, a dry run of the probe schedule when MEISCOPE_SCOPE_FILE is set (docs/probe.md)
   enrol --token-file F enrol with the core once: key on this host, certificate from the core (docs/install.md)
   ct-poll [--every 1h] poll Certificate Transparency for the owned domains (docs/ct.md)
   ct-baseline --domain D  coverage of the CT poller against the crt.sh baseline
   receiver run         run the optional log-push receiver (disabled by default; docs/install.md)
   credential init|set|list  manage the age-encrypted credential file (docs/install.md)
   adapter list|run     run read-only adapters such as osquery (docs/adapters.md)
+
+Observations are sent to the core only from an enrolled host, with the collector certificate over the
+connection pinned at enrolment. With MEISCOPE_CORE_URL set and no identity, run (with a scope file),
+adapter run and ct-poll stop with an error (development builds warn and submit); without
+MEISCOPE_CORE_URL they do a dry run.
 `
 
 // idleInterval is how often the placeholder run loop reports that it is idle.
@@ -112,7 +118,12 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	if err != nil {
 		return err
 	}
-	if identity.Exists(stateDir(getenv)) {
+	dir := stateDir(getenv)
+	enrolled, err := identity.Exists(dir)
+	if err != nil {
+		return err
+	}
+	if enrolled {
 		rt, err := newEnrolledRuntime(getenv, cfg, log, defaultEnrolledDeps())
 		if err != nil {
 			return err
@@ -123,8 +134,19 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		}
 		return serveWith(ctx, ln, log, idleInterval, rt.sched, rt, cfg.StatusRemote)
 	}
+	// Not enrolled. Without a scope file there is nothing to probe: serve
+	// /healthz so that a service started before "enrol" does not crash-loop.
+	// With one, the schedule is a dry run unless MEISCOPE_CORE_URL is set;
+	// submitting without an identity is for development builds only.
 	var sub *submit.Client
-	if cfg.CoreURL != "" {
+	switch {
+	case getenv(envScopeFile) == "":
+		log.Warn("this collector is not enrolled (no identity in " + dir + "): nothing is collected or sent; run \"meiscope-collector enrol\" (docs/install.md)")
+	case cfg.CoreURL == "":
+	case !unenrolledSubmitAllowed:
+		return errNotEnrolled(dir)
+	default:
+		log.Warn(unenrolledWarning(dir, "the system roots"))
 		if sub, err = submit.New(cfg.CoreURL, nil, submit.WithLogger(log)); err != nil {
 			return err
 		}

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
-	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
 
@@ -120,6 +120,22 @@ func TestStandaloneCommandsRefuseABadIdentity(t *testing.T) {
 		t.Fatalf("ct-poll, another core: %v", err)
 	}
 
+	// Credentials in MEISCOPE_CORE_URL are not printed (S23-3).
+	secret := map[string]string{"MEISCOPE_CORE_URL": "https://operator:s3cret-value@core.elsewhere.test"} //nolint:gosec // synthetic credentials: the test proves they are not printed
+	_, adapterErr := f.adapterRun(t, secret)
+	rtErr := func() error {
+		_, err := newEnrolledRuntime(f.getenv, platform.Config{CoreURL: secret["MEISCOPE_CORE_URL"]}, quietLog(), f.deps())
+		return err
+	}()
+	for name, err := range map[string]error{"adapter run": adapterErr, "ct-poll": ctPoll(secret), "run": rtErr} {
+		if err == nil || !strings.Contains(err.Error(), "MEISCOPE_CORE_URL is https://REDACTED@core.elsewhere.test, but this collector enrolled with the core at "+f.core.URL) {
+			t.Fatalf("%s, credentials in the URL: %v", name, err)
+		}
+		if strings.Contains(err.Error(), "s3cret-value") || strings.Contains(err.Error(), "operator") {
+			t.Fatalf("%s printed the credentials in MEISCOPE_CORE_URL: %v", name, err)
+		}
+	}
+
 	if err := os.WriteFile(filepath.Join(f.dir, "identity.pem"), []byte("not an identity\n"), 0o600); err != nil { // #nosec G703 -- a test temp file
 		t.Fatal(err)
 	}
@@ -162,40 +178,17 @@ func TestCTPollOnEnrolledHostUsesThePinnedIdentity(t *testing.T) {
 	}
 }
 
-// TestStandaloneCommandsWithoutIdentitySayTheCoreIsNotPinned: with no
-// identity in the state directory both commands behave as before and say,
-// once, that the core is not reached over mTLS with a pinned CA.
-func TestStandaloneCommandsWithoutIdentitySayTheCoreIsNotPinned(t *testing.T) {
-	core, err := submittest.NewProposedCore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer core.Close()
-	core.SetDomains("owned.example")
-	cs, _ := fakeCTServices(t)
-	env := map[string]string{
-		envStateDir: t.TempDir(), "MEISCOPE_CORE_URL": core.URL, "MEISCOPE_LOG_FORMAT": "text",
-		"MEISCOPE_CT_CERTSPOTTER_URL": cs.URL, "MEISCOPE_CT_CRTSH_FALLBACK": "false",
-	}
-	var out, errb bytes.Buffer
-	if err := ctPollCmd(context.Background(), nil, &out, &errb, envOf(env), testDeps(core.Client())); err != nil {
-		t.Fatalf("%v\n%s", err, errb.String())
-	}
-	if len(core.Batches()) != 1 || strings.Count(errb.String(), notEnrolledWarning) != 1 {
-		t.Fatalf("ct-poll: %d batches\n%s", len(core.Batches()), errb.String())
-	}
-
-	ca := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(ca, pemCert(core.Certificate().Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env["MEISCOPE_CA_BUNDLE"], env["MEISCOPE_FEATURE_LOCAL_STORE_V1"] = ca, "true"
-	out.Reset()
-	errb.Reset()
-	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, envOf(env), adapterTestDeps(nil)); err != nil {
-		t.Fatalf("%v\n%s", err, errb.String())
-	}
-	if len(core.Batches()) < 2 || strings.Count(errb.String(), notEnrolledWarning) != 1 {
-		t.Fatalf("adapter run: %d batches\n%s", len(core.Batches()), errb.String())
+func TestRedactURL(t *testing.T) {
+	for _, c := range [][2]string{ //nolint:gosec // synthetic credentials: the test proves they are not printed
+		{"https://core.example.test", "https://core.example.test"},
+		{"https://core.example.test:8443/api/", "https://core.example.test:8443/api/"},
+		{"https://user:pass@core.example.test/api", "https://REDACTED@core.example.test/api"},
+		{"https://token-as-user@core.example.test", "https://REDACTED@core.example.test"},
+		{" https://u:p@core.example.test ", "https://REDACTED@core.example.test"},
+		{"https://u:p@core.example.test:bad-port/api", "(a URL that cannot be parsed)"},
+	} {
+		if got := redactURL(c[0]); got != c[1] {
+			t.Errorf("redactURL(%q) = %q, want %q", c[0], got, c[1])
+		}
 	}
 }
