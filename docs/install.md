@@ -39,6 +39,18 @@ service's user when that user already owns the state directory, so the
 service can read them. An upgrade of the package restarts a running
 collector.
 
+### Upgrading
+
+**Check `MEISCOPE_CORE_URL` in `/etc/meiscope-collector/collector.env`
+before you upgrade.** From this release a core URL with a user name, a
+password, a query string (`?…`) or a fragment (`#…`) is refused at start:
+every command stops with "MEISCOPE_CORE_URL: must not carry …", and the
+service restarts in a loop after the upgrade until the file is fixed. The
+URL needs the scheme, the host and the port only, for example
+`https://collector.meiscope.cloud:8443`; the collector authenticates with
+its certificate. Remove anything else from the line, then upgrade. Nothing
+else in the file changes and the collector does not need to enrol again.
+
 ### Enrolment
 
 Enrolment runs once per collector and needs a **one-time token** from the
@@ -386,7 +398,15 @@ core refuses the collector, see `certificate.state`; a paused collector
 stays `paused`) or `stopped` (the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
 the current certificate still works), `refused` (the core answers 401 to
 this collector: revoked or retired in the portal; `certificate.refused_since`
-is the time of the first refusal, and `scopes.count` is 0) or `expired`. `/status` never shows
+is the time of the first refusal, and `scopes.count` is 0) or `expired`. The fields that are
+not always there: `certificate.refused_since` (only in state `refused`),
+`certificate.renewal.last_renewed` and `certificate.renewal.last_error`,
+`scopes.last_fetch`, `scopes.last_attempt` and `scopes.last_error` (the
+last failed fetch; it stays until a fetch succeeds), `scopes.stopped` (the
+reason, once the certificate has expired: no scope is fetched any more),
+`probing.last_tick`, and `ct.interval`, `ct.last_poll` and `ct.last_error`.
+A URL in an error text is shown without user name, query string or
+fragment. `/status` never shows
 keys, tokens or credentials; `/healthz` is unchanged (liveness only).
 `/status` is served only by an enrolled collector.
 
