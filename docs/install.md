@@ -163,6 +163,29 @@ The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
 to the core trusts only the CA bundle pinned in the state directory.
 
+That holds for `run`, and for `adapter run` and `ct-poll` when they are
+started on the enrolled host with the same state directory
+(`MEISCOPE_STATE_DIR`): they read the identity, present the collector
+certificate and trust only the pinned bundle for the core; the system roots
+and `MEISCOPE_CA_BUNDLE` are not used for that connection. They never renew
+the certificate (`run` does) and they read the identity once, when they
+start: a long-lived `adapter run --every` or `ct-poll --every` keeps the
+certificate it started with, which the core accepts until it expires, so
+restart such a process at least once per certificate lifetime (30 days),
+or run the command once per interval from a scheduler instead. If the
+identity cannot be loaded, or
+`MEISCOPE_CORE_URL` names another core than the one enrolled with, they stop
+with an error instead of falling back.
+
+**The exception: no identity in the state directory.** `adapter run`,
+`ct-poll` and `run` with `MEISCOPE_CORE_URL` set then call the core without
+a client certificate and check its TLS certificate against the system roots
+(`adapter run` also against `MEISCOPE_CA_BUNDLE`), not against a pinned CA;
+`adapter run` and `ct-poll` log a warning that says so. This is for
+development and lab cores. A core that follows the collector API contract
+authenticates every request by the collector certificate and refuses these
+calls, so enrol the host before sending anything to Meiscope's service.
+
 No HTTP client of the collector follows redirects (to the core, CT services
 or adapter APIs): a 3xx answer is an error that names the status and the
 target host, so a request body, token or key is never replayed to a URL

@@ -127,6 +127,15 @@ Without `MEISCOPE_CORE_URL` the run is a dry run: the observation batch goes to
 stdout and cursors are not saved. With it, observations go through the local
 buffer when `MEISCOPE_BUFFER_DIR` is set (recommended), else straight to the core.
 
+On an enrolled host (an identity in `MEISCOPE_STATE_DIR`, docs/install.md)
+the connection to the core is the one `run` uses: the collector certificate
+is presented and only the CA bundle pinned at enrolment is trusted. Without
+an identity the core is called with no client certificate and its
+certificate is checked against the system roots and `MEISCOPE_CA_BUNDLE`; a
+warning says so, and a core that requires the collector certificate refuses
+the call (docs/install.md, "Enrolment"). The adapters' own API calls are not
+affected either way.
+
 | Variable | Meaning |
 |---|---|
 | `MEISCOPE_CORE_URL` | https URL of the core |
@@ -166,7 +175,8 @@ refused, since it would leak into logs. Proxy authentication comes only from the
 credential source: set `MEISCOPE_PROXY_CREDENTIAL` to a reference whose value is
 `user:password`; it is read for each CONNECT and sent only in
 `Proxy-Authorization`. `MEISCOPE_CA_BUNDLE` adds trusted roots (a TLS-inspecting
-proxy, a private core CA); for `enrol` it replaces the built-in Meiscope CA
-bundle instead (docs/install.md, "Enrolment"). No adapter client follows HTTP
+proxy, a private core CA on a host that is not enrolled); for `enrol` it
+replaces the built-in Meiscope CA bundle instead (docs/install.md,
+"Enrolment"), and on an enrolled host it is not used for the core at all. No adapter client follows HTTP
 redirects: a 3xx answer is an error naming the status and target host, so an
 API token is never replayed to another URL; configure the final URL.

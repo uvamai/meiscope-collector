@@ -67,7 +67,17 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	}
 	var sub *submit.Client
 	if cfg.CoreURL != "" {
-		sub, err = submit.New(cfg.CoreURL, deps.core, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
+		// On an enrolled host the core is reached as run reaches it: mTLS,
+		// pinned CA only. The CT services keep their own transport.
+		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, nil, deps.creds(getenv), time.Minute)
+		if err != nil {
+			return err
+		}
+		if coreHC == nil {
+			coreHC = deps.core
+			log.Warn("this host is not enrolled: the core is reached without a collector certificate and its TLS certificate is checked against the system roots, not a pinned CA (docs/install.md)")
+		}
+		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
 		if err != nil {
 			return err
 		}
@@ -138,18 +148,7 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 		log.Info("CT source", "source", src, "scanned", s.Scanned, "matched", s.Matched, "new", s.New, "errors", s.Errors)
 	}
 	if sub == nil {
-		w := stdout
-		if out != "" {
-			f, err := os.Create(filepath.Clean(out))
-			if err != nil {
-				return err
-			}
-			defer func() { _ = f.Close() }()
-			w = f
-		}
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(submit.ObservationBatch{Observations: obs})
+		return ctDryRun(obs, out, stdout)
 	}
 	if len(obs) > 0 {
 		res, err := sub.Submit(ctx, obs)
@@ -174,6 +173,25 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 		log.Warn("CT poll finished with source errors", "errors", len(cycle.Errors))
 	}
 	return nil
+}
+
+// ctDryRun writes a poll's observations to the file out, or to stdout when
+// out is empty (ct-poll without a core). The private-key guard runs before
+// the file is created, so a refused batch leaves no file and does not
+// truncate an earlier one.
+func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
+	if out == "" {
+		return writeDryRun(stdout, obs, "  ")
+	}
+	if err := submit.CheckObservations(obs); err != nil {
+		return err
+	}
+	f, err := os.Create(filepath.Clean(out))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return writeDryRun(f, obs, "  ")
 }
 
 // ownedDomains reads the tenant's owned domains from the core. A domain the
