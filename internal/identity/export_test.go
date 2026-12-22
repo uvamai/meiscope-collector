@@ -7,12 +7,13 @@ import "os"
 // the returned function is called. Tests that use it must not run in
 // parallel.
 func OnRename(after func(root *os.Root, name string)) (restore func()) {
+	prev := renameIn
 	renameIn = func(root *os.Root, oldname, newname string) error {
-		if err := root.Rename(oldname, newname); err != nil {
+		if err := prev(root, oldname, newname); err != nil {
 			return err
 		}
 		after(root, newname)
 		return nil
 	}
-	return func() { renameIn = (*os.Root).Rename }
+	return func() { renameIn = prev }
 }

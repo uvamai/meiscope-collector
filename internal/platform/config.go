@@ -118,7 +118,11 @@ func RedactError(err error) error {
 	if shown == ue.URL {
 		return err
 	}
-	return &redactedError{text: strings.ReplaceAll(err.Error(), ue.URL, shown), err: err}
+	// url.Error prints its URL with %q: one that holds a quote, a backslash
+	// or a control character appears escaped, so the quoted form is replaced
+	// first and the bare form after it.
+	text := strings.ReplaceAll(err.Error(), strconv.Quote(ue.URL), strconv.Quote(shown))
+	return &redactedError{text: strings.ReplaceAll(text, ue.URL, shown), err: err}
 }
 
 type redactedError struct {

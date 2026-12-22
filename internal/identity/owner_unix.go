@@ -54,3 +54,19 @@ func (o *owner) take(f *os.File) error {
 	}
 	return f.Chown(o.uid, o.gid)
 }
+
+// ownerOnly sets the opened directory to mode 0700 through a descriptor on
+// it. Root.Chmod needs fchmodat2 or /proc; a container's seccomp profile or
+// a host without /proc can refuse both, where fchmod always works. A
+// directory that is 0700 already is left alone.
+func ownerOnly(root *os.Root) error {
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if st, err := d.Stat(); err == nil && st.Mode().Perm() == 0o700 {
+		return nil
+	}
+	return d.Chmod(0o700)
+}
