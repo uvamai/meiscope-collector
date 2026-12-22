@@ -193,11 +193,14 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory needs x; 0700 is owner-only
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
-	s := &Store{dir: dir}
-	if err := s.write(core, key, cred, p); err != nil {
-		return nil, err
+	// Root enrolling into a directory another user owns (the packaged
+	// service's user) gives the files to that user as it writes them.
+	own, err := handOverTo(dir)
+	if err != nil {
+		return nil, fmt.Errorf("state directory: %w", err)
 	}
-	if err := handOver(dir, []string{caFile, scopeKeysFile, metaFile, identityFile}); err != nil {
+	s := &Store{dir: dir}
+	if err := s.write(core, key, cred, p, own); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -205,8 +208,10 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 
 // write persists cred and swaps it into memory. The CA bundle, the scope
 // keys and the metadata are written before identity.pem, whose rename makes
-// the new key and certificate current together.
-func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed) error {
+// the new key and certificate current together. own, when not nil, is given
+// each file (Save as root); a renewal passes nil and the files stay with the
+// service's user.
+func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed, own *owner) error {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return fmt.Errorf("encode private key: %w", err)
@@ -234,7 +239,7 @@ func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed
 		{metaFile, append(m, '\n'), 0o600},
 		{identityFile, idPEM, 0o600},
 	} {
-		if err := writeAtomic(s.dir, f.name, f.data, f.perm); err != nil {
+		if err := writeAtomic(s.dir, f.name, f.data, f.perm, own); err != nil {
 			return err
 		}
 	}
@@ -248,7 +253,16 @@ func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed
 }
 
 // writeAtomic writes data to dir/name through a temporary file and a rename.
-func writeAtomic(dir, name string, data []byte, perm fs.FileMode) error {
+//
+// When own is not nil the temporary file is given to that user through its
+// open descriptor before the rename. os.CreateTemp opens with O_CREATE|O_EXCL,
+// so the file is one this process created: a file or link that the
+// directory's owner put under that name beforehand makes the open fail (and
+// CreateTemp tries another name), and one swapped in afterwards is not what
+// the descriptor refers to. Nothing is ever chowned by path, and the rename
+// replaces whatever is under the final name (a planted link included)
+// without touching its target.
+func writeAtomic(dir, name string, data []byte, perm fs.FileMode, own *owner) error {
 	f, err := os.CreateTemp(dir, "."+name+".*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
@@ -269,6 +283,9 @@ func writeAtomic(dir, name string, data []byte, perm fs.FileMode) error {
 	}
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := own.take(f); err != nil {
+		return fmt.Errorf("write %s: hand it to the owner of %s: %w", name, dir, err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
@@ -398,7 +415,7 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if err := keysPinned(cred.ScopeSigningKeys, s.ScopeKeys()); err != nil {
 		return err
 	}
-	return s.write(s.CoreURL(), key, cred, p)
+	return s.write(s.CoreURL(), key, cred, p, nil)
 }
 
 // keysPinned reports ErrScopeKeysChanged, naming the key ids (never key
@@ -475,6 +492,15 @@ func (s *Store) ScopeKeys() []ScopeSigningKey {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]ScopeSigningKey(nil), s.keys...)
+}
+
+// Generation counts the identities this store has held: it changes every
+// time a renewed certificate becomes current. Two requests made under the
+// same generation presented the same certificate.
+func (s *Store) Generation() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gen
 }
 
 // current returns the certificate, roots and generation in effect.

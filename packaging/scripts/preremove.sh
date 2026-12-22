@@ -13,9 +13,13 @@ esac
 [ -d /run/systemd/system ] || exit 0
 
 systemctl disable --now meiscope-collector.service || true
-if systemctl is-active --quiet meiscope-collector.service; then
+# The printed state decides, not the exit code: in a chroot or in offline
+# mode "systemctl is-active" does nothing, prints nothing and exits 0.
+case "$(systemctl is-active meiscope-collector.service 2>/dev/null || true)" in
+active | activating | reloading | deactivating)
 	echo "meiscope-collector: the service is still running and could not be stopped." >&2
 	echo "meiscope-collector: stop it before removing the package: systemctl stop meiscope-collector" >&2
 	exit 1
-fi
+	;;
+esac
 exit 0

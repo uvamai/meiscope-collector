@@ -1,81 +1,122 @@
 //go:build !windows
 
-package identity
+package identity_test
 
 import (
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
+
+// ownerOf is the uid and gid of the file at path, not following a link.
+func ownerOf(t *testing.T, path string) (uint32, uint32) {
+	t.Helper()
+	st, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := st.Sys().(*syscall.Stat_t)
+	return s.Uid, s.Gid
+}
 
 // TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory: the packaged
 // service's dynamic user owns the state directory from its first start, and
 // "enrol" runs as root. The files must end up with the directory's owner, or
-// the service cannot read its own identity. Needs root (it changes owners).
+// the service cannot read its own identity. The owner is changed on the
+// temporary file's descriptor, never on a path, so a hard link or a symbolic
+// link that the directory's owner planted under a final name is replaced by
+// the rename and its target keeps its owner and content (Sentinel F-1 on
+// collector #39). Needs root (it changes owners).
 func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: run by the install test")
 	}
 	const uid, gid = 61693, 61694
-	dir := filepath.Join(t.TempDir(), "state")
+	names := []string{"ca.pem", "scope-keys.json", "identity.json", "identity.pem"}
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	key, cred := creds(t, ca, scopeKey(t, "k1"))
+
+	base := t.TempDir()
+	dir := filepath.Join(base, "state")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chown(dir, uid, gid); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{caFile, scopeKeysFile, metaFile, identityFile}
-	for _, n := range names {
-		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+	// Root-owned files outside the directory, on the same filesystem, linked
+	// in under two of the final names: one hard link, one symbolic link.
+	hardVictim := filepath.Join(base, "hard-victim")
+	softVictim := filepath.Join(base, "soft-victim")
+	for _, v := range []string{hardVictim, softVictim} {
+		if err := os.WriteFile(v, []byte("victim"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// A link planted in the directory must not move the owner of its target.
-	victim := filepath.Join(t.TempDir(), "victim")
-	if err := os.WriteFile(victim, []byte("x"), 0o600); err != nil {
+	if err := os.Link(hardVictim, filepath.Join(dir, "ca.pem")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, caFile)); err != nil {
+	if err := os.Symlink(softVictim, filepath.Join(dir, "identity.pem")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(victim, filepath.Join(dir, caFile)); err != nil {
-		t.Fatal(err)
-	}
-	if err := handOver(dir, names); err != nil {
+
+	if _, err := identity.Save(dir, "https://core.example", key, cred); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		st, err := os.Lstat(filepath.Join(dir, n))
+		p := filepath.Join(dir, n)
+		st, err := os.Lstat(p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := st.Sys().(*syscall.Stat_t)
-		if s.Uid != uid || s.Gid != gid {
-			t.Errorf("%s: owner %d:%d, want %d:%d", n, s.Uid, s.Gid, uid, gid)
+		if !st.Mode().IsRegular() {
+			t.Errorf("%s: mode %v, want a regular file", n, st.Mode())
+		}
+		if s := st.Sys().(*syscall.Stat_t); s.Nlink != 1 {
+			t.Errorf("%s: %d links, want 1 (the planted link must be replaced)", n, s.Nlink)
+		}
+		if u, g := ownerOf(t, p); u != uid || g != gid {
+			t.Errorf("%s: owner %d:%d, want %d:%d", n, u, g, uid, gid)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v, want 0600", n, st.Mode().Perm())
 		}
 	}
-	st, err := os.Stat(victim)
+	for _, v := range []string{hardVictim, softVictim} {
+		if u, g := ownerOf(t, v); u != 0 || g != 0 {
+			t.Errorf("%s: the link's target changed owner to %d:%d", filepath.Base(v), u, g)
+		}
+		b, err := os.ReadFile(filepath.Clean(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != "victim" {
+			t.Errorf("%s: the link's target was written to: %q", filepath.Base(v), b)
+		}
+	}
+	// No temporary file is left behind.
+	ents, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := st.Sys().(*syscall.Stat_t); s.Uid != 0 {
-		t.Errorf("the link's target changed owner to %d", s.Uid)
+	if len(ents) != len(names) {
+		t.Errorf("state directory holds %d entries, want %d", len(ents), len(names))
 	}
 
 	// A directory that root owns is left alone.
-	rootDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(rootDir, identityFile), []byte("x"), 0o600); err != nil {
+	rootDir := filepath.Join(base, "root-state")
+	key, cred = creds(t, ca, scopeKey(t, "k1"))
+	if _, err := identity.Save(rootDir, "https://core.example", key, cred); err != nil {
 		t.Fatal(err)
 	}
-	if err := handOver(rootDir, []string{identityFile}); err != nil {
-		t.Fatal(err)
-	}
-	st, err = os.Stat(filepath.Join(rootDir, identityFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := st.Sys().(*syscall.Stat_t); s.Uid != 0 {
-		t.Errorf("root-owned directory: file owner %d, want 0", s.Uid)
+	for _, n := range names {
+		if u, _ := ownerOf(t, filepath.Join(rootDir, n)); u != 0 {
+			t.Errorf("root-owned directory: %s owner %d, want 0", n, u)
+		}
 	}
 }

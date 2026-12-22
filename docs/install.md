@@ -67,7 +67,7 @@ lifetime with a new key.
 
 | Variable | Meaning |
 |---|---|
-| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network") |
+| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name or password: the collector authenticates with its certificate, and a URL with them is refused |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`) |
@@ -141,6 +141,24 @@ refused) and drops its scopes; `/healthz` keeps answering and `GET /status`
 shows `"state": "expired"`. Enrol again with the code of a re-register
 request (see "Enrolling again").
 
+If the core refuses the collector's certificate (it answers HTTP 401 to the
+collector's mTLS calls: the collector was revoked or retired in the portal),
+the collector stops working for that core. It acts on a second refused scope
+fetch made with the same certificate at least one refresh interval
+(`MEISCOPE_SCOPE_REFRESH`) after the first; a single 401 changes nothing,
+because a request sent just before a renewed certificate takes over can be
+refused once. From then on it drops its scopes (nothing is probed; a run in
+progress is cancelled within seconds), stops polling Certificate
+Transparency, and sends nothing. It logs one error, "the core refused this
+collector's certificate (HTTP 401): it was probably revoked or retired in
+the portal; nothing is scanned or sent. …", `/healthz` keeps answering and
+`GET /status` shows `"state": "refused"` with `refused_since`. It keeps
+asking for its scopes at the refresh interval: if the collector is restored
+at the core, the first fetch that succeeds brings the scopes back and normal
+operation resumes by itself (one info line says so). A network error, a 5xx
+answer or 403 (for example `source_ip_not_allowed` after the collector moved
+to another address) is not a refusal: the last good set is kept as before.
+
 **Scope-signing keys are pinned at enrolment, and a renewal cannot add or
 replace one.** The core's renewal answer may repeat the pinned keys or drop
 one (the core retires a key), never anything else. A renewal is
@@ -181,6 +199,9 @@ Environment variables of an enrolled `run` (all optional):
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
 to the core trusts only the CA bundle pinned in the state directory.
+An enrolled `run` does not read `MEISCOPE_CA_BUNDLE` at all, so it may stay
+set in `collector.env` even when the service user cannot read the file (the
+unit's `ProtectHome=yes` hides `/root` and `/home`).
 
 That holds for `run`, and for `adapter run` and `ct-poll` when they are
 started on the enrolled host with the same state directory
@@ -257,14 +278,17 @@ the collector's certificate and keeps its id, authorisation and scopes.
 
 ```sh
 sudo systemctl stop meiscope-collector
-sudo sh -c 'mkdir -p /root/meiscope-collector-old && mv /var/lib/private/meiscope-collector/* /root/meiscope-collector-old/'
+sudo sh -c 'mkdir -m 700 -p /root/meiscope-collector-old && cd /var/lib/private/meiscope-collector && mv identity.pem identity.json ca.pem scope-keys.json /root/meiscope-collector-old/'
 sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
 sudo systemctl start meiscope-collector
 sudo rm -r /root/meiscope-collector-old      # once GET /status shows "enrolled": true
 ```
 
-Move the files out of the state directory; do **not** move or delete the
-directory itself. On a packaged install `/var/lib/meiscope-collector` is a
+Move only the four identity files (`identity.pem`, `identity.json`, `ca.pem`,
+`scope-keys.json`) out of the state directory. Everything else stays: CT
+progress (`ct-state.json`), the accepted scope versions and a buffer kept
+there go on where they were. Do **not** move or delete the directory itself.
+On a packaged install `/var/lib/meiscope-collector` is a
 link to `/var/lib/private/meiscope-collector`, which systemd manages:
 moving the link away and enrolling leaves two directories, and the service
 then fails to start ("Failed to set up special execution directory"). If
@@ -296,9 +320,12 @@ that `enrol` is spent, so ask for a new re-register request.
    state files are wherever you configured them (`MEISCOPE_BUFFER_DIR`,
    `MEISCOPE_CT_STATE_FILE`, `MEISCOPE_ADAPTER_STATE_FILE`).
 
-A collector that is revoked in the portal but still installed is refused by
-the core at every call; it holds no new scopes, but see `GET /status` and
-its log, and remove it.
+A collector that is revoked or retired in the portal but still installed is
+refused by the core at every call. Within about two scope refresh intervals
+it drops its scopes and stops scanning, polling and sending; its log has the
+error "the core refused this collector's certificate (HTTP 401) …" and
+`GET /status` shows `"state": "refused"`. It goes on asking the core for its
+scopes at the refresh interval until it is removed: remove it.
 
 ### Local listener
 
@@ -342,7 +369,9 @@ $ curl -s http://127.0.0.1:8090/status
 
 `probing.state` is `active`, `paused` (after `POST /pause`) or `stopped`
 (the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
-the current certificate still works) or `expired`. `/status` never shows
+the current certificate still works), `refused` (the core answers 401 to
+this collector: revoked or retired in the portal; `certificate.refused_since`
+is the time of the first refusal, and `scopes.count` is 0) or `expired`. `/status` never shows
 keys, tokens or credentials; `/healthz` is unchanged (liveness only).
 `/status` is served only by an enrolled collector.
 

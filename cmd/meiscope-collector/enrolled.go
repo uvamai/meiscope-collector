@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -65,19 +64,6 @@ func sameURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
-// redactURL is raw for an error message or a log line, with any user name
-// and password replaced: a core URL may carry credentials.
-func redactURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "(a URL that cannot be parsed)"
-	}
-	if u.User != nil {
-		u.User = url.User("REDACTED")
-	}
-	return u.String()
-}
-
 // errNotEnrolled is a release build's refusal to submit from a host with no
 // identity in dir.
 func errNotEnrolled(dir string) error {
@@ -120,7 +106,7 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 	}
 	if !sameURL(coreURL, store.CoreURL()) {
 		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
-			redactURL(coreURL), redactURL(store.CoreURL()))
+			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL()))
 	}
 	if base == nil {
 		if base, err = egress.Transport(egress.LoadConfig(getenv), creds, egress.Options{}); err != nil {
@@ -162,8 +148,14 @@ type enrolledRuntime struct {
 
 	mu      sync.Mutex
 	expired bool
-	ctLast  time.Time
-	ctErr   string
+	// The core answered 401 to a scope fetch: refusedAt is when it first did
+	// with the certificate generation refusedGen, and refused is set once
+	// that is confirmed (noteScopeFetch).
+	refusedGen uint64
+	refusedAt  time.Time
+	refused    bool
+	ctLast     time.Time
+	ctErr      string
 }
 
 // newEnrolledRuntime loads the identity in the state directory and checks
@@ -180,7 +172,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	if cfg.CoreURL != "" && !sameURL(cfg.CoreURL, store.CoreURL()) {
 		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: unset MEISCOPE_CORE_URL, or enrol again against the new core",
-			redactURL(cfg.CoreURL), redactURL(store.CoreURL()))
+			platform.RedactURL(cfg.CoreURL), platform.RedactURL(store.CoreURL()))
 	}
 	refresh, err := durationSetting(getenv, envScopeRefresh, scopesync.DefaultRefresh, scopesync.MinRefresh, scopesync.MaxRefresh, false)
 	if err != nil {
@@ -192,7 +184,12 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	base := deps.base
 	if base == nil {
-		if base, err = egress.Transport(egress.LoadConfig(getenv), deps.creds(getenv), egress.Options{}); err != nil {
+		// MEISCOPE_CA_BUNDLE is not read: this transport only reaches the
+		// core, which is trusted through the bundle pinned at enrolment, and
+		// a file the service user cannot read must not stop the service.
+		ecfg := egress.LoadConfig(getenv)
+		ecfg.CABundle = ""
+		if base, err = egress.Transport(ecfg, deps.creds(getenv), egress.Options{}); err != nil {
 			return nil, err
 		}
 	}
@@ -221,9 +218,9 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt := &enrolledRuntime{
 		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
-		scopes:  scopesync.New(sub.Scopes, keys, tr, deps.clk, log),
 		renewer: &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
 	}
+	rt.scopes = scopesync.New(rt.fetchScopes, keys, tr, deps.clk, log)
 	// The probe schedule runs exactly the scopes the set holds now and
 	// verifies each again against the pinned keys, read on every tick (a
 	// renewal may rotate them). Nothing runs once the collector certificate
@@ -270,7 +267,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	if rt.ctPoll != nil {
 		ctInterval = rt.ctEvery.String()
 	}
-	rt.log.InfoContext(ctx, "enrolled collector running", "collector_id", rt.store.CollectorID(), "core_url", rt.store.CoreURL(),
+	rt.log.InfoContext(ctx, "enrolled collector running", "collector_id", rt.store.CollectorID(), "core_url", platform.RedactURL(rt.store.CoreURL()),
 		"certificate_not_after", rt.store.NotAfter(), "renew_at", rt.store.RenewAt(),
 		"scope_refresh", rt.refresh.String(), "ct_interval", ctInterval)
 	if !rt.clk.Now().Before(rt.store.NotAfter()) {
@@ -309,8 +306,79 @@ func (rt *enrolledRuntime) isExpired() bool {
 	return rt.expired
 }
 
+// refusedMessage is logged once when the core's refusal is confirmed.
+const refusedMessage = "the core refused this collector's certificate (HTTP 401): it was probably revoked or retired in the portal; nothing is scanned or sent. If this is unexpected ask your Meiscope admin; to remove the collector see docs/install.md 'Removing a collector'"
+
+// fetchScopes is the scope set's fetcher: GET /collector/v1/scopes, with the
+// outcome watched for a core that refuses this collector.
+func (rt *enrolledRuntime) fetchScopes(ctx context.Context) ([]scope.Signed, error) {
+	// Read before the call: the certificate the request presents. A renewal
+	// that lands during the call then counts as another generation.
+	gen := rt.store.Generation()
+	list, err := rt.sub.Scopes(ctx)
+	rt.noteScopeFetch(ctx, gen, err)
+	return list, err
+}
+
+// noteScopeFetch follows the outcome of a scope fetch made with certificate
+// generation gen.
+//
+// HTTP 401 on an mTLS call is the pinned core's own answer: it does not know
+// this certificate any more (the collector was revoked or retired). Nothing
+// else counts: a network error, 5xx or 403 (source_ip_not_allowed) says
+// nothing about the certificate.
+//
+// One 401 is not acted on. The core keeps a superseded certificate valid
+// only until its successor is first used, and the collector switches to a
+// renewed certificate as soon as it is saved, so a request sent just before
+// the switch can be refused although the collector is in good standing. The
+// refusal is confirmed by a second 401 for the SAME certificate generation
+// at least one refresh interval after the first. Then the scopes are
+// dropped: the schedule runs nothing and cancels a run in progress at its
+// next tick. The fetch goes on at the refresh interval, and the first one
+// that succeeds restores normal operation.
+func (rt *enrolledRuntime) noteScopeFetch(ctx context.Context, gen uint64, err error) {
+	var pe *submit.PermanentError
+	is401 := errors.As(err, &pe) && pe.Status == http.StatusUnauthorized
+	now := rt.clk.Now()
+	rt.mu.Lock()
+	entered, recovered := false, false
+	since := rt.refusedAt
+	switch {
+	case err == nil:
+		recovered = rt.refused
+		rt.refused, rt.refusedAt = false, time.Time{}
+	case !is401 || rt.refused:
+	case rt.refusedAt.IsZero() || gen != rt.refusedGen:
+		rt.refusedGen, rt.refusedAt = gen, now
+	case now.Sub(rt.refusedAt) >= rt.refresh:
+		rt.refused, entered = true, true
+	}
+	rt.mu.Unlock()
+	switch {
+	case entered:
+		rt.log.ErrorContext(ctx, refusedMessage, "collector_id", rt.store.CollectorID(), "refused_since", since)
+		rt.scopes.Drop(ctx, "the core refused this collector's certificate")
+	case recovered:
+		rt.log.InfoContext(ctx, "the core accepts this collector's certificate again: scanning and sending resume",
+			"collector_id", rt.store.CollectorID(), "refused_since", since)
+	}
+}
+
+// isRefused reports whether the core's refusal of this collector is confirmed.
+func (rt *enrolledRuntime) isRefused() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.refused
+}
+
 // pollCT runs one CT poll and records its outcome for the status output.
+// Nothing is polled, at the core or at a public CT service, on behalf of a
+// collector the core refuses.
 func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
+	if rt.isRefused() {
+		return nil
+	}
 	err := rt.ctPoll(ctx)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -340,11 +408,13 @@ type enrolledStatus struct {
 }
 
 type certificateState struct {
-	State     string              `json:"state"` // valid, renewal_failing or expired
+	State     string              `json:"state"` // valid, renewal_failing, refused or expired
 	NotBefore time.Time           `json:"not_before"`
 	NotAfter  time.Time           `json:"not_after"`
 	RenewAt   time.Time           `json:"renew_at"`
 	Renewal   enrol.RenewalStatus `json:"renewal"`
+	// RefusedSince is when the core first answered 401; only in state refused.
+	RefusedSince time.Time `json:"refused_since,omitzero"`
 }
 
 type ctPollState struct {
@@ -360,11 +430,13 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	switch {
 	case rt.isExpired() || rs.Expired || !rt.clk.Now().Before(rt.store.NotAfter()):
 		state = "expired"
+	case rt.isRefused():
+		state = "refused"
 	case rs.Failures > 0:
 		state = "renewal_failing"
 	}
 	st := enrolledStatus{
-		Enrolled: true, CollectorID: rt.store.CollectorID(), CoreURL: rt.store.CoreURL(),
+		Enrolled: true, CollectorID: rt.store.CollectorID(), CoreURL: platform.RedactURL(rt.store.CoreURL()),
 		Certificate: certificateState{
 			State: state, NotBefore: rt.store.NotBefore(), NotAfter: rt.store.NotAfter(), RenewAt: rt.store.RenewAt(), Renewal: rs,
 		},
@@ -373,6 +445,9 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if state == "refused" {
+		st.Certificate.RefusedSince = rt.refusedAt
+	}
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
 	if rt.ctPoll != nil {
 		st.CT.Interval = rt.ctEvery.String()

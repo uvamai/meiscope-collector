@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +93,51 @@ func TestHealthHandler(t *testing.T) {
 	HealthHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/healthz", nil))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST status %d, want 405", rr.Code)
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for _, c := range [][2]string{ //nolint:gosec // synthetic credentials: the test proves they are not printed
+		{"https://core.example.test", "https://core.example.test"},
+		{"https://core.example.test:8443/api/", "https://core.example.test:8443/api/"},
+		{"https://user:pass@core.example.test/api", "https://REDACTED@core.example.test/api"},
+		{"https://token-as-user@core.example.test", "https://REDACTED@core.example.test"},
+		{" https://u:p@core.example.test ", "https://REDACTED@core.example.test"},
+		{"https://u:p@core.example.test:bad-port/api", "(a URL that cannot be parsed)"},
+		// The query string and the fragment are dropped.
+		{"https://core.example.test/api?token=s3cret", "https://core.example.test/api"},
+		{"https://core.example.test/api?", "https://core.example.test/api"},
+		{"https://u:p@core.example.test/api?token=s3cret#frag-s3cret", "https://REDACTED@core.example.test/api"},
+		// Without a scheme or "//" the parser sees no user information.
+		{"user:s3cret@core.example.test", "(a URL that is not shown: it may carry credentials)"},
+		{"https:user:s3cret@core.example.test", "(a URL that is not shown: it may carry credentials)"},
+		{"/collector/v1", "/collector/v1"},
+	} {
+		if got := RedactURL(c[0]); got != c[1] {
+			t.Errorf("RedactURL(%q) = %q, want %q", c[0], got, c[1])
+		}
+	}
+}
+
+// TestLoadConfigNeverPrintsCoreURLCredentials: a core URL must not carry
+// credentials, and no validation error shows them (P38-1).
+func TestLoadConfigNeverPrintsCoreURLCredentials(t *testing.T) {
+	for raw, want := range map[string]string{ //nolint:gosec // synthetic credentials: the test proves they are not printed
+		"https://operator:s3cret-value@core.example":     "MEISCOPE_CORE_URL: must not carry a user name or password: the collector authenticates to the core with its certificate; remove them from the URL",
+		"https://operator@core.example":                  "MEISCOPE_CORE_URL: must not carry a user name or password: the collector authenticates to the core with its certificate; remove them from the URL",
+		"http://operator:s3cret-value@core.example":      `MEISCOPE_CORE_URL: must be an absolute https URL, got "http://REDACTED@core.example"`,
+		"http://core.example/?key=s3cret-value":          `MEISCOPE_CORE_URL: must be an absolute https URL, got "http://core.example/"`,
+		"operator:s3cret-value@core.example":             `MEISCOPE_CORE_URL: must be an absolute https URL, got "(a URL that is not shown: it may carry credentials)"`,
+		"https://operator:s3cret-value@core.example:bad": "MEISCOPE_CORE_URL: cannot be parsed as a URL",
+		"https://operator:s3cret-%zzvalue@core.example":  "MEISCOPE_CORE_URL: cannot be parsed as a URL",
+	} {
+		_, err := LoadConfig(env(map[string]string{"MEISCOPE_CORE_URL": raw}))
+		if err == nil || err.Error() != want {
+			t.Errorf("%q: error %v, want %q", raw, err, want)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "operator") {
+			t.Errorf("%q: the error shows the credentials: %v", raw, err)
+		}
 	}
 }

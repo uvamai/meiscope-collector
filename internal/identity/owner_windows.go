@@ -2,10 +2,19 @@
 
 package identity
 
-import "io/fs"
+import (
+	"io/fs"
+	"os"
+)
 
 // fileOwner is not used on Windows (checkPerm skips it).
 func fileOwner(fs.FileInfo) (int, bool) { return 0, false }
 
-// handOver does nothing on Windows (no POSIX owners).
-func handOver(string, []string) error { return nil }
+// owner is empty on Windows (no POSIX owners).
+type owner struct{}
+
+// handOverTo hands nothing over on Windows.
+func handOverTo(string) (*owner, error) { return nil, nil }
+
+// take does nothing on Windows.
+func (*owner) take(*os.File) error { return nil }
