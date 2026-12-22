@@ -6,10 +6,10 @@
 useDefault = true
 
 [[allowlists]]
-description = "Synthetic strings in adapter_test.go that check secrets do not leak"
+description = "Synthetic strings that check secrets do not leak, in adapter_test.go and in the copies of that test for the dev tag (unenrolled_dev_test.go) and an enrolled host (standalone_enrolled_submit_test.go)"
 condition = "AND"
 regexTarget = "line"
-paths = ['''^cmd/meiscope-collector/adapter_test\.go$''']
+paths = ['''^cmd/meiscope-collector/(adapter_test|unenrolled_dev_test|standalone_enrolled_submit_test)\.go$''']
 regexes = [
   '''^\s*"secret":\s*`\[\{"name":"a","adapter":"x","settings":\{"api_token":"abcdef123456"\}\}\]`,$''',
   '''^\s*for name, creds := range map\[string\]staticCreds\{"missing": \{\}, "short": \{"buffer_key": "c2VjcmV0LXNob3J0LXZhbHVl"\}, "not base64": \{"buffer_key": "!!secret-key-material!!"\}\} \{$''',
