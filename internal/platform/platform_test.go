@@ -188,6 +188,18 @@ func TestRedactError(t *testing.T) {
 	if again := fmt.Errorf("renew certificate: %w", got); again.Error() != "renew certificate: "+want {
 		t.Fatalf("wrapped: %q", again)
 	}
+	// A URL that %q prints with escapes (a quote or a backslash in it) is
+	// redacted as well.
+	for _, raw := range []string{
+		`https://core.example/collector/v1/scopes?key="s3cret-value"`,
+		`https://core.example/collector/v1/scopes?key=s3cret\value`,
+		`https://oper%22ator:***@core.example/collector/v1/scopes#s3cret"`,
+	} {
+		got := RedactError(&url.Error{Op: "Get", URL: raw, Err: cause}).Error()
+		if strings.Contains(got, "s3cret") || strings.Contains(got, "oper") || !strings.Contains(got, "core.example/collector/v1/scopes") {
+			t.Fatalf("%s: %q", raw, got)
+		}
+	}
 	// Nothing to hide, or not a transport error: the same error comes back.
 	plain := &url.Error{Op: "Post", URL: "https://core.example/collector/v1/observations", Err: cause}
 	for _, err := range []error{plain, cause, nil} {

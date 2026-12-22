@@ -200,7 +200,7 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.Chmod(".", 0o700); err != nil { // a directory needs x; 0700 is owner-only
+	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	// Root enrolling into a directory another user owns (the packaged
