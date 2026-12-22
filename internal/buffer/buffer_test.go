@@ -438,7 +438,7 @@ func TestRefusedFlushLeavesTheBufferUntouched(t *testing.T) {
 	if err := b.Enqueue(context.Background(), []submit.Observation{obs(0), obs(1), obs(2)}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(filepath.Join(dir, "buffer.log"))
+	before, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "buffer.log")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestRefusedFlushLeavesTheBufferUntouched(t *testing.T) {
 			t.Fatalf("flush against a refusing core: %v", err)
 		}
 	}
-	after, err := os.ReadFile(filepath.Join(dir, "buffer.log"))
+	after, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "buffer.log")))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -174,7 +174,7 @@ func TestLoadConfigRefusesQueryAndFragment(t *testing.T) {
 func TestRedactError(t *testing.T) {
 	cause := errors.New("dial tcp 192.0.2.1:443: connection refused")
 	// net/http masks the password itself and leaves the rest.
-	ue := &url.Error{Op: "Get", URL: "https://operator:***@core.example/collector/v1/scopes?key=s3cret-value#frag-s3cret", Err: cause}
+	ue := &url.Error{Op: "Get", URL: "https://operator:***@core.example/collector/v1/scopes?key=s3cret-value#frag-s3cret", Err: cause} //nolint:gosec // synthetic credentials: the test proves they are not printed
 	const want = `scopes: giving up after 6 attempts: Get "https://REDACTED@core.example/collector/v1/scopes": dial tcp 192.0.2.1:443: connection refused`
 	got := RedactError(fmt.Errorf("scopes: giving up after 6 attempts: %w", ue))
 	if got.Error() != want {
