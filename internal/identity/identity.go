@@ -197,6 +197,9 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	if err := s.write(core, key, cred, p); err != nil {
 		return nil, err
 	}
+	if err := handOver(dir, []string{caFile, scopeKeysFile, metaFile, identityFile}); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 

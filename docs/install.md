@@ -30,6 +30,15 @@ sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector 
 sudo systemctl enable --now meiscope-collector
 ```
 
+Installing the package starts nothing. Enrol first, then start the service.
+If the service was started before `enrol`, it runs without an identity (it
+logs that it is not enrolled and collects nothing) and reads the identity
+only when it starts: after `enrol`, run `sudo systemctl restart
+meiscope-collector`. `enrol` run as root gives the identity files to the
+service's user when that user already owns the state directory, so the
+service can read them. An upgrade of the package restarts a running
+collector.
+
 ### Enrolment
 
 Enrolment runs once per collector and needs a **one-time token** from the
@@ -98,9 +107,19 @@ input) rather than `--token`: command-line arguments are visible to other
 users of the host. The token is never printed or logged. The older `--token
 TOKEN` still works but is deprecated and prints a warning to that effect.
 
-If enrolment fails with "invalid, expired or already used", ask for a new
-token. To enrol again, stop the collector and move the state directory away
-first; `enrol` refuses to overwrite an existing identity.
+If enrolment fails with "invalid, expired or already used", ask your
+Meiscope admin for a new code (a reissue of the request's code in the
+portal).
+
+If `enrol` ends without an answer from the core (a network error after the
+request was sent), it is not known whether the code was used. Try again with
+the same code. If it is then refused as already used, the core did enrol the
+collector and its answer was lost; the same holds when `enrol` says the
+certificate "could not be kept". The portal then lists the collector as
+enrolled, and a new code cannot be issued for that request: the admin files
+a **re-register** request for that collector, and you enrol with its code.
+
+`enrol` refuses to overwrite an existing identity; see "Enrolling again".
 
 ### Running an enrolled collector
 
@@ -119,8 +138,8 @@ If the certificate expires without being renewed (the core was unreachable
 for the last third of its lifetime, or refused every renewal), the collector
 logs an error saying so, stops calling the core (every request would be
 refused) and drops its scopes; `/healthz` keeps answering and `GET /status`
-shows `"state": "expired"`. Enrol again: stop the service, move the state
-directory away, and run `enrol` with a new token.
+shows `"state": "expired"`. Enrol again with the code of a re-register
+request (see "Enrolling again").
 
 **Scope-signing keys are pinned at enrolment, and a renewal cannot add or
 replace one.** The core's renewal answer may repeat the pinned keys or drop
@@ -173,6 +192,18 @@ start. If the state directory cannot be read, the identity cannot be loaded,
 or `MEISCOPE_CORE_URL` names another core than the one enrolled with, they
 stop with an error instead of falling back.
 
+**On a packaged install (deb, rpm) these two commands cannot use the
+identity in this release.** The state directory belongs to the service's
+dynamic user and is readable by that user only; the identity loader accepts
+files owned by the calling user or by root, so root is refused ("owned by
+uid …, not by the collector's user") and any other user cannot read the
+directory. The enrolled service polls Certificate Transparency itself, so
+`ct-poll` is not needed there. Adapter collection (`adapter run`) to
+Meiscope's service is therefore not available from a packaged install in
+this release; it works as a dry run, and against a core only where the
+command runs as the user that owns the state directory (the container
+image, or a host where `MEISCOPE_STATE_DIR` belongs to that user).
+
 **Run them from a scheduler, one run per interval** (a systemd timer, cron),
 not as a long-lived `adapter run --every` or `ct-poll --every`. A long-lived
 process keeps the certificate it started with, and that certificate may be
@@ -192,9 +223,10 @@ identity:
   MEISCOPE_CORE_URL for a dry run";
 - `run` with a scope file (`MEISCOPE_SCOPE_FILE`) stops at start with the
   same error;
-- `run` without a scope file keeps serving `/healthz`, so the service can be
-  started before `enrol`, and logs one warning: the collector is not
-  enrolled, nothing is collected or sent, run `meiscope-collector enrol`.
+- `run` without a scope file keeps serving `/healthz` and logs one warning:
+  the collector is not enrolled, nothing is collected or sent, run
+  `meiscope-collector enrol`. A service started before `enrol` must be
+  restarted after it (see the install steps above).
 
 Without `MEISCOPE_CORE_URL` the commands do a dry run, as before: the
 observations are written out and nothing is sent.
@@ -215,6 +247,58 @@ No HTTP client of the collector follows redirects (to the core, CT services
 or adapter APIs): a 3xx answer is an error that names the status and the
 target host, so a request body, token or key is never replayed to a URL
 nobody configured. Point the configuration at the final URL.
+
+### Enrolling again
+
+A collector enrols again when its certificate expired, when the scope-signing
+key is rotated, or when its identity was lost. The admin files a
+**re-register** request for the collector in the portal; its code replaces
+the collector's certificate and keeps its id, authorisation and scopes.
+
+```sh
+sudo systemctl stop meiscope-collector
+sudo sh -c 'mkdir -p /root/meiscope-collector-old && mv /var/lib/private/meiscope-collector/* /root/meiscope-collector-old/'
+sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
+sudo systemctl start meiscope-collector
+sudo rm -r /root/meiscope-collector-old      # once GET /status shows "enrolled": true
+```
+
+Move the files out of the state directory; do **not** move or delete the
+directory itself. On a packaged install `/var/lib/meiscope-collector` is a
+link to `/var/lib/private/meiscope-collector`, which systemd manages:
+moving the link away and enrolling leaves two directories, and the service
+then fails to start ("Failed to set up special execution directory"). If
+that has happened: stop the service, delete `/var/lib/meiscope-collector`
+(the new, root-owned directory) and put the link back with `sudo ln -s
+private/meiscope-collector /var/lib/meiscope-collector`; the code used by
+that `enrol` is spent, so ask for a new re-register request.
+
+### Removing a collector
+
+1. **In the portal first: revoke or retire the collector.** Until then its
+   certificate is valid and can be renewed by whoever holds its private key.
+   Removing the software does not tell the core.
+2. Remove the package:
+
+   ```sh
+   sudo apt-get purge meiscope-collector      # Debian, Ubuntu: stops the service, deletes the identity
+   sudo dnf remove meiscope-collector         # RHEL, Fedora: stops the service
+   sudo rm -rf /var/lib/private/meiscope-collector /var/lib/meiscope-collector   # rpm, or after "apt-get remove"
+   ```
+
+   Removing the package stops and disables the service; it refuses to go on
+   if the service cannot be stopped. A deb **purge** also deletes the state
+   directory (the private key, certificate, pinned CA and scope keys). A
+   plain `remove`, and every rpm removal, keeps the state directory and says
+   so: delete it by hand as above.
+3. `/etc/meiscope-collector/` keeps any file you added (a CA bundle, for
+   example); delete it if you no longer need it. The buffer, CT and adapter
+   state files are wherever you configured them (`MEISCOPE_BUFFER_DIR`,
+   `MEISCOPE_CT_STATE_FILE`, `MEISCOPE_ADAPTER_STATE_FILE`).
+
+A collector that is revoked in the portal but still installed is refused by
+the core at every call; it holds no new scopes, but see `GET /status` and
+its log, and remove it.
 
 ### Local listener
 
