@@ -3,8 +3,11 @@ package platform
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -138,6 +141,58 @@ func TestLoadConfigNeverPrintsCoreURLCredentials(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "operator") {
 			t.Errorf("%q: the error shows the credentials: %v", raw, err)
+		}
+	}
+}
+
+// TestLoadConfigRefusesQueryAndFragment: a core URL with a query string or a
+// fragment is refused at start, and the error does not show it (P40-3).
+func TestLoadConfigRefusesQueryAndFragment(t *testing.T) {
+	const want = `MEISCOPE_CORE_URL: must not carry a query string or a fragment (anything from "?" or "#" on): the collector authenticates to the core with its certificate; remove it from the URL`
+	for _, raw := range []string{ //nolint:gosec // synthetic credentials: the test proves they are not printed
+		"https://core.example/?key=s3cret-value",
+		"https://core.example?key=s3cret-value",
+		"https://core.example/api#s3cret-value",
+		"https://core.example/?key=s3cret-value#s3cret-value",
+		"https://core.example/?",
+		"https://core.example/#",
+	} {
+		_, err := LoadConfig(env(map[string]string{"MEISCOPE_CORE_URL": raw}))
+		if err == nil || err.Error() != want {
+			t.Errorf("%q: error %v, want %q", raw, err, want)
+		}
+	}
+	for _, raw := range []string{"https://core.example", "https://core.example:8443/", "https://core.example/api/"} {
+		if _, err := LoadConfig(env(map[string]string{"MEISCOPE_CORE_URL": raw})); err != nil {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+}
+
+// TestRedactError: the URL in a transport error (Go prints it whole) is
+// shown without user name, query string or fragment; the error chain stays.
+func TestRedactError(t *testing.T) {
+	cause := errors.New("dial tcp 192.0.2.1:443: connection refused")
+	// net/http masks the password itself and leaves the rest.
+	ue := &url.Error{Op: "Get", URL: "https://operator:***@core.example/collector/v1/scopes?key=s3cret-value#frag-s3cret", Err: cause} //nolint:gosec // synthetic credentials: the test proves they are not printed
+	const want = `scopes: giving up after 6 attempts: Get "https://REDACTED@core.example/collector/v1/scopes": dial tcp 192.0.2.1:443: connection refused`
+	got := RedactError(fmt.Errorf("scopes: giving up after 6 attempts: %w", ue))
+	if got.Error() != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	var as *url.Error
+	if !errors.Is(got, cause) || !errors.As(got, &as) {
+		t.Fatalf("the error chain is lost: %v", got)
+	}
+	// Wrapped again, the text stays redacted.
+	if again := fmt.Errorf("renew certificate: %w", got); again.Error() != "renew certificate: "+want {
+		t.Fatalf("wrapped: %q", again)
+	}
+	// Nothing to hide, or not a transport error: the same error comes back.
+	plain := &url.Error{Op: "Post", URL: "https://core.example/collector/v1/observations", Err: cause}
+	for _, err := range []error{plain, cause, nil} {
+		if got := RedactError(err); got != err {
+			t.Fatalf("RedactError(%v) = %v, want it unchanged", err, got)
 		}
 	}
 }

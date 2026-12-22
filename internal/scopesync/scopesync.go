@@ -69,6 +69,7 @@ type Set struct {
 	refused   int // entries refused by the last successful fetch
 	failures  int // consecutive failed fetches
 	stopped   string
+	dropped   bool // emptied by Drop and not fetched since
 }
 
 type entry struct {
@@ -109,9 +110,15 @@ func (s *Set) Refresh(ctx context.Context) error {
 	s.lastTry, s.lastErr = now, err.Error()
 	s.failures++
 	n := len(s.held)
+	level := slog.LevelError
+	if s.dropped {
+		// The caller that dropped the set has said why; a fetch that keeps
+		// failing is not news, and no set is kept.
+		level = slog.LevelDebug
+	}
 	s.mu.Unlock()
 	if ctx.Err() == nil {
-		s.log.ErrorContext(ctx, "scopes not fetched; keeping the last good set", "held", n, "error", err)
+		s.log.Log(ctx, level, "scopes not fetched; keeping the last good set", "held", n, "error", err)
 	}
 	return err
 }
@@ -142,7 +149,7 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 	}
 	s.mu.Lock()
 	prev := s.held
-	s.held, s.lastFetch, s.lastTry, s.lastErr, s.refused, s.failures = next, now, now, "", refused, 0
+	s.held, s.lastFetch, s.lastTry, s.lastErr, s.refused, s.failures, s.dropped = next, now, now, "", refused, 0, false
 	s.mu.Unlock()
 	for id, e := range next {
 		if p, ok := prev[id]; !ok {
@@ -207,10 +214,11 @@ func (s *Set) Stop(reason string) {
 
 // Drop empties the set without stopping it: nothing may run until a later
 // Refresh brings scopes back (the core refuses this collector for now).
+// Until then a failed fetch is logged at debug level, not as an error.
 func (s *Set) Drop(ctx context.Context, reason string) {
 	s.mu.Lock()
 	prev := s.held
-	s.held = map[string]entry{}
+	s.held, s.dropped = map[string]entry{}, true
 	s.mu.Unlock()
 	for id := range prev {
 		s.log.InfoContext(ctx, "scope dropped: "+reason, "scope", id)

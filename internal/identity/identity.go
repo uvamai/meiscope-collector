@@ -190,28 +190,39 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory needs x; 0700 is owner-only
+	// One handle on the directory for everything that follows: the owner is
+	// read from it and every file is created, handed over and renamed through
+	// it. A directory that another user swaps for a link after this point is
+	// not followed: root keeps writing into the directory it opened, for the
+	// owner it read there (Sentinel P40-4 on collector #40).
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("state directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Chmod(".", 0o700); err != nil { // a directory needs x; 0700 is owner-only
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	// Root enrolling into a directory another user owns (the packaged
 	// service's user) gives the files to that user as it writes them.
-	own, err := handOverTo(dir)
+	own, err := handOverTo(root)
 	if err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	s := &Store{dir: dir}
-	if err := s.write(core, key, cred, p, own); err != nil {
+	if err := s.write(root, core, key, cred, p, own); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// write persists cred and swaps it into memory. The CA bundle, the scope
+// write persists cred in the directory root refers to and swaps it into
+// memory. The CA bundle, the scope
 // keys and the metadata are written before identity.pem, whose rename makes
 // the new key and certificate current together. own, when not nil, is given
 // each file (Save as root); a renewal passes nil and the files stay with the
 // service's user.
-func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed, own *owner) error {
+func (s *Store) write(root *os.Root, core string, key crypto.Signer, cred Credentials, p parsed, own *owner) error {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return fmt.Errorf("encode private key: %w", err)
@@ -239,7 +250,7 @@ func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed
 		{metaFile, append(m, '\n'), 0o600},
 		{identityFile, idPEM, 0o600},
 	} {
-		if err := writeAtomic(s.dir, f.name, f.data, f.perm, own); err != nil {
+		if err := writeAtomic(root, f.name, f.data, f.perm, own); err != nil {
 			return err
 		}
 	}
@@ -252,27 +263,29 @@ func (s *Store) write(core string, key crypto.Signer, cred Credentials, p parsed
 	return nil
 }
 
-// writeAtomic writes data to dir/name through a temporary file and a rename.
+// writeAtomic writes data to name in the directory root refers to, through
+// a temporary file and a rename. Every step goes through root, never through
+// a path: the directory is the one that was opened, whatever its name points
+// at by now.
 //
 // When own is not nil the temporary file is given to that user through its
-// open descriptor before the rename. os.CreateTemp opens with O_CREATE|O_EXCL,
-// so the file is one this process created: a file or link that the
-// directory's owner put under that name beforehand makes the open fail (and
-// CreateTemp tries another name), and one swapped in afterwards is not what
-// the descriptor refers to. Nothing is ever chowned by path, and the rename
+// open descriptor before the rename. The file is opened with
+// O_CREATE|O_EXCL, so it is one this process created: a file or link that
+// the directory's owner put under that name beforehand makes the open fail
+// (and another name is tried), and one swapped in afterwards is not what the
+// descriptor refers to. Nothing is ever chowned by name, and the rename
 // replaces whatever is under the final name (a planted link included)
 // without touching its target.
-func writeAtomic(dir, name string, data []byte, perm fs.FileMode, own *owner) error {
-	f, err := os.CreateTemp(dir, "."+name+".*")
+func writeAtomic(root *os.Root, name string, data []byte, perm fs.FileMode, own *owner) error {
+	f, tmp, err := createTemp(root, "."+name+".")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
-	tmp := f.Name()
 	ok := false
 	defer func() {
 		if !ok {
 			_ = f.Close()
-			_ = os.Remove(tmp)
+			_ = root.Remove(tmp)
 		}
 	}()
 	if err := f.Chmod(perm); err != nil {
@@ -285,16 +298,34 @@ func writeAtomic(dir, name string, data []byte, perm fs.FileMode, own *owner) er
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := own.take(f); err != nil {
-		return fmt.Errorf("write %s: hand it to the owner of %s: %w", name, dir, err)
+		return fmt.Errorf("write %s: hand it to the owner of %s: %w", name, root.Name(), err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
-	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+	if err := renameIn(root, tmp, name); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	ok = true
 	return nil
+}
+
+// renameIn gives a finished temporary file its final name. It is a variable
+// so that a test can look at the file at the moment it gets that name.
+var renameIn = (*os.Root).Rename
+
+// createTemp creates a new file in root whose name is prefix and a random
+// suffix, as os.CreateTemp does in a directory named by path.
+func createTemp(root *os.Root, prefix string) (*os.File, string, error) {
+	for range 100 {
+		name := prefix + rand.Text()
+		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return f, name, err
+	}
+	return nil, "", fmt.Errorf("no free temporary name: %w", fs.ErrExist)
 }
 
 // Load reads the identity in dir. On systems with POSIX permissions it
@@ -415,7 +446,12 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if err := keysPinned(cred.ScopeSigningKeys, s.ScopeKeys()); err != nil {
 		return err
 	}
-	return s.write(s.CoreURL(), key, cred, p, nil)
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return fmt.Errorf("state directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	return s.write(root, s.CoreURL(), key, cred, p, nil)
 }
 
 // keysPinned reports ErrScopeKeysChanged, naming the key ids (never key

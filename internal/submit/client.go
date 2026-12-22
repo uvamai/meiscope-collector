@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/redirect"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/scope"
@@ -293,6 +294,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, want 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			err = platform.RedactError(err) // never the core URL's user name or query in a log or /status
 		case resp.StatusCode == want:
 			derr := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out)
 			_ = resp.Body.Close()

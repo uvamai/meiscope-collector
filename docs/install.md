@@ -39,6 +39,18 @@ service's user when that user already owns the state directory, so the
 service can read them. An upgrade of the package restarts a running
 collector.
 
+### Upgrading
+
+**Check `MEISCOPE_CORE_URL` in `/etc/meiscope-collector/collector.env`
+before you upgrade.** From this release a core URL with a user name, a
+password, a query string (`?…`) or a fragment (`#…`) is refused at start:
+every command stops with "MEISCOPE_CORE_URL: must not carry …", and the
+service restarts in a loop after the upgrade until the file is fixed. The
+URL needs the scheme, the host and the port only, for example
+`https://collector.meiscope.cloud:8443`; the collector authenticates with
+its certificate. Remove anything else from the line, then upgrade. Nothing
+else in the file changes and the collector does not need to enrol again.
+
 ### Enrolment
 
 Enrolment runs once per collector and needs a **one-time token** from the
@@ -67,10 +79,10 @@ lifetime with a new key.
 
 | Variable | Meaning |
 |---|---|
-| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name or password: the collector authenticates with its certificate, and a URL with them is refused |
+| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
-| `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`) |
+| `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). If you choose another place, its parent directory must be writable by root only: `enrol` run as root writes the identity into the directory it opens under that name and hands the files to that directory's owner |
 
 The first contact trusts **one** CA bundle and nothing else (not the system
 roots), and the collector never follows a redirect, so the token is only
@@ -148,11 +160,23 @@ fetch made with the same certificate at least one refresh interval
 (`MEISCOPE_SCOPE_REFRESH`) after the first; a single 401 changes nothing,
 because a request sent just before a renewed certificate takes over can be
 refused once. From then on it drops its scopes (nothing is probed; a run in
-progress is cancelled within seconds), stops polling Certificate
-Transparency, and sends nothing. It logs one error, "the core refused this
-collector's certificate (HTTP 401): it was probably revoked or retired in
-the portal; nothing is scanned or sent. …", `/healthz` keeps answering and
-`GET /status` shows `"state": "refused"` with `refused_since`. It keeps
+progress is cancelled within seconds and what it had seen is discarded,
+with one warning that gives the count), stops polling Certificate
+Transparency (a poll in progress is cancelled and keeps no progress), and
+sends no observation. Two calls to the core go on: the scope fetch, which
+is how the collector learns that it is accepted again, and, from `renew_at`
+on, the certificate renewal with its usual back-off (a refused attempt is a
+warning), so that a collector restored close to its expiry still renews.
+`adapter run` is a separate process and does not know the state: the core
+refuses its submissions, and with `MEISCOPE_BUFFER_DIR` its observations
+stay in the buffer and are sent after recovery. The collector logs one
+error when the refusal is confirmed, "the core refused this collector's
+certificate (HTTP 401): it was probably revoked or retired in the portal;
+nothing is scanned or sent. …"; the scope fetches that fail after that are
+logged at debug level only (the 401s before it each log the error "scopes
+not fetched; keeping the last good set"). `/healthz` keeps answering and
+`GET /status` shows the certificate's `"state": "refused"` with
+`refused_since`, and `"state": "refused"` for `probing` too. It keeps
 asking for its scopes at the refresh interval: if the collector is restored
 at the core, the first fetch that succeeds brings the scopes back and normal
 operation resumes by itself (one info line says so). A network error, a 5xx
@@ -199,9 +223,11 @@ Environment variables of an enrolled `run` (all optional):
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
 to the core trusts only the CA bundle pinned in the state directory.
-An enrolled `run` does not read `MEISCOPE_CA_BUNDLE` at all, so it may stay
-set in `collector.env` even when the service user cannot read the file (the
-unit's `ProtectHome=yes` hides `/root` and `/home`).
+An enrolled `run`, and `ct-poll` on an enrolled host, do not read
+`MEISCOPE_CA_BUNDLE` at all, so it may stay set in `collector.env` even when
+the service user cannot read the file (the unit's `ProtectHome=yes` hides
+`/root` and `/home`). `adapter run` still reads it, for the customer's own
+APIs that its adapters call, never for the core.
 
 That holds for `run`, and for `adapter run` and `ct-poll` when they are
 started on the enrolled host with the same state directory
@@ -367,11 +393,20 @@ $ curl -s http://127.0.0.1:8090/status
 }
 ```
 
-`probing.state` is `active`, `paused` (after `POST /pause`) or `stopped`
-(the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
+`probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
+core refuses the collector, see `certificate.state`; a paused collector
+stays `paused`) or `stopped` (the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
 the current certificate still works), `refused` (the core answers 401 to
 this collector: revoked or retired in the portal; `certificate.refused_since`
-is the time of the first refusal, and `scopes.count` is 0) or `expired`. `/status` never shows
+is the time of the first refusal, and `scopes.count` is 0) or `expired`. The fields that are
+not always there: `certificate.refused_since` (only in state `refused`),
+`certificate.renewal.last_renewed` and `certificate.renewal.last_error`,
+`scopes.last_fetch`, `scopes.last_attempt` and `scopes.last_error` (the
+last failed fetch; it stays until a fetch succeeds), `scopes.stopped` (the
+reason, once the certificate has expired: no scope is fetched any more),
+`probing.last_tick`, and `ct.interval`, `ct.last_poll` and `ct.last_error`.
+A URL in an error text is shown without user name, query string or
+fragment. `/status` never shows
 keys, tokens or credentials; `/healthz` is unchanged (liveness only).
 `/status` is served only by an enrolled collector.
 

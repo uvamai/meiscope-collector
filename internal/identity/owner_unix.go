@@ -20,19 +20,21 @@ func fileOwner(st fs.FileInfo) (int, bool) {
 // means the files stay with the caller.
 type owner struct{ uid, gid int }
 
-// handOverTo returns the owner of dir when the caller is root and dir belongs
-// to someone else, and nil otherwise.
+// handOverTo returns the owner of the directory root refers to when the
+// caller is root and the directory belongs to someone else, and nil
+// otherwise. The owner is read from the open directory, not from its path:
+// it is the owner of the directory the files are then written into.
 //
 // The packaged service runs as a dynamic user that owns the state directory
 // from its first start (systemd DynamicUser, StateDirectory). "enrol" is run
 // as root, and a directory that already belongs to that user is not owned
 // again by systemd at the next start: without the hand-over the service could
 // not read the identity that was just written, and would fail at every start.
-func handOverTo(dir string) (*owner, error) {
+func handOverTo(root *os.Root) (*owner, error) {
 	if os.Geteuid() != 0 {
 		return nil, nil
 	}
-	st, err := os.Stat(dir)
+	st, err := root.Stat(".")
 	if err != nil {
 		return nil, err
 	}

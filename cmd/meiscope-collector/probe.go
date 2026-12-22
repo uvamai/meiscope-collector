@@ -279,7 +279,7 @@ func (s *probeSchedule) isStopped() bool {
 
 // scheduleStatus is what GET /status shows of the schedule.
 type scheduleStatus struct {
-	State    string    `json:"state"` // active, paused or stopped
+	State    string    `json:"state"` // active, paused or stopped; refused is set by an enrolled run
 	Scopes   int       `json:"scopes"`
 	Running  int       `json:"running"`
 	LastTick time.Time `json:"last_tick,omitzero"`

@@ -31,10 +31,12 @@ func ownerOf(t *testing.T, path string) (uint32, uint32) {
 // temporary file's descriptor, never on a path, so a hard link or a symbolic
 // link that the directory's owner planted under a final name is replaced by
 // the rename and its target keeps its owner and content (Sentinel F-1 on
-// collector #39). Needs root (it changes owners).
+// collector #39). Each file must already belong to that owner at the moment
+// it appears under its final name (Sentinel P40-5 on collector #40). Needs
+// root (it changes owners): CI runs it in the "unit" job of pr.yml.
 func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 	if os.Geteuid() != 0 {
-		t.Skip("needs root: run by the install test")
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
 	}
 	const uid, gid = 61693, 61694
 	names := []string{"ca.pem", "scope-keys.json", "identity.json", "identity.pem"}
@@ -65,10 +67,31 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := identity.Save(dir, "https://core.example", key, cred); err != nil {
+	// The owner of each file at the moment it gets its final name, read
+	// through the directory handle Save works with, inside the rename step
+	// itself. A file that is renamed first and given to the owner by name
+	// afterwards (the shape of collector #39, which root could be made to
+	// apply to a file elsewhere) still belongs to root at that moment.
+	type ids struct{ uid, gid uint32 }
+	atRename := map[string]ids{}
+	restore := identity.OnRename(func(root *os.Root, name string) {
+		st, err := root.Lstat(name)
+		if err != nil {
+			t.Errorf("%s after its rename: %v", name, err)
+			return
+		}
+		s := st.Sys().(*syscall.Stat_t)
+		atRename[name] = ids{s.Uid, s.Gid}
+	})
+	_, err := identity.Save(dir, "https://core.example", key, cred)
+	restore()
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
+		if got, ok := atRename[n]; !ok || got != (ids{uid, gid}) {
+			t.Errorf("%s: owner %d:%d when it got its final name (renamed: %t), want %d:%d: the owner must be set through the descriptor before the rename, never by name after it", n, got.uid, got.gid, ok, uid, gid)
+		}
 		p := filepath.Join(dir, n)
 		st, err := os.Lstat(p)
 		if err != nil {

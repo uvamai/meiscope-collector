@@ -14,7 +14,7 @@ func fileOwner(fs.FileInfo) (int, bool) { return 0, false }
 type owner struct{}
 
 // handOverTo hands nothing over on Windows.
-func handOverTo(string) (*owner, error) { return nil, nil }
+func handOverTo(*os.Root) (*owner, error) { return nil, nil }
 
 // take does nothing on Windows.
 func (*owner) take(*os.File) error { return nil }
