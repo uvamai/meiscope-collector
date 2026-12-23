@@ -56,12 +56,12 @@ else
   status=1
 fi
 
-echo "--- proposal check: the collector's proposed contract against the core's file"
-if oasdiff breaking --flatten-allof "$core_abs" api/proposed/collector-0.5.0-proposed.yaml --fail-on ERR >/dev/null 2>&1; then
-  echo "PROPOSAL: no breaking change relative to the core's file"
+echo "--- proposal check: the core's file against the adopted 0.5.0 proposal (core 0.9.0 took it)"
+if oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" --fail-on ERR >/dev/null 2>&1; then
+  echo "PROPOSAL: the core's file breaks nothing the adopted proposal defines"
 else
-  echo "PROPOSAL: breaking relative to the core's file (the proposal needs rebasing on it):"
-  oasdiff breaking --flatten-allof "$core_abs" api/proposed/collector-0.5.0-proposed.yaml || true
+  echo "PROPOSAL: the core's file breaks what the adopted proposal defines (store and file targets, adapter evidence):"
+  oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" || true
   status=1
 fi
 exit "$status"

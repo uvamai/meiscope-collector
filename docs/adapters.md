@@ -74,10 +74,12 @@ same delta is read again next run; the core de-duplicates.
 `api/collector.yaml` is the core's contract, vendored byte for byte
 (currently 0.10.1); the core owns it. Certificate stores and files are not
 network endpoints, so the osquery adapter needs the target kinds `store` and
-`file` and the `adapter` evidence object. These are a PROPOSAL in
-`api/proposed/collector-0.5.0-proposed.yaml` (additive; `task
-contract:proposal` runs oasdiff and reports no breaking change; the new
-objects are open, with no `additionalProperties: false`).
+`file` and the `adapter` evidence object. These were proposed in
+`api/proposed/collector-0.5.0-proposed.yaml` (additive; the new objects are
+open, with no `additionalProperties: false`), and the core adopted them in
+its 0.9.0 contract. `task contract:proposal` now runs oasdiff from that
+proposal to the vendored contract and fails if the core's contract drops or
+narrows anything the proposal defines.
 
 **The core must adopt the proposal before a collector sends any of it.** The
 core's ingest rejects unknown fields today (`additionalProperties: false` on
