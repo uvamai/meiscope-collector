@@ -60,8 +60,8 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "\n  version: 0.10.0\n") {
-		t.Fatal("the vendored contract is not 0.10.0: re-check /enrol (name and platform) against the new version")
+	if !strings.Contains(string(raw), "\n  version: 0.10.1\n") {
+		t.Fatal("the vendored contract is not 0.10.1: re-check /enrol (name and platform) against the new version")
 	}
 
 	core := enroltest.NewCore(t)

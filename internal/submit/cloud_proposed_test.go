@@ -114,7 +114,7 @@ func TestCloudProposalSchema(t *testing.T) {
 }
 
 // TestCloudProposalFieldsAreReviewed pins the exact fields of the 0.11.0
-// proposal, and that it differs from the vendored 0.10.0 contract only by
+// proposal, and that it differs from the vendored 0.10.1 contract only by
 // these additions.
 func TestCloudProposalFieldsAreReviewed(t *testing.T) {
 	vendored, vStrict := schemaProps(t, submittest.VendoredSpecPath())

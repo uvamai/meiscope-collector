@@ -5,7 +5,9 @@ import (
 	"net/http"
 )
 
-// Health is the /healthz response body (schema Health in api/collector.yaml).
+// Health is the body of the collector's own /healthz. It is not the core's
+// Health schema in api/collector.yaml, which since 0.10.1 carries the status
+// only.
 type Health struct {
 	Status  string `json:"status"`
 	Version string `json:"version"`
