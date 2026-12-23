@@ -374,7 +374,7 @@ scopes at the refresh interval until it is removed: remove it.
 
 | Path | Who may call it |
 |---|---|
-| `GET /healthz` | anyone who can reach the address (liveness for container probes) |
+| `GET /healthz` | anyone who can reach the address (liveness for container probes). It answers `{"status":"ok"}` and nothing else: no version or commit (run `meiscope-collector version` on the host for those) |
 | `GET /status` | loopback only: the caller's address **and** the `Host` header must be `localhost`, `127.0.0.1` or `[::1]` (any port). `MEISCOPE_STATUS_REMOTE=true` opens it to other callers |
 | `POST /pause`, `POST /resume` | loopback only, always, whatever address the listener binds ([probe.md](probe.md)) |
 
