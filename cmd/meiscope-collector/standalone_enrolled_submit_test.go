@@ -15,6 +15,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -444,5 +445,109 @@ func TestEnrolledCTPollStopsWhenTheCoreRefusesIt(t *testing.T) {
 				t.Error("CT progress was saved although nothing was sent")
 			}
 		})
+	}
+}
+
+// everyClock is the fake clock of a command run with --every: each wait of
+// the --every interval first calls wait with its number (1, 2, …).
+type everyClock struct {
+	*clock.Fake
+	every time.Duration
+	wait  func(n int)
+	n     int
+}
+
+func (c *everyClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d == c.every {
+		c.n++
+		c.wait(c.n)
+	}
+	return c.Fake.Sleep(ctx, d)
+}
+
+// renewOnDisk renews the certificate as the service does: a new one, issued
+// later, saved in the state directory.
+func (f *enrolledFixture) renewOnDisk(t *testing.T) {
+	t.Helper()
+	rt := f.runtime(t, platform.Config{})
+	clk := f.clk.(*clock.Fake)
+	clk.Advance(rt.store.RenewAt().Sub(clk.Now()))
+	if _, err := rt.renewer.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const renewedSinceMessage = "the core refused the certificate this command started with; the service has renewed it since: going on with the renewed one"
+
+// TestEnrolledAdapterRunEveryTakesTheServicesRenewal: a long-lived adapter
+// run --every outlives a renewal by the service, and the core then refuses
+// the certificate it started with. It reads the identity again and goes on
+// with the renewed certificate (Sentinel P43-4). Without a renewal on disk it
+// stops as before (TestEnrolledAdapterRunStopsWhenTheCoreRefusesIt).
+func TestEnrolledAdapterRunEveryTakesTheServicesRenewal(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deps := adapterTestDeps(nil)
+	deps.clk = &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+		switch n {
+		case 1: // the core was down; meanwhile the service renews and the core refuses the old certificate
+			f.renewOnDisk(t)
+			f.core.Fail(submit.ObservationsPath, 0)
+			f.core.FailNext(submit.ObservationsPath, http.StatusUnauthorized)
+		default:
+			cancel()
+		}
+	}}
+	f.core.Fail(submit.ObservationsPath, http.StatusServiceUnavailable)
+	var out, errb bytes.Buffer
+	if err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &out, &errb, env, deps); err != nil {
+		t.Fatalf("adapter run --every stopped: %v\n%s", err, errb.String())
+	}
+	if !strings.Contains(errb.String(), renewedSinceMessage) {
+		t.Fatalf("the reload is not logged:\n%s", errb.String())
+	}
+	serials := f.core.SerialsFor(submit.ObservationsPath)
+	if len(serials) < 3 || serials[len(serials)-1] == serials[0] || serials[len(serials)-2] != serials[0] {
+		t.Fatalf("certificate serials of the submissions %q: want the old one up to the 401, the renewed one after it", serials)
+	}
+	total := 0
+	for _, raw := range f.core.Submit.Batches() {
+		total += strings.Count(string(raw), `"method":"adapter"`)
+	}
+	if total != 125 {
+		t.Fatalf("core holds %d observations, want 125", total)
+	}
+}
+
+// TestEnrolledCTPollEveryTakesTheServicesRenewal: as for adapter run, a
+// ct-poll --every goes on with the service's renewal after a 401.
+func TestEnrolledCTPollEveryTakesTheServicesRenewal(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deps := testDeps(nil)
+	deps.clk = &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+		switch n {
+		case 1:
+			f.renewOnDisk(t)
+			f.core.FailNext(submit.OwnedDomainsPath, http.StatusUnauthorized)
+		default:
+			cancel()
+		}
+	}}
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
+		t.Fatalf("ct-poll --every stopped: %v\n%s", err, errb.String())
+	}
+	if !strings.Contains(errb.String(), renewedSinceMessage) {
+		t.Fatalf("the reload is not logged:\n%s", errb.String())
+	}
+	serials := f.core.SerialsFor(submit.OwnedDomainsPath)
+	if len(serials) != 3 || serials[1] != serials[0] || serials[2] == serials[0] {
+		t.Fatalf("certificate serials of the owned-domain requests %q: want old, old (401), renewed", serials)
 	}
 }

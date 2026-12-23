@@ -268,3 +268,51 @@ func TestReplaceRefusesAnotherCollector(t *testing.T) {
 		t.Fatal("Replace accepted credentials for another collector")
 	}
 }
+
+// TestReloadTakesARenewalSavedByAnotherProcess: a standalone command holds
+// the identity it loaded at start; Reload takes the renewal the service has
+// saved since, and nothing else.
+func TestReloadTakesARenewalSavedByAnotherProcess(t *testing.T) {
+	core := enroltest.NewCore(t)
+	svc, dir := enrolled(t, core)
+	cmd, err := identity.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := cmd.Reload(); ok || err != nil {
+		t.Fatalf("Reload with nothing new on disk: %v, %v", ok, err)
+	}
+	gen := cmd.Generation()
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: cmd.Transport(core.Transport())}
+	if code := get(t, hc, core.URL+"/collector/v1/scopes"); code != http.StatusOK {
+		t.Fatalf("GET /scopes: %d", code)
+	}
+	first := core.LastClientSerial()
+
+	// The service renews, a second later on the core's clock.
+	now := time.Now().Add(time.Second)
+	core.SetNow(func() time.Time { return now })
+	key2, _ := identity.NewKey()
+	csr2, _ := identity.CSR(key2)
+	cl, _ := enrol.New(core.URL, &http.Client{Timeout: 10 * time.Second, Transport: svc.Transport(core.Transport())}, "test")
+	cred, err := cl.Renew(context.Background(), csr2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Replace(key2, cred); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := cmd.Reload(); !ok || err != nil {
+		t.Fatalf("Reload after a renewal: %v, %v", ok, err)
+	}
+	if cmd.Generation() == gen || !cmd.NotAfter().Equal(svc.NotAfter()) {
+		t.Fatal("the renewed certificate is not current after Reload")
+	}
+	if code := get(t, hc, core.URL+"/collector/v1/scopes"); code != http.StatusOK || core.LastClientSerial() == first {
+		t.Fatalf("after Reload: %d, the same client must present the renewed certificate", code)
+	}
+	// Once taken, the same renewal is not new any more.
+	if ok, err := cmd.Reload(); ok || err != nil {
+		t.Fatalf("second Reload: %v, %v", ok, err)
+	}
+}

@@ -87,25 +87,26 @@ func unenrolledWarning(dir, roots string) string {
 // be loaded or one that belongs to another core is an error in every build:
 // the command never falls back to the system roots on an enrolled host. The identity is only read; the certificate is
 // renewed by run. base carries the proxy settings and is cloned; nil builds
-// it from the egress settings, as run does.
-func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, error) {
+// it from the egress settings, as run does. The store the client presents
+// is returned with it, for renewedSince.
+func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, *identity.Store, error) {
 	dir := stateDir(getenv)
 	enrolled, err := identity.Exists(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !enrolled {
 		if !unenrolledSubmitAllowed {
-			return nil, errNotEnrolled(dir)
+			return nil, nil, errNotEnrolled(dir)
 		}
-		return nil, nil //nolint:nilnil // development build, not enrolled: no pinned client
+		return nil, nil, nil // development build, not enrolled: no pinned client
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !sameURL(coreURL, store.CoreURL()) {
-		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
+		return nil, nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
 			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL()))
 	}
 	if base == nil {
@@ -115,10 +116,30 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 		ecfg := egress.LoadConfig(getenv)
 		ecfg.CABundle = ""
 		if base, err = egress.Transport(ecfg, creds, egress.Options{}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return egress.Client(store.Transport(base), timeout), nil
+	return egress.Client(store.Transport(base), timeout), store, nil
+}
+
+// renewedSince answers the core's 401 in adapter run --every and ct-poll
+// --every. They load the identity once, at start, so a long-lived one
+// outlives a renewal by the service, whose certificate the core then refuses
+// (Sentinel P43-4). It reads the identity again, once per 401, and reports
+// whether the service renewed the certificate since; the client then
+// presents the renewed one and the command goes on. Otherwise it stops.
+func renewedSince(store *identity.Store, log *slog.Logger) bool {
+	if store == nil {
+		return false // a development build on a host that is not enrolled
+	}
+	ok, err := store.Reload()
+	if err != nil {
+		log.Warn("the identity could not be read again after the core's 401", "error", err)
+	}
+	if ok {
+		log.Info("the core refused the certificate this command started with; the service has renewed it since: going on with the renewed one")
+	}
+	return ok
 }
 
 // enrolledDeps are the injectable parts of an enrolled run (tests replace them).

@@ -460,6 +460,28 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	return s.write(root, s.CoreURL(), key, cred, p, nil)
 }
 
+// Reload reads the identity in the store's directory again and makes it
+// current when it is a renewal of the one in use: the same collector and
+// core, and a certificate issued later. It reports whether it did. A
+// standalone command, which loads the identity once, uses it to pick up a
+// renewal saved by the service since then.
+func (s *Store) Reload() (bool, error) {
+	n, err := Load(s.dir)
+	if err != nil {
+		return false, err
+	}
+	s.replaceMu.Lock()
+	defer s.replaceMu.Unlock()
+	if n.CollectorID() != s.CollectorID() || n.CoreURL() != s.CoreURL() || !n.NotBefore().After(s.NotBefore()) {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gen++
+	s.cert, s.roots, s.keys = n.cert, n.roots, n.keys
+	return true, nil
+}
+
 // keysPinned reports ErrScopeKeysChanged, naming the key ids (never key
 // material), unless every key in got has the key id and public key of a key
 // in pinned.

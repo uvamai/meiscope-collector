@@ -16,6 +16,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/ct"
+	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -66,12 +67,14 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		return err
 	}
 	var sub *submit.Client
+	var store *identity.Store // the identity the core client presents; nil: none
 	if cfg.CoreURL != "" {
 		// On an enrolled host the core is reached as run reaches it: mTLS,
 		// pinned CA only. The CT services keep their own transport. With no
 		// identity a release build stops here; a development build submits
 		// with deps.core.
-		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, nil, deps.creds(getenv), time.Minute)
+		var coreHC *http.Client
+		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, nil, deps.creds(getenv), time.Minute)
 		if err != nil {
 			return err
 		}
@@ -95,8 +98,12 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	for {
 		err := poll(ctx)
 		if refusedByCore(err) {
+			if *every != 0 && renewedSince(store, log) {
+				continue // poll again at once, with the renewed certificate
+			}
 			// As adapter run: this process cannot share the service's state,
-			// so it stops at the core's first 401, also with --every.
+			// so it stops at the core's first 401, also with --every, unless
+			// the service renewed the certificate since it started.
 			return standaloneRefused(err, "no CT progress was saved, so a later run finds the same entries again")
 		}
 		if *every == 0 {

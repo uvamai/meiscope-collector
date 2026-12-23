@@ -23,6 +23,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
+	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -264,6 +265,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 
 	var sub *submit.Client
 	var buf *buffer.Buffer
+	var store *identity.Store // the identity the core client presents; nil: none
 	stateFile := getenv("MEISCOPE_ADAPTER_STATE_FILE")
 	if cfg.CoreURL != "" {
 		// hc is the adapters' client: system roots plus MEISCOPE_CA_BUNDLE,
@@ -271,7 +273,8 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		// its own client instead: mTLS, pinned CA only (as run does). With
 		// no identity a release build stops here; a development build
 		// submits with hc.
-		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
+		var coreHC *http.Client
+		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
 		if err != nil {
 			return err
 		}
@@ -302,8 +305,12 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	for {
 		err := adapterCycle(ctx, env, instances, cursors, sub, buf, stdout, log)
 		if refusedByCore(err) {
+			if *every != 0 && renewedSince(store, log) {
+				continue // the same cycle again, with the renewed certificate
+			}
 			// This process cannot share the service's state: it stops at the
-			// core's first 401, also with --every.
+			// core's first 401, also with --every, unless the service renewed
+			// the certificate since it started.
 			kept := "the observations of this run were not sent"
 			if buf != nil {
 				kept = "the observations stay in the buffer (MEISCOPE_BUFFER_DIR) and are sent by a later run once the core accepts the collector"
