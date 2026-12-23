@@ -155,11 +155,14 @@ request (see "Enrolling again").
 
 If the core refuses the collector's certificate (it answers HTTP 401 to the
 collector's mTLS calls: the collector was revoked or retired in the portal),
-the collector stops working for that core. It acts on a second refused scope
-fetch made with the same certificate at least one refresh interval
+the collector stops working for that core. Every mTLS call counts: scope
+fetch, submission, owned-domains fetch and renewal. It acts on a second 401
+for the same certificate at least one refresh interval
 (`MEISCOPE_SCOPE_REFRESH`) after the first; a single 401 changes nothing,
-because a request sent just before a renewed certificate takes over can be
-refused once. From then on it drops its scopes (nothing is probed; a run in
+and an answer that accepts the certificate in between forgets it, because a
+request sent just before a renewed certificate takes over can be refused
+once. A 401 to a request sent with a certificate that has been replaced
+since is not counted at all. From then on it drops its scopes (nothing is probed; a run in
 progress is cancelled within seconds and what it had seen is discarded,
 with one warning that gives the count), stops polling Certificate
 Transparency (a poll in progress is cancelled and keeps no progress), and

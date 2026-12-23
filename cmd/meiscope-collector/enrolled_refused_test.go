@@ -788,3 +788,119 @@ func TestEnrolledTransportErrorsNeverShowCoreURLCredentials(t *testing.T) {
 		}
 	}
 }
+
+// TestEnrolledRefusalCountsEveryCallToTheCore: a 401 to a submission or to
+// a renewal counts toward the refusal as one to a scope fetch does, with the
+// same rule: one 401 changes nothing, a second for the same certificate a
+// refresh interval later confirms it (Sentinel N-2 on collector #40).
+func TestEnrolledRefusalCountsEveryCallToTheCore(t *testing.T) {
+	obs := []submit.Observation{{
+		Target:     submit.Target{Kind: submit.KindFile, Host: "app01.example.test", Path: "/opt/app/k.jks"},
+		Method:     submit.MethodAdapter,
+		ObservedAt: time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC),
+		Outcome:    submit.OutcomeReached,
+		Adapter:    &submit.AdapterEvidence{Source: "osquery", File: &submit.FileDigest{SHA256: strings.Repeat("0a", 32)}},
+	}}
+	// Each returns an error when the core refused the call.
+	submission := func(f *refusedFixture) error { return f.rt.sched.submit(context.Background(), obs) }
+	renewal := func(f *refusedFixture) error {
+		f.clk.Advance(max(0, f.rt.store.RenewAt().Sub(f.clk.Now())))
+		_, err := f.rt.renewer.Step(context.Background())
+		if err != nil {
+			return err
+		}
+		if f.rt.renewer.Status().Failures == 0 {
+			return nil // renewed
+		}
+		return errors.New("renewal refused")
+	}
+	scopeFetch := func(f *refusedFixture) error {
+		if f.fetch() {
+			return nil
+		}
+		return errors.New("scope fetch refused")
+	}
+	for _, c := range []struct {
+		name          string
+		first, second func(*refusedFixture) error
+		between       string // the certificate state after the first refusal
+	}{
+		{"submission twice", submission, submission, "valid"},
+		{"renewal twice", renewal, renewal, "renewal_failing"},
+		{"scope fetch, then renewal", scopeFetch, renewal, "valid"},
+		{"submission, then scope fetch", submission, scopeFetch, "valid"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRefusedFixture(t)
+			for _, p := range []string{submit.ObservationsPath, submit.ScopesPath, enrol.CertificatePath} {
+				f.core.Fail(p, http.StatusUnauthorized)
+			}
+			if err := c.first(f); err == nil {
+				t.Fatal("the first call should have been refused")
+			}
+			f.wantNormal(t, c.between)
+			f.clk.Advance(f.rt.refresh)
+			if err := c.second(f); err == nil {
+				t.Fatal("the second call should have been refused")
+			}
+			if st := f.rt.status(); st.Certificate.State != "refused" || st.Scopes.Count != 0 {
+				t.Fatalf("certificate %+v, scopes %d: a second 401 a refresh interval after the first must be confirmed", st.Certificate, st.Scopes.Count)
+			}
+			if n := f.log.count(t, "ERROR", refusedMessage); n != 1 {
+				t.Fatalf("the refusal was logged %d times, want once", n)
+			}
+			// While refused nothing is submitted.
+			before := f.core.Requests(submit.ObservationsPath)
+			if err := submission(f); err != nil || f.core.Requests(submit.ObservationsPath) != before {
+				t.Fatalf("submitted while refused: %v", err)
+			}
+		})
+	}
+}
+
+// TestEnrolledSubmissionAcceptedForgetsARefusal: a submission the core
+// accepts forgets an earlier 401, as a scope fetch that succeeds does.
+func TestEnrolledSubmissionAcceptedForgetsARefusal(t *testing.T) {
+	f := newRefusedFixture(t)
+	f.core.Fail(submit.ScopesPath, http.StatusUnauthorized)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	f.clk.Advance(f.rt.refresh)
+	f.core.Submit.SetDomains("owned.example")
+	if err := f.rt.pollCT(context.Background()); err != nil { // owned domains: 200
+		t.Fatal(err)
+	}
+	f.clk.Advance(f.rt.refresh)
+	if f.fetch() {
+		t.Fatal("the fetch should have been refused")
+	}
+	f.wantNormal(t, "valid")
+}
+
+// TestEnrolledRefusalOfAReplacedCertificateIsIgnored: the renewal race. The
+// answers to requests sent with a certificate that has been replaced since
+// are 401 once the core has seen the new one; however many arrive, and
+// however far apart, they never stop a collector whose current certificate
+// is accepted.
+func TestEnrolledRefusalOfAReplacedCertificateIsIgnored(t *testing.T) {
+	f := newRefusedFixture(t)
+	rt, ctx := f.rt, context.Background()
+	old := rt.store.Generation()
+	f.clk.Advance(rt.store.RenewAt().Sub(f.clk.Now()))
+	if _, err := rt.renewer.Step(ctx); err != nil || rt.store.Generation() == old {
+		t.Fatalf("not renewed: %v", err)
+	}
+	for range 3 {
+		rt.noteCoreAnswer(ctx, old, http.StatusUnauthorized)
+		f.clk.Advance(rt.refresh)
+	}
+	f.wantNormal(t, "valid")
+	// A 401 for the current certificate still counts.
+	rt.noteCoreAnswer(ctx, rt.store.Generation(), http.StatusUnauthorized)
+	f.clk.Advance(rt.refresh)
+	rt.noteCoreAnswer(ctx, rt.store.Generation(), http.StatusUnauthorized)
+	if st := rt.status().Certificate; st.State != "refused" {
+		t.Fatalf("certificate %+v, want refused", st)
+	}
+}
