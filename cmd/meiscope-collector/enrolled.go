@@ -511,11 +511,16 @@ type ctPollState struct {
 
 func (rt *enrolledRuntime) status() enrolledStatus {
 	rs := rt.renewer.Status()
+	// One read of the refusal: a recovery in between would show "refused"
+	// without refused_since (Sentinel P40-12).
+	rt.mu.Lock()
+	refused, refusedSince := rt.refused, rt.refusedAt
+	rt.mu.Unlock()
 	state := "valid"
 	switch {
 	case rt.isExpired() || rs.Expired || !rt.clk.Now().Before(rt.store.NotAfter()):
 		state = "expired"
-	case rt.isRefused():
+	case refused:
 		state = "refused"
 	case rs.Failures > 0:
 		state = "renewal_failing"
@@ -531,7 +536,7 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if state == "refused" {
-		st.Certificate.RefusedSince = rt.refusedAt
+		st.Certificate.RefusedSince = refusedSince
 		if st.Probing.State == "active" {
 			st.Probing.State = "refused" // nothing runs, whatever the schedule would do
 		}
