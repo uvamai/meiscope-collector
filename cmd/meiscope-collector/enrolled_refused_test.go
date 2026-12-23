@@ -904,3 +904,52 @@ func TestEnrolledRefusalOfAReplacedCertificateIsIgnored(t *testing.T) {
 		t.Fatalf("certificate %+v, want refused", st)
 	}
 }
+
+// renewingTransport renews the certificate while the request is out and
+// then answers 401, as the core does for a certificate it has superseded.
+type renewingTransport struct {
+	t *testing.T
+	f *refusedFixture
+	n int
+}
+
+func (r *renewingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.n++
+	old := r.f.rt.store.Generation()
+	r.f.clk.Advance(r.f.rt.store.RenewAt().Sub(r.f.clk.Now()))
+	if _, err := r.f.rt.renewer.Step(req.Context()); err != nil || r.f.rt.store.Generation() == old {
+		r.t.Errorf("not renewed: %v", err)
+	}
+	return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody, Request: req}, nil
+}
+
+// TestEnrolledRefusalOfARequestOutDuringARenewalIsIgnored: the renewal
+// race through the round tripper itself (Sentinel P43-1, P40-7). A request
+// that left with the old certificate and is refused after the switch to the
+// new one is no strike against the new one: answerWatch must read the
+// generation before the call.
+func TestEnrolledRefusalOfARequestOutDuringARenewalIsIgnored(t *testing.T) {
+	f := newRefusedFixture(t)
+	rt := f.rt
+	next := &renewingTransport{t: t, f: f}
+	w := &answerWatch{next: next, gen: rt.store.Generation, note: rt.noteCoreAnswer}
+	req := httptest.NewRequest(http.MethodGet, f.core.URL+submit.ScopesPath, nil)
+	resp, err := w.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if next.n != 1 {
+		t.Fatalf("%d calls, want 1", next.n)
+	}
+	rt.mu.Lock()
+	since := rt.refusedAt
+	rt.mu.Unlock()
+	if !since.IsZero() {
+		t.Fatalf("a 401 for the replaced certificate was recorded as a strike at %v", since)
+	}
+	// So one 401 for the current certificate a refresh later is only a first strike.
+	f.clk.Advance(rt.refresh)
+	rt.noteCoreAnswer(context.Background(), rt.store.Generation(), http.StatusUnauthorized)
+	f.wantNormal(t, "valid")
+}
