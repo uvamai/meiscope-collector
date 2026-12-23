@@ -180,8 +180,10 @@ renewal by the service since then: run the command again. The collector logs one
 error when the refusal is confirmed, "the core refused this collector's
 certificate (HTTP 401): it was probably revoked or retired in the portal;
 nothing is scanned or sent. …"; the scope fetches that fail after that are
-logged at debug level only (the 401s before it each log the error "scopes
-not fetched; keeping the last good set"). `/healthz` keeps answering and
+logged at debug level only, except that a fetch failing otherwise than the
+one before it (for example a network error while refused) logs one warning
+"scopes not fetched; keeping the last good set" (the 401s before the
+refusal is confirmed each log that line as an error). `/healthz` keeps answering and
 `GET /status` shows the certificate's `"state": "refused"` with
 `refused_since`, and `"state": "refused"` for `probing` too. It keeps
 asking for its scopes at the refresh interval: if the collector is restored
@@ -234,7 +236,9 @@ An enrolled `run`, and `ct-poll` on an enrolled host, do not read
 `MEISCOPE_CA_BUNDLE` at all, so it may stay set in `collector.env` even when
 the service user cannot read the file (the unit's `ProtectHome=yes` hides
 `/root` and `/home`). `adapter run` still reads it, for the customer's own
-APIs that its adapters call, never for the core.
+APIs that its adapters call; on an enrolled host, and in every release
+build, never for the core. Only a development build on a host that is not
+enrolled also uses it for the core, with a warning (below).
 
 That holds for `run`, and for `adapter run` and `ct-poll` when they are
 started on the enrolled host with the same state directory
