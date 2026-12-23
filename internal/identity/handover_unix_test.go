@@ -4,7 +4,9 @@ package identity_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -225,5 +227,48 @@ func TestSaveAsRootKeepsToTheDirectoryItOpened(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(other); err != nil || len(ents) != 0 {
 		t.Errorf("the directory swapped in holds %d entries (%v), want none", len(ents), err)
+	}
+}
+
+// TestCheckHandOverAsRootWithoutCAPCHOWN: root without CAP_CHOWN cannot give
+// the identity files to the owner of the state directory. enrol checks that
+// before it spends the enrolment code (Sentinel P40-10 on collector #40);
+// the check leaves nothing behind either way. Needs root and setpriv: the
+// test runs itself again without the capability.
+func TestCheckHandOverAsRootWithoutCAPCHOWN(t *testing.T) {
+	if dir := os.Getenv("MEISCOPE_TEST_HANDOVER_DIR"); dir != "" {
+		err := identity.CheckHandOver(dir)
+		if err == nil || !strings.Contains(err.Error(), "CAP_CHOWN") || !strings.Contains(err.Error(), "The enrolment code was not used") {
+			t.Fatalf("without CAP_CHOWN: %v, want the hand-over error", err)
+		}
+		return
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
+	}
+	setpriv, err := exec.LookPath("setpriv")
+	if err != nil {
+		t.Skip("needs setpriv (util-linux)")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(dir, 61693, 61694); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(dir); err != nil {
+		t.Fatalf("root with CAP_CHOWN: %v", err)
+	}
+	cmd := exec.Command(setpriv, "--inh-caps=-chown", "--bounding-set=-chown", os.Args[0], "-test.run=^TestCheckHandOverAsRootWithoutCAPCHOWN$", "-test.count=1") //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), "MEISCOPE_TEST_HANDOVER_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+		t.Fatalf("the check left %v behind (%v)", ents, err)
+	}
+	if err := identity.CheckHandOver(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("a directory that Save creates: %v", err)
 	}
 }

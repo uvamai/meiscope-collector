@@ -316,3 +316,18 @@ func TestReloadTakesARenewalSavedByAnotherProcess(t *testing.T) {
 		t.Fatalf("second Reload: %v, %v", ok, err)
 	}
 }
+
+// TestCheckHandOverNeedsNothingHere: not root, or a directory Save creates:
+// there is nothing to hand over, the check passes and leaves nothing behind
+// (the root case is in handover_unix_test.go).
+func TestCheckHandOverNeedsNothingHere(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{dir, filepath.Join(dir, "missing")} {
+		if err := identity.CheckHandOver(d); err != nil {
+			t.Fatalf("%s: %v", d, err)
+		}
+	}
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+		t.Fatalf("the check left %v behind (%v)", ents, err)
+	}
+}

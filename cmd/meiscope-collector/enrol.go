@@ -153,6 +153,9 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		}
 		return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 	}
+	if err := identity.CheckHandOver(dir); err != nil {
+		return err // before the code is spent: afterwards the core lists the collector as enrolled
+	}
 
 	// First contact: the core's server certificate is verified against one
 	// CA bundle and nothing else; the system roots are not trusted and no

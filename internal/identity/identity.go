@@ -217,6 +217,39 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	return s, nil
 }
 
+// CheckHandOver reports whether Save could give the identity files to the
+// owner of dir, before the caller spends anything on them (an enrolment
+// code; Sentinel P40-10 on collector #40). Only root writing into a
+// directory another user owns hands files over, through the descriptor,
+// which needs CAP_CHOWN. It does that once with an empty file, which it
+// removes. A directory that does not exist yet is created by Save and needs
+// no hand-over.
+func CheckHandOver(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("state directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	own, err := handOverTo(root)
+	if err != nil || own == nil {
+		return err
+	}
+	f, name, err := createTemp(root, ".handover-check-")
+	if err != nil {
+		return fmt.Errorf("state directory: %w", err)
+	}
+	err = own.take(f)
+	_ = f.Close()
+	_ = root.Remove(name)
+	if err != nil {
+		return fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
+	}
+	return nil
+}
+
 // write persists cred in the directory root refers to and swaps it into
 // memory. The CA bundle, the scope
 // keys and the metadata are written before identity.pem, whose rename makes

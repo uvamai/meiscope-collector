@@ -63,6 +63,7 @@ jobs:
           grep -e '^--- ' -e '^ok' -e '^FAIL' "$out"
           grep -q -e '^--- PASS: TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory ' "$out"
           grep -q -e '^--- PASS: TestSaveAsRootKeepsToTheDirectoryItOpened ' "$out"
+          grep -q -e '^--- PASS: TestCheckHandOverAsRootWithoutCAPCHOWN ' "$out"
 
   zoo:
     name: probe plugins (TLS zoo)
