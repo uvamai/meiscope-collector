@@ -81,14 +81,13 @@ its 0.9.0 contract. `task contract:proposal` now runs oasdiff from that
 proposal to the vendored contract and fails if the core's contract drops or
 narrows anything the proposal defines.
 
-**The core must adopt the proposal before a collector sends any of it.** The
-core's ingest rejects unknown fields today (`additionalProperties: false` on
-Observation, Target and CTEntry in `api/openapi/collector.yaml`, and
-`DisallowUnknownFields` in `internal/api/observations.go` of the core). So
-the requirement "the core accepts and ignores unknown fields" is a
-requirement on the core's next contract version, and the collector keeps
+**A core older than 0.9.0 rejects these fields.** The core's ingest refuses
+unknown fields (`additionalProperties: false` on Observation, Target and
+CTEntry in `api/openapi/collector.yaml`, and `DisallowUnknownFields` in
+`internal/api/observations.go` of the core), so before 0.9.0 a store or file
+observation fails the whole submission. The collector therefore still keeps
 everything behind `MEISCOPE_FEATURE_LOCAL_STORE_V1` (off by default): with it
-off an adapter emits nothing the current core would reject, and logs and
+off an adapter emits nothing an older core would reject, and logs and
 counts what it skipped (`skipped_feature_disabled`); with it on it emits the
 proposed shape.
 
