@@ -269,6 +269,7 @@ func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
 		"https://core.example/%zz?hidden=marker-value",
 		"core.example/collector?hidden=marker-value",
 		"marker-value:hidden@core.example",
+		"https://ops:marker-value",
 	} {
 		_, err := submit.New(raw, nil)
 		if err == nil {
