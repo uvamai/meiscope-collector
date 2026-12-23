@@ -184,7 +184,8 @@ error when the refusal is confirmed, "the core refused this collector's
 certificate (HTTP 401): it was probably revoked or retired in the portal;
 nothing is scanned or sent. …"; the scope fetches that fail after that are
 logged at debug level only, except that a fetch failing otherwise than the
-one before it (for example a network error while refused) logs one warning
+one before it (for example a network error while refused; the same error
+with another local port is not another kind) logs one warning
 "scopes not fetched; keeping the last good set" (the 401s before the
 refusal is confirmed each log that line as an error). `/healthz` keeps answering and
 `GET /status` shows the certificate's `"state": "refused"` with

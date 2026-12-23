@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -66,8 +67,9 @@ type Set struct {
 	lastFetch time.Time        // last successful fetch
 	lastTry   time.Time
 	lastErr   string
-	refused   int // entries refused by the last successful fetch
-	failures  int // consecutive failed fetches
+	lastClass string // errorClass of lastErr
+	refused   int    // entries refused by the last successful fetch
+	failures  int    // consecutive failed fetches
 	stopped   string
 	dropped   bool // emptied by Drop and not fetched since
 }
@@ -107,8 +109,8 @@ func (s *Set) Refresh(ctx context.Context) error {
 		err = fmt.Errorf("pinned scope-signing keys: %w", err)
 	}
 	s.mu.Lock()
-	prevErr := s.lastErr
-	s.lastTry, s.lastErr = now, err.Error()
+	prevClass := s.lastClass
+	s.lastTry, s.lastErr, s.lastClass = now, err.Error(), errorClass(err)
 	s.failures++
 	n := len(s.held)
 	level := slog.LevelError
@@ -118,7 +120,7 @@ func (s *Set) Refresh(ctx context.Context) error {
 		// fails otherwise than the one before (a network fault while the
 		// core refuses the collector) is a warning, once per change.
 		level = slog.LevelDebug
-		if s.lastErr != prevErr {
+		if s.lastClass != prevClass {
 			level = slog.LevelWarn
 		}
 	}
@@ -127,6 +129,20 @@ func (s *Set) Refresh(ctx context.Context) error {
 		s.log.Log(ctx, level, "scopes not fetched; keeping the last good set", "held", n, "error", err)
 	}
 	return err
+}
+
+// errorClass tells one kind of fetch failure from another: the text of the
+// innermost wrapped error. The outer text can change on every attempt
+// without the failure changing, e.g. with the local port of the connection
+// (Sentinel P43-5).
+func errorClass(err error) string {
+	for {
+		inner := errors.Unwrap(err)
+		if inner == nil {
+			return err.Error()
+		}
+		err = inner
+	}
 }
 
 func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyring, now time.Time) {
@@ -155,7 +171,7 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 	}
 	s.mu.Lock()
 	prev := s.held
-	s.held, s.lastFetch, s.lastTry, s.lastErr, s.refused, s.failures, s.dropped = next, now, now, "", refused, 0, false
+	s.held, s.lastFetch, s.lastTry, s.lastErr, s.lastClass, s.refused, s.failures, s.dropped = next, now, now, "", "", refused, 0, false
 	s.mu.Unlock()
 	for id, e := range next {
 		if p, ok := prev[id]; !ok {

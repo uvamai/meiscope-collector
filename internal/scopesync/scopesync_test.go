@@ -8,9 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -278,5 +283,32 @@ func TestDropEmptiesTheSetUntilAFetchSucceeds(t *testing.T) {
 	_ = f.set.Refresh(ctx)
 	if got := levels(t, &buf); len(got) != 1 || got[0] != "ERROR" {
 		t.Fatalf("after recovery: %v, want one ERROR", got)
+	}
+}
+
+// TestDroppedWarnsOncePerKindOfFailure: while dropped, failures that differ
+// only in what changes on every attempt (here the local port of the
+// connection) are one kind of failure: one warning (Sentinel P43-5).
+func TestDroppedWarnsOncePerKindOfFailure(t *testing.T) {
+	f := newFixture(t)
+	var buf bytes.Buffer
+	f.set.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := context.Background()
+	f.set.Drop(ctx, "test")
+	reset := func(port int) error {
+		op := &net.OpError{
+			Op: "read", Net: "tcp",
+			Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: port},
+			Addr:   &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 8443},
+			Err:    &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET},
+		}
+		return fmt.Errorf("fetch scopes: %w", &url.Error{Op: "Get", URL: "https://core.example/collector/v1/scopes", Err: op})
+	}
+	for _, e := range []error{reset(54321), reset(54322), reset(54323), errors.New("HTTP 401"), reset(54324)} {
+		f.err = e
+		_ = f.set.Refresh(ctx)
+	}
+	if got := strings.Join(levels(t, &buf), " "); got != "WARN DEBUG DEBUG WARN WARN" {
+		t.Fatalf("while dropped: %s, want WARN DEBUG DEBUG WARN WARN", got)
 	}
 }
