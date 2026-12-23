@@ -405,3 +405,44 @@ func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
 		})
 	}
 }
+
+// TestEnrolledCTPollStopsWhenTheCoreRefusesIt: ct-poll, like adapter run, is
+// a separate process that cannot see the service's refused state. At the
+// core's first 401, for the owned domains or for the submission, it stops,
+// also with --every: non-zero, an honest error, nothing more sent and no
+// progress saved.
+func TestEnrolledCTPollStopsWhenTheCoreRefusesIt(t *testing.T) {
+	for _, path := range []string{submit.OwnedDomainsPath, submit.ObservationsPath} {
+		t.Run(path, func(t *testing.T) {
+			f := newSubmitFixture(t)
+			f.core.Submit.SetDomains("owned.example")
+			state := filepath.Join(t.TempDir(), "ct-state.json")
+			getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": state})
+			f.core.Fail(path, http.StatusUnauthorized)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var out, errb bytes.Buffer
+			err := ctPollCmd(ctx, []string{"--every", "1h"}, &out, &errb, getenv, testDeps(nil))
+			if err == nil {
+				t.Fatalf("ct-poll --every went on while the core refused the collector (%d owned-domain requests)", f.core.Requests(submit.OwnedDomainsPath))
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("ct-poll stopped only at the test's deadline: %v", err)
+			}
+			for _, want := range []string{"HTTP 401", "the core refused this collector's certificate", "no CT progress was saved"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+			if n := f.core.Requests(submit.OwnedDomainsPath); n != 1 {
+				t.Errorf("%d owned-domain requests, want 1: nothing is asked after the first refusal", n)
+			}
+			if n, want := f.core.Requests(submit.ObservationsPath), map[string]int{submit.OwnedDomainsPath: 0, submit.ObservationsPath: 1}[path]; n != want {
+				t.Errorf("%d submissions, want %d", n, want)
+			}
+			if _, err := os.Stat(state); err == nil {
+				t.Error("CT progress was saved although nothing was sent")
+			}
+		})
+	}
+}

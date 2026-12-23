@@ -92,11 +92,23 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	poll := func(ctx context.Context) error {
 		return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, *out, stdout, log)
 	}
-	if *every == 0 {
-		return poll(ctx)
+	for {
+		err := poll(ctx)
+		if refusedByCore(err) {
+			// As adapter run: this process cannot share the service's state,
+			// so it stops at the core's first 401, also with --every.
+			return standaloneRefused(err, "no CT progress was saved, so a later run finds the same entries again")
+		}
+		if *every == 0 {
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error("CT poll failed; retrying next cycle", "error", err)
+		}
+		if deps.clk.Sleep(ctx, *every) != nil {
+			return nil // stopped by a signal: a clean exit
+		}
 	}
-	ctLoop(ctx, deps.clk, *every, poll, log)
-	return nil // stopped by a signal: a clean exit
 }
 
 // ctSetup builds the poller for ctCfg and loads its saved progress (shared
@@ -117,7 +129,7 @@ func ctSetup(ctCfg ct.Config, deps ctDeps, getenv func(string) string, log *slog
 }
 
 // ctLoop polls, then waits every, until ctx ends. A failed poll is logged
-// and retried next cycle (ct-poll --every, and the enrolled run).
+// and retried next cycle (the enrolled run).
 func ctLoop(ctx context.Context, clk clock.Clock, every time.Duration, poll func(context.Context) error, log *slog.Logger) {
 	for {
 		if err := poll(ctx); err != nil && ctx.Err() == nil {

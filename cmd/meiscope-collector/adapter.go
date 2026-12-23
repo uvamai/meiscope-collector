@@ -304,7 +304,11 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		if refusedByCore(err) {
 			// This process cannot share the service's state: it stops at the
 			// core's first 401, also with --every.
-			return standaloneRefused(err, buf != nil)
+			kept := "the observations of this run were not sent"
+			if buf != nil {
+				kept = "the observations stay in the buffer (MEISCOPE_BUFFER_DIR) and are sent by a later run once the core accepts the collector"
+			}
+			return standaloneRefused(err, kept)
 		}
 		if *every == 0 {
 			return err
@@ -325,14 +329,11 @@ func refusedByCore(err error) bool {
 	return errors.As(err, &pe) && pe.Status == http.StatusUnauthorized
 }
 
-// standaloneRefused is the error adapter run stops with when the core
-// refuses it. A standalone command reads the identity once, when it starts,
-// so the cause may also be a renewal by the service since then.
-func standaloneRefused(err error, buffered bool) error {
-	kept := "the observations of this run were not sent"
-	if buffered {
-		kept = "the observations stay in the buffer (MEISCOPE_BUFFER_DIR) and are sent by a later run once the core accepts the collector"
-	}
+// standaloneRefused is the error adapter run and ct-poll stop with when the
+// core refuses them; kept says what became of the observations. A standalone
+// command reads the identity once, when it starts, so the cause may also be
+// a renewal by the service since then.
+func standaloneRefused(err error, kept string) error {
 	return fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err)
 }
 

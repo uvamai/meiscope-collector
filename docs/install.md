@@ -170,13 +170,14 @@ sends no observation. Two calls to the core go on: the scope fetch, which
 is how the collector learns that it is accepted again, and, from `renew_at`
 on, the certificate renewal with its usual back-off (a refused attempt is a
 warning), so that a collector restored close to its expiry still renews.
-`adapter run` is a separate process and does not know the state: at the
-core's first 401 to one of its own submissions it stops, also with
-`--every`, submits nothing more and exits with the error "the core refused
-this collector's certificate (HTTP 401): …". With `MEISCOPE_BUFFER_DIR` its
-observations stay in the buffer and are sent by a later run after recovery.
-It reads the identity once, when it starts, so the same error follows a
-renewal by the service since then: run the command again. The collector logs one
+`adapter run` and `ct-poll` are separate processes and do not know the
+state: at the core's first 401 to one of their own calls they stop, also
+with `--every`, send nothing more and exit with the error "the core refused
+this collector's certificate (HTTP 401): …". With `MEISCOPE_BUFFER_DIR` the
+observations of `adapter run` stay in the buffer and are sent by a later run
+after recovery; `ct-poll` saves no progress, so a later run finds the same
+entries again. They read the identity once, when they start, so the same
+error follows a renewal by the service since then: run the command again. The collector logs one
 error when the refusal is confirmed, "the core refused this collector's
 certificate (HTTP 401): it was probably revoked or retired in the portal;
 nothing is scanned or sent. …"; the scope fetches that fail after that are
