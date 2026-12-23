@@ -107,14 +107,20 @@ func (s *Set) Refresh(ctx context.Context) error {
 		err = fmt.Errorf("pinned scope-signing keys: %w", err)
 	}
 	s.mu.Lock()
+	prevErr := s.lastErr
 	s.lastTry, s.lastErr = now, err.Error()
 	s.failures++
 	n := len(s.held)
 	level := slog.LevelError
 	if s.dropped {
 		// The caller that dropped the set has said why; a fetch that keeps
-		// failing is not news, and no set is kept.
+		// failing the same way is not news, and no set is kept. A fetch that
+		// fails otherwise than the one before (a network fault while the
+		// core refuses the collector) is a warning, once per change.
 		level = slog.LevelDebug
+		if s.lastErr != prevErr {
+			level = slog.LevelWarn
+		}
 	}
 	s.mu.Unlock()
 	if ctx.Err() == nil {

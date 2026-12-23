@@ -153,9 +153,9 @@ type enrolledRuntime struct {
 
 	mu      sync.Mutex
 	expired bool
-	// The core answered 401 to a scope fetch: refusedAt is when it first did
+	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
-	// that is confirmed (noteScopeFetch).
+	// that is confirmed (noteCoreAnswer).
 	refusedGen uint64
 	refusedAt  time.Time
 	refused    bool
@@ -200,8 +200,13 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		}
 	}
 	// One mTLS client for every call to the core: it presents the current
-	// certificate and trusts only the CA bundle pinned at enrolment.
-	hc := egress.Client(store.Transport(base), time.Minute)
+	// certificate and trusts only the CA bundle pinned at enrolment. Every
+	// answer on it (scope fetch, submission, owned domains, renewal) is
+	// watched for a core that refuses this collector (noteCoreAnswer).
+	var rt *enrolledRuntime // set below, before the first request
+	hc := egress.Client(&answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
+		rt.noteCoreAnswer(ctx, gen, status)
+	}}, time.Minute)
 	sub, err := submit.New(store.CoreURL(), hc, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log))
 	if err != nil {
 		return nil, err
@@ -222,11 +227,11 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if _, err := keys(); err != nil {
 		return nil, fmt.Errorf("pinned scope-signing keys in %s: %w", dir, err)
 	}
-	rt := &enrolledRuntime{
+	rt = &enrolledRuntime{
 		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
 		renewer: &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
 	}
-	rt.scopes = scopesync.New(rt.fetchScopes, keys, tr, deps.clk, log)
+	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
 	// The probe schedule runs exactly the scopes the set holds now and
 	// verifies each again against the pinned keys, read on every tick (a
 	// renewal may rotate them). Nothing runs once the collector certificate
@@ -328,46 +333,71 @@ const refusedMessage = "the core refused this collector's certificate (HTTP 401)
 // core refuses the collector.
 const discardedMessage = "observations discarded: the core refuses this collector's certificate, so nothing is sent"
 
-// fetchScopes is the scope set's fetcher: GET /collector/v1/scopes, with the
-// outcome watched for a core that refuses this collector.
-func (rt *enrolledRuntime) fetchScopes(ctx context.Context) ([]scope.Signed, error) {
-	// Read before the call: the certificate the request presents. A renewal
-	// that lands during the call then counts as another generation.
-	gen := rt.store.Generation()
-	list, err := rt.sub.Scopes(ctx)
-	rt.noteScopeFetch(ctx, gen, err)
-	return list, err
+// answerWatch is the round tripper of every mTLS call to the core: it
+// passes the HTTP status of each answer, with the certificate generation in
+// effect when the request was sent, to note.
+type answerWatch struct {
+	next http.RoundTripper
+	gen  func() uint64
+	note func(ctx context.Context, gen uint64, status int)
 }
 
-// noteScopeFetch follows the outcome of a scope fetch made with certificate
-// generation gen.
+func (w *answerWatch) RoundTrip(r *http.Request) (*http.Response, error) {
+	// Read before the call: the request presents this certificate or, after
+	// a renewal that lands meanwhile, a newer one, never an older one.
+	gen := w.gen()
+	resp, err := w.next.RoundTrip(r)
+	if err == nil {
+		w.note(r.Context(), gen, resp.StatusCode)
+	}
+	return resp, err
+}
+
+// CloseIdleConnections passes the call on (http.Client.CloseIdleConnections).
+func (w *answerWatch) CloseIdleConnections() {
+	if c, ok := w.next.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+// noteCoreAnswer follows the answer of the core, status, to an mTLS call
+// made with certificate generation gen: a scope fetch, a submission, an
+// owned-domains fetch or a renewal (Sentinel N-2 on collector #40: until
+// then only scope fetches counted).
 //
 // HTTP 401 on an mTLS call is the pinned core's own answer: it does not know
 // this certificate any more (the collector was revoked or retired). Nothing
 // else counts: a network error, 5xx or 403 (source_ip_not_allowed) says
-// nothing about the certificate.
+// nothing about the certificate. A 2xx answer says the core accepts it.
 //
 // One 401 is not acted on. The core keeps a superseded certificate valid
-// only until its successor is first used, and the collector switches to a
-// renewed certificate as soon as it is saved, so a request sent just before
-// the switch can be refused although the collector is in good standing. The
-// refusal is confirmed by a second 401 for the SAME certificate generation
-// at least one refresh interval after the first. Then the scopes are
-// dropped: the schedule runs nothing and cancels a run in progress at its
-// next tick. The fetch goes on at the refresh interval, and the first one
-// that succeeds restores normal operation.
-func (rt *enrolledRuntime) noteScopeFetch(ctx context.Context, gen uint64, err error) {
-	var pe *submit.PermanentError
-	is401 := errors.As(err, &pe) && pe.Status == http.StatusUnauthorized
+// only until its successor is first used (24 hours at most), and the
+// collector switches to a renewed certificate as soon as it is saved, so a
+// request sent just before the switch can be refused although the collector
+// is in good standing. A 401 for a certificate that has been replaced since
+// the request was sent is that case and is ignored. Otherwise the refusal is
+// confirmed by a second 401 for the SAME certificate generation at least one
+// refresh interval after the first; any 2xx in between forgets the first.
+// Then the scopes are dropped: the schedule runs nothing and cancels a run
+// in progress at its next tick. The fetch goes on at the refresh interval,
+// and the first answer that accepts the certificate restores normal
+// operation.
+func (rt *enrolledRuntime) noteCoreAnswer(ctx context.Context, gen uint64, status int) {
+	accepted := status >= 200 && status < 300
+	is401 := status == http.StatusUnauthorized
+	if !accepted && !is401 {
+		return
+	}
+	current := rt.store.Generation()
 	now := rt.clk.Now()
 	rt.mu.Lock()
 	entered, recovered := false, false
 	since := rt.refusedAt
 	switch {
-	case err == nil:
+	case accepted:
 		recovered = rt.refused
 		rt.refused, rt.refusedAt = false, time.Time{}
-	case !is401 || rt.refused:
+	case rt.refused || gen != current:
 	case rt.refusedAt.IsZero() || gen != rt.refusedGen:
 		rt.refusedGen, rt.refusedAt = gen, now
 	case now.Sub(rt.refusedAt) >= rt.refresh:
@@ -397,7 +427,7 @@ func (rt *enrolledRuntime) isRefused() bool {
 // pollCT runs one CT poll and records its outcome for the status output.
 // Nothing is polled, at the core or at a public CT service, on behalf of a
 // collector the core refuses: no poll starts, and a poll in progress when the
-// refusal is confirmed is cancelled there (noteScopeFetch), so it submits
+// refusal is confirmed is cancelled there (noteCoreAnswer), so it submits
 // nothing and keeps no progress; what it found is found again after recovery.
 func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)

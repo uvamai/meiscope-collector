@@ -1,13 +1,16 @@
 package scopesync
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,5 +207,76 @@ func TestKeyringFromRefusesBadKeys(t *testing.T) {
 	}
 	if _, err := KeyringFrom([]identity.ScopeSigningKey{{KeyID: "k", PublicKey: "!!"}}); err == nil {
 		t.Fatal("bad base64 must be refused")
+	}
+}
+
+// levels returns the level of each "scopes not fetched" line in buf, in order.
+func levels(t *testing.T, buf *bytes.Buffer) []string {
+	t.Helper()
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec struct{ Level, Msg string }
+		if line == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if rec.Msg == "scopes not fetched; keeping the last good set" {
+			out = append(out, rec.Level)
+		}
+	}
+	buf.Reset()
+	return out
+}
+
+// TestDropEmptiesTheSetUntilAFetchSucceeds: Drop empties the set without
+// stopping it. While dropped, the failure that the caller dropped it for is
+// not logged again (debug), but a fetch that fails for another reason is a
+// warning once, so a network fault that starts while the core refuses the
+// collector is seen. The first fetch that succeeds brings the scopes back,
+// and failures after it are errors again (Sentinel P41-6, P41-7).
+func TestDropEmptiesTheSetUntilAFetchSucceeds(t *testing.T) {
+	f := newFixture(t)
+	var buf bytes.Buffer
+	f.set.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := context.Background()
+	f.list = []scope.Signed{f.sign(payload(t, "a", 1, t0.Add(time.Hour)))}
+	if err := f.set.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refused, down := errors.New("HTTP 401"), errors.New("connection refused")
+
+	f.err = refused
+	_ = f.set.Refresh(ctx)
+	if got := levels(t, &buf); len(got) != 1 || got[0] != "ERROR" {
+		t.Fatalf("before Drop: %v, want one ERROR", got)
+	}
+	f.set.Drop(ctx, "test")
+	if got := ids(f.set); len(got) != 0 || f.set.Stopped() != "" {
+		t.Fatalf("after Drop: scopes %v, stopped %q; want none and not stopped", got, f.set.Stopped())
+	}
+	for _, e := range []error{refused, refused, down, down, down, refused, refused} {
+		f.err = e
+		_ = f.set.Refresh(ctx)
+	}
+	if got := strings.Join(levels(t, &buf), " "); got != "DEBUG DEBUG WARN DEBUG DEBUG WARN DEBUG" {
+		t.Fatalf("while dropped: %s, want DEBUG DEBUG WARN DEBUG DEBUG WARN DEBUG", got)
+	}
+	if got := ids(f.set); len(got) != 0 {
+		t.Fatalf("a failed fetch brought back %v", got)
+	}
+
+	f.err = nil
+	if err := f.set.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(f.set); len(got) != 1 {
+		t.Fatalf("after a good fetch: %v, want a", got)
+	}
+	f.err = down
+	_ = f.set.Refresh(ctx)
+	if got := levels(t, &buf); len(got) != 1 || got[0] != "ERROR" {
+		t.Fatalf("after recovery: %v, want one ERROR", got)
 	}
 }

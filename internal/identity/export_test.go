@@ -17,3 +17,15 @@ func OnRename(after func(root *os.Root, name string)) (restore func()) {
 	}
 	return func() { renameIn = prev }
 }
+
+// OnOpen has Save call f with the directory handle right after it opened the
+// state directory, until the returned function is called. Tests that use it
+// must not run in parallel.
+func OnOpen(f func(root *os.Root)) (restore func()) {
+	prev := opened
+	opened = func(root *os.Root) {
+		prev(root)
+		f(root)
+	}
+	return func() { opened = prev }
+}

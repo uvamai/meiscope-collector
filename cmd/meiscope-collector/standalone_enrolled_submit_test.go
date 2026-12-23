@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -267,4 +268,96 @@ func TestEnrolledCTPollDoesNotReadTheCABundle(t *testing.T) {
 	}
 	f.mTLSOnly(t, submit.OwnedDomainsPath)
 	f.mTLSOnly(t, submit.ObservationsPath)
+}
+
+// TestEnrolledAdapterRunStopsWhenTheCoreRefusesIt: adapter run is a separate
+// process and cannot see the service's refused state. When the core answers
+// 401 (the collector was revoked or retired, or the service renewed the
+// certificate since the command started) it stops: no further submission,
+// not even with --every, an error that says so plainly, and the
+// observations stay in the buffer for a later run.
+func TestEnrolledAdapterRunStopsWhenTheCoreRefusesIt(t *testing.T) {
+	f := newSubmitFixture(t)
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	state := t.TempDir()
+	env := f.adapterEnv(map[string]string{
+		"MEISCOPE_BUFFER_DIR":         filepath.Join(state, "buffer"),
+		"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(state, "cursors.json"),
+	})
+	deps := adapterTestDeps(staticCreds{"buffer_key": key})
+	cfg := writeConfig(t)
+
+	f.core.Fail(submit.ObservationsPath, http.StatusUnauthorized)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out, errb bytes.Buffer
+	err := adapterCmd(ctx, []string{"run", "--config", cfg, "--every", "1h"}, &out, &errb, env, deps)
+	if err == nil {
+		t.Fatalf("adapter run --every went on while the core refused the collector (%d submissions)", f.core.Requests(submit.ObservationsPath))
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("adapter run stopped only at the test's deadline: %v", err)
+	}
+	for _, want := range []string{"HTTP 401", "the core refused this collector's certificate", "stay in the buffer"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %q", err, want)
+		}
+	}
+	if n := f.core.Requests(submit.ObservationsPath); n != 1 {
+		t.Errorf("%d submissions, want 1: nothing is sent after the first refusal", n)
+	}
+	if !strings.Contains(errb.String(), "buffer_depth=125") {
+		t.Fatalf("the observations are not kept in the buffer:\n%s", errb.String())
+	}
+
+	// After recovery the next run sends what the buffer kept, once.
+	f.core.Fail(submit.ObservationsPath, 0)
+	errb.Reset()
+	if err := adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, env, deps); err != nil {
+		t.Fatalf("%v\n%s", err, errb.String())
+	}
+	total := 0
+	for _, raw := range f.core.Submit.Batches() {
+		total += strings.Count(string(raw), `"method":"adapter"`)
+	}
+	if total != 125 {
+		t.Fatalf("core holds %d observations after recovery, want 125", total)
+	}
+}
+
+// TestEnrolledAdapterRunWithoutABufferStopsAtTheFirstRefusal: with no
+// buffer every instance submits directly; after the first 401 no other
+// instance is run or submitted.
+func TestEnrolledAdapterRunWithoutABufferStopsAtTheFirstRefusal(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	// Two instances of the one in writeConfig.
+	var insts []adapter.Config
+	b, err := os.ReadFile(writeConfig(t))
+	if err == nil {
+		err = json.Unmarshal(b, &insts)
+	}
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("config: %v", err)
+	}
+	second := insts[0]
+	second.Name = "osq-2"
+	insts = append(insts, second)
+	b, _ = json.Marshal(insts)
+	cfg := filepath.Join(t.TempDir(), "adapters.json")
+	if err := os.WriteFile(cfg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.core.Fail(submit.ObservationsPath, http.StatusUnauthorized)
+	var out, errb bytes.Buffer
+	err = adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, env, adapterTestDeps(nil))
+	if err == nil || !strings.Contains(err.Error(), "the core refused this collector's certificate") {
+		t.Fatalf("error %v, want the refusal", err)
+	}
+	if strings.Contains(err.Error(), "stay in the buffer") {
+		t.Errorf("error %q mentions a buffer that is not configured", err)
+	}
+	if n := f.core.Requests(submit.ObservationsPath); n != 1 {
+		t.Errorf("%d submissions, want 1", n)
+	}
 }

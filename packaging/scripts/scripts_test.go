@@ -201,10 +201,10 @@ func TestPreremove(t *testing.T) {
 		})
 		// Every state in which the collector may still be running refuses the
 		// removal: never exit 0 with the service left running.
-		for _, state := range []string{"active", "activating", "reloading", "deactivating"} {
+		for _, state := range []string{"active", "activating", "reloading", "refreshing", "deactivating"} {
 			t.Run(arg+"/"+state, func(t *testing.T) {
 				rc := "STUB_RC=3"
-				if state == "active" || state == "reloading" {
+				if state == "active" || state == "reloading" || state == "refreshing" {
 					rc = "STUB_RC=0"
 				}
 				r := newHost(t, true).run(name, []string{"STUB_STATE=" + state, rc}, arg)

@@ -200,6 +200,7 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	opened(root)
 	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
@@ -313,6 +314,11 @@ func writeAtomic(root *os.Root, name string, data []byte, perm fs.FileMode, own 
 // renameIn gives a finished temporary file its final name. It is a variable
 // so that a test can look at the file at the moment it gets that name.
 var renameIn = (*os.Root).Rename
+
+// opened is called by Save with the directory handle right after it is
+// opened, before anything is read from or written through it. It does
+// nothing; a test sets it to swap the directory's path at that moment.
+var opened = func(*os.Root) {}
 
 // createTemp creates a new file in root whose name is prefix and a random
 // suffix, as os.CreateTemp does in a directory named by path.

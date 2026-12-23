@@ -301,6 +301,11 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	for {
 		err := adapterCycle(ctx, env, instances, cursors, sub, buf, stdout, log)
+		if refusedByCore(err) {
+			// This process cannot share the service's state: it stops at the
+			// core's first 401, also with --every.
+			return standaloneRefused(err, buf != nil)
+		}
 		if *every == 0 {
 			return err
 		}
@@ -311,6 +316,24 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			return nil // stopped by a signal
 		}
 	}
+}
+
+// refusedByCore reports whether err holds the core's HTTP 401: the core does
+// not accept the certificate this process presents.
+func refusedByCore(err error) bool {
+	var pe *submit.PermanentError
+	return errors.As(err, &pe) && pe.Status == http.StatusUnauthorized
+}
+
+// standaloneRefused is the error adapter run stops with when the core
+// refuses it. A standalone command reads the identity once, when it starts,
+// so the cause may also be a renewal by the service since then.
+func standaloneRefused(err error, buffered bool) error {
+	kept := "the observations of this run were not sent"
+	if buffered {
+		kept = "the observations stay in the buffer (MEISCOPE_BUFFER_DIR) and are sent by a later run once the core accepts the collector"
+	}
+	return fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err)
 }
 
 func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
@@ -349,6 +372,9 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 		if err != nil {
 			errs = append(errs, err)
 			log.Error("adapter run failed", "instance", inst.Name, "adapter", inst.Adapter, "error", err)
+			if refusedByCore(err) {
+				return errors.Join(errs...) // no other instance submits to a core that refuses this collector
+			}
 			continue
 		}
 		log.Info("adapter run", "instance", inst.Name, "adapter", inst.Adapter, "observations", rr.Observations,

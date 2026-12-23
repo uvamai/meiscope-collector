@@ -91,10 +91,10 @@ type Client struct {
 func New(base string, hc *http.Client, userAgent string) (*Client, error) {
 	u, err := url.Parse(base)
 	if err != nil {
-		return nil, fmt.Errorf("core URL: %w", err)
+		return nil, fmt.Errorf("core URL: %w", platform.RedactError(err))
 	}
 	if u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("core URL must be an absolute https URL, got %q", base)
+		return nil, fmt.Errorf("core URL must be an absolute https URL, got %q", platform.RedactURL(base))
 	}
 	if hc == nil {
 		return nil, errors.New("enrol: no HTTP client")

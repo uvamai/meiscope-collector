@@ -143,3 +143,87 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveAsRootKeepsToTheDirectoryItOpened: root enrols into a state
+// directory that its owner (the service's user) swaps for a link to a
+// directory of another user right after Save opened it, before the first
+// file. The mode and the owner must be taken from, and applied to, the
+// directory Save opened, never through its path: a chmod by path would open
+// the other user's directory and leave the opened one group-readable, and
+// an owner read by path would give the identity to the other user (Sentinel
+// P41-2 on collector #41). Needs root (it changes owners): CI runs it in the
+// root step of the unit job.
+func TestSaveAsRootKeepsToTheDirectoryItOpened(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
+	}
+	const uid, gid = 61693, 61694           // the service's user, owner of the state directory
+	const otherUID, otherGID = 61695, 61696 // the owner of the directory swapped in
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	key, cred := creds(t, ca, scopeKey(t, "k1"))
+
+	base := t.TempDir()
+	dir, moved, other := filepath.Join(base, "state"), filepath.Join(base, "state-moved"), filepath.Join(base, "other")
+	for _, d := range []struct {
+		path     string
+		uid, gid int
+	}{{dir, uid, gid}, {other, otherUID, otherGID}} {
+		if err := os.Mkdir(d.path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d.path, 0o750); err != nil { //nolint:gosec // the test needs group-readable directories
+			t.Fatal(err)
+		}
+		if err := os.Chown(d.path, d.uid, d.gid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swapped := false
+	restore := identity.OnOpen(func(*os.Root) {
+		if err := os.Rename(dir, moved); err != nil {
+			t.Errorf("swap: %v", err)
+			return
+		}
+		if err := os.Symlink(other, dir); err != nil {
+			t.Errorf("swap: %v", err)
+			return
+		}
+		swapped = true
+	})
+	_, err := identity.Save(dir, "https://core.example", key, cred)
+	restore()
+	if err != nil || !swapped {
+		t.Fatalf("save: %v (swapped %t)", err, swapped)
+	}
+
+	st, err := os.Stat(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Errorf("the opened directory: mode %v, want 0700", st.Mode().Perm())
+	}
+	ents, err := os.ReadDir(moved)
+	if err != nil || len(ents) != len(identityFiles) {
+		t.Fatalf("the opened directory holds %d entries (%v), want the %d identity files", len(ents), err, len(identityFiles))
+	}
+	for _, n := range identityFiles {
+		if u, g := ownerOf(t, filepath.Join(moved, n)); u != uid || g != gid {
+			t.Errorf("%s: owner %d:%d, want the opened directory's owner %d:%d", n, u, g, uid, gid)
+		}
+	}
+
+	st, err = os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o750 {
+		t.Errorf("the directory swapped in: mode changed to %v, want 0750 as it was", st.Mode().Perm())
+	}
+	if u, g := ownerOf(t, other); u != otherUID || g != otherGID {
+		t.Errorf("the directory swapped in: owner changed to %d:%d", u, g)
+	}
+	if ents, err := os.ReadDir(other); err != nil || len(ents) != 0 {
+		t.Errorf("the directory swapped in holds %d entries (%v), want none", len(ents), err)
+	}
+}

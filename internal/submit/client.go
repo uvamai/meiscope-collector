@@ -87,10 +87,10 @@ func WithUserAgent(ua string) Option { return func(cl *Client) { cl.userAgent = 
 func New(base string, hc *http.Client, opts ...Option) (*Client, error) {
 	u, err := url.Parse(base)
 	if err != nil {
-		return nil, fmt.Errorf("core URL: %w", err)
+		return nil, fmt.Errorf("core URL: %w", platform.RedactError(err))
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("core URL must be absolute, got %q", base)
+		return nil, fmt.Errorf("core URL must be absolute, got %q", platform.RedactURL(base))
 	}
 	if hc == nil {
 		hc = &http.Client{Timeout: 60 * time.Second}
