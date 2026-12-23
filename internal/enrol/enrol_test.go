@@ -219,3 +219,22 @@ func TestEnrolDoesNotFollowSameHostRedirect(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// A stored core URL that does not parse, or is not absolute https, is never
+// printed as it is: it may carry a user name or a query (P41-4).
+func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
+	core := enroltest.NewCore(t)
+	for _, raw := range []string{
+		"https://core.example/%zz?hidden=marker-value",
+		"http://core.example/collector?hidden=marker-value",
+		"marker-value:hidden@core.example",
+	} {
+		_, err := enrol.New(raw, core.Client(), "")
+		if err == nil {
+			t.Fatalf("%q accepted", raw)
+		}
+		if strings.Contains(err.Error(), "marker-value") {
+			t.Errorf("error shows the URL: %v", err)
+		}
+	}
+}

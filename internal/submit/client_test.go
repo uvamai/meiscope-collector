@@ -261,3 +261,21 @@ func TestNewRejectsRelativeURL(t *testing.T) {
 		t.Fatal("relative URL accepted")
 	}
 }
+
+// A stored core URL that does not parse, or is not absolute, is never printed
+// as it is: it may carry a user name or a query (P41-4).
+func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
+	for _, raw := range []string{
+		"https://core.example/%zz?hidden=marker-value",
+		"core.example/collector?hidden=marker-value",
+		"marker-value:hidden@core.example",
+	} {
+		_, err := submit.New(raw, nil)
+		if err == nil {
+			t.Fatalf("%q accepted", raw)
+		}
+		if strings.Contains(err.Error(), "marker-value") {
+			t.Errorf("error shows the URL: %v", err)
+		}
+	}
+}
