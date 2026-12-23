@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -359,5 +360,48 @@ func TestEnrolledAdapterRunWithoutABufferStopsAtTheFirstRefusal(t *testing.T) {
 	}
 	if n := f.core.Requests(submit.ObservationsPath); n != 1 {
 		t.Errorf("%d submissions, want 1", n)
+	}
+}
+
+// TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals: only the core's 401
+// stops adapter run --every; a 400 or 413 for a batch is that batch's
+// problem, and the next cycle tries again (Sentinel P43-6).
+func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f := newSubmitFixture(t)
+			env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+			clk := clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC))
+			deps := adapterTestDeps(nil)
+			deps.clk = clk
+			f.core.Fail(submit.ObservationsPath, status)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			returned, stopped := make(chan struct{}), make(chan struct{})
+			go func() { // stop the command once it has slept between three cycles
+				defer close(stopped)
+				for len(clk.Sleeps()) < 3 {
+					select {
+					case <-returned:
+						return
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+				cancel()
+			}()
+			var out, errb bytes.Buffer
+			err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "1h"}, &out, &errb, env, deps)
+			close(returned)
+			<-stopped
+			if err != nil {
+				t.Fatalf("adapter run --every stopped after HTTP %d: %v", status, err)
+			}
+			if n := len(clk.Sleeps()); n < 3 {
+				t.Fatalf("%d cycles, want at least 3", n)
+			}
+			if n := f.core.Requests(submit.ObservationsPath); n < 3 {
+				t.Fatalf("%d submissions over at least 3 cycles", n)
+			}
+		})
 	}
 }
