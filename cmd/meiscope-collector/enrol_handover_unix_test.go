@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -137,4 +138,41 @@ func TestEnrolWithoutRootKeepsTheCode(t *testing.T) {
 			return own(k)
 		})
 	})
+}
+
+// TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten: files in the state
+// directory can be created but not filled, as on a full file system; a limit
+// on the size of the files this process writes brings it about for real. The
+// core is not asked, and the same code works once there is room (Sentinel
+// C44-D1 on collector #44).
+func TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten(t *testing.T) {
+	core := enroltest.NewCore(t)
+	base := t.TempDir()
+	getenv := enrolEnv(core, base)
+	var before syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
+		t.Fatal(err)
+	}
+	signal.Ignore(syscall.SIGXFSZ) // the write then fails with EFBIG instead
+	defer signal.Reset(syscall.SIGXFSZ)
+	small := before
+	small.Cur = 512 // less than any identity file with a certificate in it
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &small); err != nil {
+		t.Fatal(err)
+	}
+	restore := func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
+			t.Fatal(err)
+		}
+	}
+	func() {
+		defer restore()
+		enrolKeepsTheCode(t, core, getenv)
+	}()
+	if ents, err := os.ReadDir(filepath.Join(base, "state")); err != nil || len(ents) != 0 {
+		t.Fatalf("enrol left %v in the state directory (%v)", ents, err)
+	}
+	if _, errOut, err := runEnrol(t, getenv, "", "--token", "mse1_handover_check"); err != nil {
+		t.Fatalf("the same code afterwards: %v (%s)", err, errOut)
+	}
 }

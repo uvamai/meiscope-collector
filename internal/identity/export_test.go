@@ -18,6 +18,16 @@ func OnRename(after func(root *os.Root, name string)) (restore func()) {
 	return func() { renameIn = prev }
 }
 
+// FailRename has every rename that gives a file its final name fail with the
+// error of fail, which gets the directory handle and the temporary name,
+// until the returned function is called. Tests that use it must not run in
+// parallel.
+func FailRename(fail func(root *os.Root, tmp string) error) (restore func()) {
+	prev := renameIn
+	renameIn = func(root *os.Root, oldname, _ string) error { return fail(root, oldname) }
+	return func() { renameIn = prev }
+}
+
 // OnOpen has Save call f with the directory handle right after it opened the
 // state directory, until the returned function is called. Tests that use it
 // must not run in parallel.
