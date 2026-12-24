@@ -103,7 +103,12 @@ so nothing is lost when the flag is turned on. Turn it on only when the
 core has contract 0.9.0 or later and accepts these observations: the core has
 a switch of its own for them, and with that off it rejects each one with
 `invalid_target` and a message that starts with `local_store_disabled:`
-(`api/collector.yaml`).
+(`api/collector.yaml`). Nothing is lost then either: the collector keeps those
+observations, or leaves the adapter's cursor where it was, logs one warning,
+and sends them once the core's switch is on
+([adapters.md](adapters.md), "When the core has store and file observations
+switched off"). Until then do not remove osquery logs or receiver spool files
+that the adapter has not read.
 
 ## Deployment
 

@@ -658,7 +658,8 @@ when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds
 
 Set `MEISCOPE_BUFFER_DIR` (and the `buffer_key` credential) so adapter
 observations survive a core outage: they are kept encrypted for 72 hours and
-replayed in order (docs/adapters.md).
+replayed in order (docs/adapters.md). Observations that the core has switched off
+are kept there too, without that time limit, until its switch is on.
 
 ## Proxy
 

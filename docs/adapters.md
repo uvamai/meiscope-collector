@@ -67,7 +67,10 @@ command imports the package for its side effect (`cmd/meiscope-collector/adapter
 
 `adapter.RunOnce` hands the observations to the sink (the durable buffer, or
 the submit client) and only then stores the cursor. If either step fails the
-same delta is read again next run; the core de-duplicates.
+same delta is read again next run; the core de-duplicates. The cursor also
+stays when the sink answers `submit.ErrWithheld`, which is not an error: the
+core has these observations switched off (below), and the same delta is offered
+again each run until it takes them.
 
 ### Mapping observations
 
@@ -178,9 +181,49 @@ in the order it was written, at most 1000 observations per request, using the
 submit client's retries and backoff. A batch is acknowledged on disk right after
 the core accepts it; a crash in the instant between the core's answer and that
 write resends one batch, which the core counts as duplicates. Observations the
-core rejects individually are acknowledged, since resending cannot succeed.
-Each cycle logs `collector heartbeat` with `buffer_depth` and `buffer_expired`;
-the version is in every log line (the core heartbeat endpoint arrives with WP0.3).
+core rejects individually are acknowledged, since resending cannot succeed, with
+one exception, described next.
+Each cycle logs `collector heartbeat` with `buffer_depth`, `buffer_held` and
+`buffer_expired`; the version is in every log line (the core heartbeat endpoint
+arrives with WP0.3).
+
+### When the core has store and file observations switched off
+
+The core has its own switch for local-store observations (store and file
+targets, adapter evidence). While it is off the core rejects each of them with
+`invalid_target` and a message that starts with `local_store_disabled:`. That
+says nothing about the observation, so the collector keeps it
+(`submit.Rejection.Withheld`; every other rejection is final) and sends it once
+the switch is on. Nothing has to be restarted, reset or deleted for that.
+
+| | With `MEISCOPE_BUFFER_DIR` | Without |
+|---|---|---|
+| Observations the core refused | move to `held.log` in the buffer directory, encrypted like the buffer | are not kept: the adapter's cursor is not advanced, so they are read again |
+| What the adapters read after that | is not taken while any are held: the cursor is not advanced | the same |
+| Attempts | each cycle offers the core the oldest held one, alone; when the core takes it, the rest follow and the adapters go on in the same cycle | a process running with `--every` offers one per instance and cycle; a new process first sends the whole delta once |
+| Other observations | are sent as usual | are sent as usual |
+
+Limits: held observations do not expire after 72 hours, because they wait for a
+decision and not for the core to come back. They do not count against the
+buffer's size bound either. Since nothing is added while some are held,
+`held.log` holds at most what the buffer held when the core first refused (512 MiB
+by default). It has a bound of its own, twice the buffer's; if it were reached,
+the flush would fail with an error and keep everything in the buffer. A crash
+while observations are being moved or sent can send some twice; they are
+identical, and the core counts them as duplicates (same target, method and
+`observed_at`).
+
+What stays with the adapter is only as safe as its source: keep the osquery logs
+and the log-push receiver's spool files until the switch is on, and expect
+Fleet to report only each host's latest result. The spool's own limit still
+applies while its files wait.
+
+In the logs: one warning when the core is first seen to have them switched off
+and one line when it takes them again. With a buffer that also holds across runs;
+without one, each new process warns once. In every cycle, `buffer_held` in
+`collector heartbeat` and `withheld` in `adapter run` and `adapter run totals`
+show the state. `GET /status` does not: it belongs to `run`, which runs no
+adapters.
 
 ## Egress and proxies
 

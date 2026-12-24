@@ -71,7 +71,9 @@ honouring `Retry-After` up to five minutes. Default rates: 5 calls a second
 
 With a switch off, those observations are counted as
 `skipped_feature_disabled`, a warning names the switch, and the cursor is
-not advanced. The vendored contract 0.10.1 cannot carry an App Service or App
+not advanced. Defender observations that the core itself has switched off are
+kept in the same way as osquery's ([adapters.md](adapters.md), "When the core has
+store and file observations switched off"). The vendored contract 0.10.1 cannot carry an App Service or App
 Gateway host name as a `host_port_sni` target: adapter evidence is required
 with method `adapter` and is allowed only with store and file targets, so
 bindings travel as `adapter.bindings` of the cloud resource instead.
