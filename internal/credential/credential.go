@@ -1,6 +1,6 @@
-// Package credential is the collector's only way to obtain a credential
-// (CLAUDE.md: credentials come only through the CredentialSource interface
-// and are never written to disk in clear text, to logs or to observations).
+// Package credential is the collector's only way to obtain a credential:
+// credentials come only through the Source interface and are never written to
+// disk in clear text, to logs or to observations.
 //
 // Release builds have one source: FileSource, an age-encrypted file on the
 // collector's own host, written with the "credential" command. The value is

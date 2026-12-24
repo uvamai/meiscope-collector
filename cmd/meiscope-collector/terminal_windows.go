@@ -5,11 +5,21 @@ import (
 	"syscall"
 )
 
-var setConsoleMode = syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleMode")
+var (
+	kernel32                = syscall.NewLazyDLL("kernel32.dll")
+	setConsoleMode          = kernel32.NewProc("SetConsoleMode")
+	flushConsoleInputBuffer = kernel32.NewProc("FlushConsoleInputBuffer")
+)
+
+// stopSignal is never sent: a console has no Ctrl-Z that stops a program.
+const stopSignal = syscall.Signal(0)
+
+func suspend() {}
 
 // hideInput switches off the display of what is typed when f is a console
-// and returns the function that switches it back on. It returns nil when f is
-// not a console.
+// and returns the function that switches it back on and drops the input nobody
+// has read, which the shell would get otherwise. It returns nil when f is not a
+// console.
 func hideInput(f *os.File) (restore func(), err error) {
 	const echoInput, lineInput, processedInput = 0x4, 0x2, 0x1
 	h := syscall.Handle(f.Fd())
@@ -26,5 +36,8 @@ func hideInput(f *os.File) (restore func(), err error) {
 	if err := set(old&^echoInput | lineInput | processedInput); err != nil {
 		return nil, err
 	}
-	return func() { _ = set(old) }, nil
+	return func() {
+		_, _, _ = flushConsoleInputBuffer.Call(uintptr(h))
+		_ = set(old)
+	}, nil
 }

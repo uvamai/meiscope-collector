@@ -30,6 +30,7 @@ func receiverCmd(ctx context.Context, args []string, stderr io.Writer, getenv fu
 	if err != nil {
 		return err
 	}
+	rc.Log = log
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return err
