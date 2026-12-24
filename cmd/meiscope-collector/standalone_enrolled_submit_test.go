@@ -364,46 +364,85 @@ func TestEnrolledAdapterRunWithoutABufferStopsAtTheFirstRefusal(t *testing.T) {
 	}
 }
 
+// otherRefusals are the core's answers that say nothing about the
+// certificate: only a 401 stops a command run with --every.
+var otherRefusals = []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable}
+
+// threeCycles is a clock that stops a command run with --every every at its
+// third wait between two cycles, and counts those waits in n. Waits of
+// another length (retries, politeness) are not cycles.
+func threeCycles(every time.Duration, stop func()) *everyClock {
+	return &everyClock{Fake: clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)), every: every, wait: func(n int) {
+		if n == 3 {
+			stop()
+		}
+	}}
+}
+
 // TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals: only the core's 401
 // stops adapter run --every; a 400 or 413 for a batch is that batch's
-// problem, and the next cycle tries again (Sentinel P43-6).
+// problem, a 503 is the core's, and the next cycle tries again (Sentinel
+// P43-6).
 func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
-	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+	for _, status := range otherRefusals {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			f := newSubmitFixture(t)
 			env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
-			clk := clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC))
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			clk := threeCycles(24*time.Hour, cancel)
 			deps := adapterTestDeps(nil)
 			deps.clk = clk
 			f.core.Fail(submit.ObservationsPath, status)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			returned, stopped := make(chan struct{}), make(chan struct{})
-			go func() { // stop the command once it has slept between three cycles
-				defer close(stopped)
-				for len(clk.Sleeps()) < 3 {
-					select {
-					case <-returned:
-						return
-					case <-time.After(5 * time.Millisecond):
-					}
-				}
-				cancel()
-			}()
 			var out, errb bytes.Buffer
-			err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "1h"}, &out, &errb, env, deps)
-			close(returned)
-			<-stopped
-			if err != nil {
+			if err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &out, &errb, env, deps); err != nil {
 				t.Fatalf("adapter run --every stopped after HTTP %d: %v", status, err)
 			}
-			if n := len(clk.Sleeps()); n < 3 {
-				t.Fatalf("%d cycles, want at least 3", n)
+			if clk.n != 3 {
+				t.Fatalf("%d cycles, want 3", clk.n)
 			}
 			if n := f.core.Requests(submit.ObservationsPath); n < 3 {
-				t.Fatalf("%d submissions over at least 3 cycles", n)
+				t.Fatalf("%d submissions over 3 cycles", n)
 			}
 		})
+	}
+}
+
+// TestEnrolledCTPollEveryGoesOnAfterOtherRefusals: as for adapter run, only
+// a 401 stops ct-poll --every, whichever of its two calls to the core is
+// answered otherwise (Sentinel C44-2).
+func TestEnrolledCTPollEveryGoesOnAfterOtherRefusals(t *testing.T) {
+	for _, path := range []string{submit.OwnedDomainsPath, submit.ObservationsPath} {
+		for _, status := range otherRefusals {
+			t.Run(path+" "+strconv.Itoa(status), func(t *testing.T) {
+				f := newSubmitFixture(t)
+				f.core.Submit.SetDomains("owned.example")
+				state := filepath.Join(t.TempDir(), "ct-state.json")
+				getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": state})
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				clk := threeCycles(24*time.Hour, cancel)
+				deps := testDeps(nil)
+				deps.clk = clk
+				f.core.Fail(path, status)
+				var out, errb bytes.Buffer
+				if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
+					t.Fatalf("ct-poll --every stopped after HTTP %d: %v", status, err)
+				}
+				if clk.n != 3 {
+					t.Fatalf("%d cycles, want 3", clk.n)
+				}
+				if n := f.core.Requests(path); n < 3 {
+					t.Fatalf("%d requests on %s over 3 cycles", n, path)
+				}
+				if n := strings.Count(errb.String(), "CT poll failed; retrying next cycle"); n != 3 {
+					t.Fatalf("%d failed polls logged, want 3:\n%s", n, errb.String())
+				}
+				if _, err := os.Stat(state); err == nil {
+					t.Fatal("CT progress was saved although nothing was accepted")
+				}
+			})
+		}
 	}
 }
 
