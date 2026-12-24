@@ -1,0 +1,21 @@
+//go:build !linux && !darwin && !windows
+
+package main
+
+import (
+	"errors"
+	"os"
+)
+
+// hideInput cannot hide what is typed on this system, so it refuses every
+// character device but accepts pipes and files.
+func hideInput(f *os.File) (restore func(), err error) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode()&os.ModeCharDevice != 0 {
+		return nil, errors.New("this system is not supported")
+	}
+	return nil, nil
+}

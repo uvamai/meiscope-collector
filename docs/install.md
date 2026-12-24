@@ -669,7 +669,8 @@ meiscope-collector credential list                              # names only, ne
 ```
 
 Keep the identity file and the credential file apart in backups. The values
-never appear in arguments, logs or errors. Every command refuses to start while
+never appear in arguments, logs or errors. Typed at a terminal, the value is
+not shown (`credential set` asks for it). Every command refuses to start while
 `GODEBUG` contains `http2debug`, because that setting writes request headers
 to the log. A release build refuses to start
 when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds

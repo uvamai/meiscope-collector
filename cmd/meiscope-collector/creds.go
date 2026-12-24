@@ -6,7 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
 )
@@ -48,6 +51,63 @@ func httpDebugGuard(getenv func(string) string) error {
 	return nil
 }
 
+// maxTyped is the length from which a line typed at a terminal is refused. A
+// terminal drops what exceeds its line limit without an error (1024 bytes on
+// macOS, 4096 on Linux), and a value cut that way must not be stored.
+const maxTyped = 1000
+
+// readValue reads one line from standard input, without the line end. On a
+// terminal it asks for the value and what is typed is not shown.
+func readValue(stdin io.Reader, stderr io.Writer, ref string) (string, error) {
+	f, ok := stdin.(*os.File)
+	if !ok {
+		return readLine(stdin)
+	}
+	// Main turns these signals into a cancelled context, which does not end a
+	// read: they are taken here, before the display is switched off, so that
+	// it is always switched on again.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	restore, err := hideInput(f)
+	if err != nil {
+		return "", fmt.Errorf("the value typed here would be shown on the screen (%w): pipe it in instead", err)
+	}
+	if restore == nil { // not a terminal
+		signal.Stop(sig)
+		return readLine(f)
+	}
+	fmt.Fprintf(stderr, "value for %s (not shown): ", ref)
+	defer fmt.Fprintln(stderr)
+	defer restore()
+	type answer struct {
+		line string
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		line, err := readLine(f)
+		got <- answer{line, err}
+	}()
+	select {
+	case a := <-got:
+		if len(a.line) >= maxTyped {
+			return "", errors.New("the value is too long for a terminal, which cuts long lines: pipe it in instead; nothing was stored")
+		}
+		return a.line, a.err
+	case <-sig:
+		return "", errors.New("interrupted; nothing was stored")
+	}
+}
+
+func readLine(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(io.LimitReader(r, 1<<20)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
 // credentialCmd manages the credential file: init creates the identity,
 // set stores one value read from standard input (never from an argument,
 // which would land in shell history), list prints the references only.
@@ -79,11 +139,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
-		line, err := bufio.NewReader(io.LimitReader(stdin, 1<<20)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
+		value, err := readValue(stdin, stderr, fs.Arg(0))
+		if err != nil {
 			return err
 		}
-		if err := src.Set(fs.Arg(0), strings.TrimRight(line, "\r\n")); err != nil {
+		if err := src.Set(fs.Arg(0), value); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "stored credential %s\n", fs.Arg(0))

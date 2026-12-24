@@ -250,6 +250,56 @@ func TestCredentialSourceIsBuiltOncePerCommand(t *testing.T) {
 	}
 }
 
+// TestCredentialSetReadsPipesAndFiles: input that is not a terminal is read as
+// it is, without a prompt.
+func TestCredentialSetReadsPipesAndFiles(t *testing.T) {
+	dir := t.TempDir()
+	getenv := credEnv(dir)
+	var out, errb bytes.Buffer
+	if err := credentialCmd([]string{"init"}, nil, &out, &errb, getenv); err != nil {
+		t.Fatal(err)
+	}
+	set := func(f *os.File) (string, error) {
+		errb.Reset()
+		if err := credentialCmd([]string{"set", "api_token"}, f, &out, &errb, getenv); err != nil {
+			return "", err
+		}
+		src, _, _ := fileSource(getenv)
+		s, err := src.Get(context.Background(), "api_token")
+		return s.Reveal(), err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	_, _ = w.WriteString("from-a-pipe\n")
+	_ = w.Close()
+	if v, err := set(r); err != nil || v != "from-a-pipe" || errb.Len() != 0 {
+		t.Errorf("pipe: %v, stderr %q", err, errb.String())
+	}
+	p := filepath.Join(dir, "value")
+	if err := os.WriteFile(p, []byte("from-a-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(p) //nolint:gosec // test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if v, err := set(f); err != nil || v != "from-a-file" || errb.Len() != 0 {
+		t.Errorf("file: %v, stderr %q", err, errb.String())
+	}
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = null.Close() }()
+	if _, err := set(null); err == nil || !strings.Contains(err.Error(), "empty credential value") {
+		t.Errorf("empty input: %v", err)
+	}
+}
+
 // TestHTTPDebugLogIsRefused: Go's HTTP/2 debug log contains request headers.
 func TestHTTPDebugLogIsRefused(t *testing.T) {
 	for _, v := range []string{"http2debug=1", "http2debug=2", "madvdontneed=1,http2debug=2", "xhttp2debug=1"} {
