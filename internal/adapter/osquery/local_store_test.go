@@ -401,7 +401,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 	}
 	_ = buf.Close()
 	var disk []byte
-	files, _ := filepath.Glob(filepath.Join(bufDir, "*"))
+	files, _ := filepath.Glob(filepath.Join(bufDir, "*", "*"))
 	for _, f := range files {
 		b, _ := os.ReadFile(f) //nolint:gosec // test buffer directory
 		disk = append(disk, b...)

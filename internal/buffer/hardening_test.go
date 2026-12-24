@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,8 +15,12 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
-// fiveRecords writes obs(0..4) and returns the log path and the size of one
-// record (all five have the same size: their paths differ by one digit).
+// headerSize is the size of a segment's header.
+const headerSize = 188
+
+// fiveRecords writes obs(0..4) and returns the path of the segment and the
+// size of one record (all five have the same size: their paths differ by one
+// digit).
 func fiveRecords(t *testing.T, dir string, k []byte, clk clock.Clock) (string, int64) {
 	t.Helper()
 	b := open(t, dir, k, clk, nil)
@@ -29,15 +32,15 @@ func fiveRecords(t *testing.T, dir string, k []byte, clk clock.Clock) (string, i
 		t.Fatal(err)
 	}
 	_ = b.Close()
-	p := filepath.Join(dir, "buffer.log")
+	p := onlySegment(t, dir)
 	st, err := os.Stat(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Size()%5 != 0 {
+	if (st.Size()-headerSize)%5 != 0 {
 		t.Fatalf("records differ in size (%d bytes for 5)", st.Size())
 	}
-	return p, st.Size() / 5
+	return p, (st.Size() - headerSize) / 5
 }
 
 func patch(t *testing.T, path string, off int64, b []byte) {
@@ -62,7 +65,7 @@ func logTo(buf *bytes.Buffer) func(*buffer.Options) {
 func TestCorruptMiddleRecordIsSkipped(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	p, size := fiveRecords(t, dir, k, clk)
-	patch(t, p, 2*size+30, []byte{0xff, 0x00, 0xff}) // inside record 2's ciphertext
+	patch(t, p, headerSize+2*size+30, []byte{0xff, 0x00, 0xff}) // inside record 2's ciphertext
 
 	var logs bytes.Buffer
 	b := open(t, dir, k, clk, logTo(&logs))
@@ -72,7 +75,7 @@ func TestCorruptMiddleRecordIsSkipped(t *testing.T) {
 	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "records=1") {
 		t.Fatalf("not logged loudly: %s", logs.String())
 	}
-	if st, _ := os.Stat(p); st.Size() != 5*size {
+	if st, _ := os.Stat(p); st.Size() != headerSize+5*size {
 		t.Fatalf("log truncated to %d bytes; the records after the corrupt one must stay", st.Size())
 	}
 	// New records still append after the skipped one, and the replay order holds.
@@ -90,41 +93,45 @@ func TestCorruptMiddleRecordIsSkipped(t *testing.T) {
 	}
 }
 
-// TestCorruptLastRecordIsTruncated: a corrupt record at the end is dropped
-// with the tail, as before.
-func TestCorruptLastRecordIsTruncated(t *testing.T) {
+// TestCorruptLastRecord: one that no longer authenticates at the end costs only
+// itself, and what comes later is not mistaken for it.
+func TestCorruptLastRecord(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	p, size := fiveRecords(t, dir, k, clk)
-	patch(t, p, 4*size+30, []byte{0xff, 0x00, 0xff})
+	patch(t, p, headerSize+4*size+30, []byte{0xff, 0x00, 0xff})
 	b := open(t, dir, k, clk, nil)
 	if b.Depth() != 4 || b.Corrupt() != 1 {
 		t.Fatalf("depth %d, corrupt %d", b.Depth(), b.Corrupt())
 	}
-	if st, _ := os.Stat(p); st.Size() != 4*size {
-		t.Fatalf("size %d, want %d", st.Size(), 4*size)
+	mustEnqueue(t, b, obs(5))
+	_ = b.Close()
+	if b = open(t, dir, k, clk, nil); b.Depth() != 5 || b.Corrupt() != 1 {
+		t.Fatalf("after a restart: depth %d, corrupt %d", b.Depth(), b.Corrupt())
 	}
 }
 
-// TestBrokenFramingKeepsOldBehaviour: a header with an impossible length
-// cannot be skipped; the rest of the log is dropped (as a torn tail is) and
-// the loss is logged as an error.
-func TestBrokenFramingKeepsOldBehaviour(t *testing.T) {
+// TestBrokenFraming: a damaged length cannot be skipped, so the rest of that
+// segment is lost and logged. What is written afterwards, to a new segment, is
+// not.
+func TestBrokenFraming(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	p, size := fiveRecords(t, dir, k, clk)
 	bad := make([]byte, 4)
 	binary.BigEndian.PutUint32(bad, 0xffffffff)
-	patch(t, p, 2*size+8, bad) // record 2's length field
+	patch(t, p, headerSize+2*size, bad) // record 2's length field
 
 	var logs bytes.Buffer
 	b := open(t, dir, k, clk, logTo(&logs))
-	if b.Depth() != 2 {
-		t.Fatalf("depth %d, want 2", b.Depth())
+	if b.Depth() != 2 || b.Corrupt() == 0 || !strings.Contains(logs.String(), "level=ERROR") {
+		t.Fatalf("depth %d, corrupt %d, logged %s", b.Depth(), b.Corrupt(), logs.String())
 	}
-	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "unreadable") {
-		t.Fatalf("not logged loudly: %s", logs.String())
-	}
-	if st, _ := os.Stat(p); st.Size() != 2*size {
-		t.Fatalf("size %d, want %d", st.Size(), 2*size)
+	mustEnqueue(t, b, obs(5), obs(6))
+	_ = b.Close()
+	b = open(t, dir, k, clk, nil)
+	core := newCore(t)
+	flush(t, b, noRetry(core, clk), 0)
+	if got, want := paths(t, core), append(wantPaths(2, 0), wantPaths(2, 5)...); !equal(got, want) {
+		t.Fatalf("replayed %v, want %v", got, want)
 	}
 }
 
@@ -134,7 +141,7 @@ func TestBrokenFramingKeepsOldBehaviour(t *testing.T) {
 func TestFirstRecordCorruptIsNotAWrongKey(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	p, _ := fiveRecords(t, dir, k, clk)
-	patch(t, p, 30, []byte{0xff, 0x00, 0xff})
+	patch(t, p, headerSize+30, []byte{0xff, 0x00, 0xff})
 	b := open(t, dir, k, clk, nil)
 	if b.Depth() != 4 || b.Corrupt() != 1 {
 		t.Fatalf("depth %d, corrupt %d", b.Depth(), b.Corrupt())
@@ -164,8 +171,8 @@ func TestEnqueueRefusesPrivateKeyMaterial(t *testing.T) {
 	if b.Depth() != 0 {
 		t.Fatalf("depth %d after refused calls", b.Depth())
 	}
-	if st, _ := os.Stat(filepath.Join(dir, "buffer.log")); st.Size() != 0 {
-		t.Fatalf("%d bytes written", st.Size())
+	if n := len(content(snapshot(t, dir))); n != 0 {
+		t.Fatalf("%d bytes written", n)
 	}
 }
 
@@ -185,7 +192,7 @@ func TestEnqueueRefusesPrivateKeyMaterialInServedChain(t *testing.T) {
 	if b.Depth() != 0 {
 		t.Fatalf("depth %d after refused call", b.Depth())
 	}
-	if st, _ := os.Stat(filepath.Join(dir, "buffer.log")); st.Size() != 0 {
-		t.Fatalf("%d bytes written", st.Size())
+	if n := len(content(snapshot(t, dir))); n != 0 {
+		t.Fatalf("%d bytes written", n)
 	}
 }

@@ -313,7 +313,7 @@ func TestEnrolLooksAtEveryEntryOfTheStateDirectory(t *testing.T) {
 		// Made between the others, for a file system that lists by age.
 		name := fmt.Sprintf("other-%d", i)
 		dir = stateLayout(t, base, 0o755, "ca.pem", "scope-keys.json", "identity.json", "ct-state.json", "scope-versions.json",
-			name+"/", "buffer.log", "acked.json", "held.log", "held-acked.json", "lost+found/", ".ca.pem.A", ".enrol-check-A")
+			name+"/", "main/", "main.held/", "unreadable/", "lost+found/", ".ca.pem.A", ".enrol-check-A")
 		d, err := os.Open(filepath.Clean(dir))
 		if err != nil {
 			t.Fatal(err)
@@ -361,7 +361,7 @@ func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
 		"volume whose mode was reset, enrolled again":  {mode: volume, entries: []string{"ct-state.json", "scope-versions.json", ".ct-state.json-123"}},
 		"identity moved away in part":                  {mode: image, entries: []string{"ca.pem", "identity.json", "scope-keys.json", ".identity.pem.ABC"}},
 		"probe left by a killed enrol":                 {mode: image, entries: []string{".enrol-check-ABC", "..enrol-check-ABC.DEF"}},
-		"buffer in the directory itself":               {mode: image, entries: []string{"buffer.log", "acked.json", ".acked.json-1", "held.log", "held-acked.json", ".held-acked.json-1"}},
+		"buffer in the directory itself":               {mode: image, entries: []string{"main/", "main.held/", "unreadable/"}},
 		"files named by settings": {
 			mode: image, entries: []string{"buf/", "cursors.json", "ct.json", "versions.json", "c.age", "age.txt", "spool/", "scope.json"},
 			env: map[string]string{
@@ -424,7 +424,7 @@ func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
 func TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay(t *testing.T) {
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
-	dir := stateLayout(t, base, 0o755, "ca.pem/", "buffer.log")
+	dir := stateLayout(t, base, 0o755, "ca.pem/", "main/")
 	_ = enrolKeepsTheCode(t, core, enrolEnv(core, base))
 	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
 		t.Fatalf("the state directory now has mode %v (%v), want 0755", st.Mode().Perm(), err)

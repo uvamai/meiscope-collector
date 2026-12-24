@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,34 +80,53 @@ func wantAtCore(t *testing.T, core *submittest.Core, accepted, duplicates int) {
 	}
 }
 
-func snapshot(t *testing.T, dir string, names ...string) map[string][]byte {
+// snapshot returns the content of the files below dir by their path, or of
+// those in the directories sub.
+func snapshot(t *testing.T, dir string, sub ...string) map[string][]byte {
 	t.Helper()
 	m := map[string][]byte{}
-	for _, n := range names {
-		b, err := os.ReadFile(filepath.Clean(filepath.Join(dir, n)))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
-		m[n] = b
+		if len(sub) > 0 && !slices.Contains(sub, filepath.Base(filepath.Dir(p))) {
+			return nil
+		}
+		m[p], err = os.ReadFile(filepath.Clean(p)) //nolint:gosec // a directory of the test
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	return m
 }
 
-// restore puts files back to a snapshot; one that did not exist is removed.
-func restore(t *testing.T, dir string, m map[string][]byte) {
+func content(m map[string][]byte) []byte { return bytes.Join(slices.Collect(maps.Values(m)), nil) }
+
+// restore puts the files in the directories sub of dir, or all, back to a
+// snapshot; others are removed.
+func restore(t *testing.T, dir string, m map[string][]byte, sub ...string) {
 	t.Helper()
-	for n, b := range m {
-		p := filepath.Join(dir, n)
-		var err error
-		if b == nil {
-			err = os.Remove(p)
-		} else {
-			err = os.WriteFile(p, b, 0o600)
-		}
-		if err != nil && !os.IsNotExist(err) {
+	for p := range snapshot(t, dir, sub...) {
+		if err := os.Remove(p); err != nil {
 			t.Fatal(err)
 		}
 	}
+	for p, b := range m {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, b, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// onlySegment is the path of the one segment below dir.
+func onlySegment(t *testing.T, dir string) string {
+	t.Helper()
+	p, err := filepath.Glob(filepath.Join(dir, "*", "*.seg"))
+	if err != nil || len(p) != 1 {
+		t.Fatalf("segments %v, %v", p, err)
+	}
+	return p[0]
 }
 
 // TestSwitchedOffObservationsAreHeldAndTheRestGoesThrough: in one batch the
@@ -191,10 +213,10 @@ func TestCrashBetweenHoldingAndAcknowledging(t *testing.T) {
 	sub := noRetry(core, clk)
 	b := open(t, dir, k, clk, nil)
 	mustEnqueue(t, b, files(5, 0)...)
-	before := snapshot(t, dir, "buffer.log", "acked.json")
+	before := snapshot(t, dir, "main")
 	flush(t, b, sub, 0)
 	_ = b.Close()
-	restore(t, dir, before)
+	restore(t, dir, before, "main")
 	b = open(t, dir, k, clk, nil)
 	if b.Depth() != 5 || b.Held() != 5 {
 		t.Fatalf("after the crash: depth %d, held %d", b.Depth(), b.Held())
@@ -215,7 +237,7 @@ func TestCrashBeforeTheHoldIsOnDisk(t *testing.T) {
 	sub := noRetry(core, clk)
 	b := open(t, dir, k, clk, nil)
 	mustEnqueue(t, b, files(5, 0)...)
-	before := snapshot(t, dir, buffer.Files()...)
+	before := snapshot(t, dir)
 	flush(t, b, sub, 0)
 	_ = b.Close()
 	restore(t, dir, before)
@@ -238,7 +260,7 @@ func TestCrashDuringRelease(t *testing.T) {
 	b := open(t, dir, k, clk, nil)
 	mustEnqueue(t, b, files(5, 0)...)
 	flush(t, b, sub, 0)
-	before := snapshot(t, dir, buffer.Files()...)
+	before := snapshot(t, dir)
 	core.SetLocalStore(true)
 	release(t, b, sub, 0)
 	_ = b.Close()
@@ -305,7 +327,7 @@ func TestHeldObservationsAreBounded(t *testing.T) {
 	if res := flush(t, b, sub, 10); res.Held != n || b.Held() != n || b.Depth() != 0 {
 		t.Fatalf("flush %+v, held %d of %d", res, b.Held(), n)
 	}
-	size := func() int { return len(snapshot(t, dir, "held.log")["held.log"]) }
+	size := func() int { return len(content(snapshot(t, dir, "main.held"))) }
 	held := size()
 	for i := range 50 {
 		if err := b.Enqueue(context.Background(), files(10, n)); !errors.Is(err, submit.ErrWithheld) {
@@ -316,16 +338,16 @@ func TestHeldObservationsAreBounded(t *testing.T) {
 		flush(t, b, sub, 10)
 	}
 	if got := size(); got != held || got > 2*maxBytes || b.Held() != n || b.Depth() != 0 {
-		t.Fatalf("held.log %d bytes, was %d; held %d, depth %d", got, held, b.Held(), b.Depth())
+		t.Fatalf("%d bytes held, was %d; held %d, depth %d", got, held, b.Held(), b.Depth())
 	}
 	core.SetLocalStore(true)
 	release(t, b, sub, 10)
 	wantAtCore(t, core, n+50, 0)
 }
 
-// TestHeldRecordsAreNotBufferRecords: the two files are encrypted for their
-// own place, so one cannot be passed off as the other, and a wrong key is
-// noticed when only held observations are left.
+// TestHeldRecordsAreNotBufferRecords: a segment says where it belongs, so a
+// held one cannot be passed off as one that waits, and a wrong key is noticed
+// when only held observations are left.
 func TestHeldRecordsAreNotBufferRecords(t *testing.T) {
 	core := newCore(t)
 	core.SetLocalStore(false)
@@ -334,16 +356,17 @@ func TestHeldRecordsAreNotBufferRecords(t *testing.T) {
 	mustEnqueue(t, b, files(2, 0)...)
 	flush(t, b, noRetry(core, clk), 0)
 	_ = b.Close()
-	held := snapshot(t, dir, "held.log")["held.log"]
-	if len(held) == 0 || bytes.Contains(held, []byte("app01")) {
-		t.Fatalf("held.log: %d bytes, or readable", len(held))
+	p := onlySegment(t, dir)
+	held, err := os.ReadFile(filepath.Clean(p))
+	if err != nil || bytes.Contains(held, []byte("app01")) {
+		t.Fatalf("%v, or readable", err)
 	}
 	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
 		t.Fatalf("open with another key: %v", err)
 	}
 	other := t.TempDir()
-	restore(t, other, map[string][]byte{"buffer.log": held})
-	if _, err := buffer.Open(buffer.Options{Dir: other, Key: k, Clock: clk}); err == nil {
-		t.Fatal("held records were accepted as buffer records")
+	restore(t, other, map[string][]byte{filepath.Join(other, "main", filepath.Base(p)): held})
+	if b = open(t, other, k, clk, nil); b.Depth() != 0 || b.Held() != 0 || b.Corrupt() == 0 {
+		t.Fatalf("depth %d, held %d, corrupt %d", b.Depth(), b.Held(), b.Corrupt())
 	}
 }

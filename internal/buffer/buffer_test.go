@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -248,7 +248,7 @@ func TestExpiresAfter72h(t *testing.T) {
 	}
 }
 
-func TestBoundedAndCompacts(t *testing.T) {
+func TestBoundedAndSpaceComesBack(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	b := open(t, dir, k, clk, func(o *buffer.Options) { o.MaxBytes = 4000 })
 	n := 0
@@ -266,17 +266,16 @@ func TestBoundedAndCompacts(t *testing.T) {
 	if err := b.Enqueue(context.Background(), []submit.Observation{obs(1000)}); err != nil {
 		t.Fatalf("enqueue after drain: %v", err)
 	}
-	fi, _ := os.Stat(filepath.Join(dir, "buffer.log"))
-	if fi.Size() > 4000 {
-		t.Fatalf("log is %d bytes, over the bound", fi.Size())
+	if n := len(content(snapshot(t, dir))); n > 4000 {
+		t.Fatalf("%d bytes on disk, over the bound", n)
 	}
 }
 
-func TestCompactionKeepsOrderWithPending(t *testing.T) {
+func TestDeletedSegmentsKeepOrderWithPending(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	core := newCore(t)
 	sub := noRetry(core, clk)
-	mod := func(o *buffer.Options) { o.MaxBytes = 3000 }
+	mod := func(o *buffer.Options) { o.MaxBytes = 6000 }
 	b := open(t, dir, k, clk, mod)
 	var first []submit.Observation
 	for i := 0; i < 6; i++ {
@@ -308,11 +307,11 @@ func TestTornTailAndWrongKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = b.Close()
-	f, err := os.OpenFile(filepath.Join(dir, "buffer.log"), os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // test-only, synthetic value
+	f, err := os.OpenFile(onlySegment(t, dir), os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // test-only, synthetic value
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = f.Write([]byte{0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 'x', 'y'}) // a crash mid-write
+	_, _ = f.Write([]byte{0, 0, 1, 0, 0x38, 0x5f, 0xee, 0x5d, 'x', 'y'}) // a crash mid-write
 	_ = f.Close()
 	b = open(t, dir, k, clk, nil)
 	if b.Depth() != 2 {
@@ -338,15 +337,12 @@ func TestEncryptedAtRest(t *testing.T) {
 	if err := b.Enqueue(context.Background(), []submit.Observation{o}); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := os.ReadFile(filepath.Join(dir, "buffer.log")) //nolint:gosec // test-only, synthetic value
+	raw := content(snapshot(t, dir))
 	if len(raw) == 0 || strings.Contains(string(raw), "plaintext-marker") || strings.Contains(string(raw), "keystore") {
 		t.Fatal("buffer content is readable on disk")
 	}
-	files, _ := filepath.Glob(filepath.Join(dir, "*"))
-	for _, f := range files {
-		if c, _ := os.ReadFile(f); strings.Contains(string(c), string(k)) { //nolint:gosec // test-only
-			t.Fatalf("key written to %s", f)
-		}
+	if bytes.Contains(raw, k) {
+		t.Fatal("key written to disk")
 	}
 	_ = b.Close()
 	if err := b.Enqueue(context.Background(), nil); err == nil {
@@ -438,22 +434,16 @@ func TestRefusedFlushLeavesTheBufferUntouched(t *testing.T) {
 	if err := b.Enqueue(context.Background(), []submit.Observation{obs(0), obs(1), obs(2)}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "buffer.log")))
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := snapshot(t, dir)
 	for range 3 {
 		core.FailNext(http.StatusUnauthorized)
 		if _, err := b.Flush(context.Background(), sub, 2); !submit.IsPermanent(err) {
 			t.Fatalf("flush against a refusing core: %v", err)
 		}
 	}
-	after, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "buffer.log")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.Depth() != 3 || !bytes.Equal(before, after) || len(core.Batches()) != 0 {
-		t.Fatalf("depth %d, buffer changed %t, batches %d", b.Depth(), !bytes.Equal(before, after), len(core.Batches()))
+	same := maps.EqualFunc(before, snapshot(t, dir), bytes.Equal)
+	if b.Depth() != 3 || !same || len(core.Batches()) != 0 {
+		t.Fatalf("depth %d, buffer unchanged %t, batches %d", b.Depth(), same, len(core.Batches()))
 	}
 	res, err := b.Flush(context.Background(), sub, 2)
 	if err != nil || res.Sent != 3 || res.Accepted != 3 || res.Remaining != 0 {
