@@ -628,6 +628,10 @@ func TestFeatureSwitchesOff(t *testing.T) {
 			if !strings.Contains(h.logs.String(), c.env) {
 				t.Errorf("log does not name %s: %s", c.env, h.logs.String())
 			}
+			// For store observations the core's own switch comes first (C44-E3).
+			if got, want := strings.Contains(h.logs.String(), "only after the core's own switch, also named "+adapter.EnvLocalStoreV1+", is on"), c.env == adapter.EnvLocalStoreV1; got != want {
+				t.Errorf("log names the core's switch: %t, want %t: %s", got, want, h.logs.String())
+			}
 			clean(t, res, h.logs.String())
 		})
 	}

@@ -27,6 +27,24 @@ func TestAdapterRunFlagOffSendsNothingAndSaysSo(t *testing.T) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
 	}
+	// Both messages, the command's and the adapter's, tell the operator that
+	// the core's own switch comes first and what happens otherwise (Sentinel
+	// C44-E3 on collector #44).
+	told := 0
+	for _, line := range strings.Split(log, "\n") {
+		if !strings.Contains(line, "MEISCOPE_FEATURE_LOCAL_STORE_V1 is off") {
+			continue
+		}
+		told++
+		for _, want := range []string{"only after the core's own switch, also named MEISCOPE_FEATURE_LOCAL_STORE_V1, is on", "the core rejects every store and file observation", "does not send it again"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("message lacks %q:\n%s", want, line)
+			}
+		}
+	}
+	if told != 2 {
+		t.Errorf("%d messages say that the switch is off, want the command's and the adapter's:\n%s", told, log)
+	}
 	var bad bytes.Buffer
 	if err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &bad, envOf(map[string]string{"MEISCOPE_FEATURE_LOCAL_STORE_V1": "maybe"}), adapterTestDeps(nil)); err == nil {
 		t.Fatal("a bad feature flag was accepted")

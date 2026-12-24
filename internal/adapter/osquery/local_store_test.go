@@ -253,6 +253,10 @@ func TestFeatureFlag(t *testing.T) {
 			if !strings.Contains(logs.String(), adapter.EnvLocalStoreV1) || !strings.Contains(logs.String(), "skipped_feature_disabled") {
 				t.Errorf("the skip is not logged:\n%s", logs.String())
 			}
+			// The core's own switch comes first, or it rejects them (C44-E3).
+			if !strings.Contains(logs.String(), "only after the core's own switch, also named MEISCOPE_FEATURE_LOCAL_STORE_V1, is on") {
+				t.Errorf("the log does not name the core's own switch:\n%s", logs.String())
+			}
 			if res.Cursor != "" {
 				t.Errorf("the cursor advanced with the feature off: %q", res.Cursor)
 			}
