@@ -79,12 +79,13 @@ type Env struct {
 	Features Features
 }
 
-// Features are switches for behaviour the core has not adopted yet. They
-// default to off: the collector never sends what the core's current contract
+// Features are switches for behaviour that not every core accepts. They
+// default to off: the collector never sends what an older core's contract
 // would reject.
 type Features struct {
 	// LocalStoreV1 enables store and file targets and adapter evidence
-	// (proposed contract 0.5.0). Environment: MEISCOPE_FEATURE_LOCAL_STORE_V1.
+	// (proposed in 0.5.0, accepted by a core with contract 0.9.0 or later).
+	// Environment: MEISCOPE_FEATURE_LOCAL_STORE_V1.
 	LocalStoreV1 bool
 	// CloudResourceV1 enables cloud_resource targets and the adapter
 	// evidence fields of the proposed contract 0.10.0 (cloud adapters).

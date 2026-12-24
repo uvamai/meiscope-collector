@@ -259,7 +259,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return err
 	}
 	if !feats.LocalStoreV1 {
-		log.Warn(adapter.EnvLocalStoreV1 + " is off: store and file observations (osquery) are counted and logged but not sent, because the core has not adopted them yet")
+		log.Warn(adapter.EnvLocalStoreV1 + " is off: store and file observations (osquery) are counted and logged but not sent; a core with contract 0.9.0 or later accepts them, set it to true for one")
 	}
 	env := adapter.Env{HTTP: hc, Creds: creds, Clock: deps.clk, Log: log, Features: feats}
 

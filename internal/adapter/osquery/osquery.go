@@ -144,7 +144,7 @@ func (a *Adapter) logStats(mode string, st stats) {
 			StatSkippedLimit, st[statRootKey(id, StatSkippedLimit)])
 	}
 	if st[StatSkippedFeatureDisabled] > 0 {
-		a.env.Log.Warn("osquery observations were not sent because "+adapter.EnvLocalStoreV1+" is off; the core has not adopted store and file observations yet, and the cursor was not advanced",
+		a.env.Log.Warn("osquery observations were not sent because "+adapter.EnvLocalStoreV1+" is off (a core with contract 0.9.0 or later accepts store and file observations: set it to true for one), and the cursor was not advanced",
 			"mode", mode, "skipped_feature_disabled", st[StatSkippedFeatureDisabled])
 	}
 }
