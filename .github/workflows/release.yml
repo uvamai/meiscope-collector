@@ -129,6 +129,8 @@ jobs:
           output-file: release/meiscope-collector.cdx.json
           upload-artifact: false
           upload-release-assets: false
+      - name: Licence files
+        run: cp LICENSE NOTICE THIRD-PARTY-NOTICES release/
       - name: Checksums
         working-directory: release
         run: sha256sum * > SHA256SUMS
