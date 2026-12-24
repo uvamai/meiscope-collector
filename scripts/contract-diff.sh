@@ -57,8 +57,10 @@ else
 fi
 
 echo "--- proposal check: the core's file against the adopted 0.5.0 proposal (core 0.9.0 took it)"
-if oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" --fail-on ERR >/dev/null 2>&1; then
-  echo "PROPOSAL: the core's file breaks nothing the adopted proposal defines"
+# WARN: oasdiff rates a removed request property (a field the collector sends
+# and a closed object of the core then refuses) as a warning only.
+if oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" --fail-on WARN >/dev/null 2>&1; then
+  echo "PROPOSAL: the core's file drops and narrows nothing the adopted proposal defines (an object that became closed is not reported here: TestAdoptedFieldsAreReviewed checks that once the file is vendored)"
 else
   echo "PROPOSAL: the core's file breaks what the adopted proposal defines (store and file targets, adapter evidence):"
   oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" || true

@@ -79,7 +79,10 @@ network endpoints, so the osquery adapter needs the target kinds `store` and
 open, with no `additionalProperties: false`), and the core adopted them in
 its 0.9.0 contract. `task contract:proposal` now runs oasdiff from that
 proposal to the vendored contract and fails if the core's contract drops or
-narrows anything the proposal defines.
+narrows anything the proposal defines, a removed field included. oasdiff does
+not report an object that becomes closed (`additionalProperties: false`);
+`TestAdoptedFieldsAreReviewed` in `internal/submit/contract_test.go` fails on
+that once the file is vendored.
 
 **A core older than 0.9.0 rejects these fields.** The core's ingest refuses
 unknown fields (`additionalProperties: false` on Observation, Target and
