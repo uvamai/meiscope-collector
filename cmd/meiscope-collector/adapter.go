@@ -303,6 +303,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return err
 	}
 	for {
+		reloadExpired(store, deps.clk, log)
 		err := adapterCycle(ctx, env, instances, cursors, sub, buf, stdout, log)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {

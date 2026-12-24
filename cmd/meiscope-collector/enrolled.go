@@ -142,6 +142,29 @@ func renewedSince(store *identity.Store, log *slog.Logger) bool {
 	return ok
 }
 
+// reloadExpired is called by adapter run and ct-poll before each cycle. Once
+// the certificate in use has expired the TLS handshake fails, so the core
+// never answers the 401 that renewedSince waits for, and a long-lived
+// command would fail every cycle although the service has renewed the
+// certificate (Sentinel C44-6). It reads the identity again then; Reload
+// takes only a later certificate of the same collector and core. With none
+// on disk the command goes on as it is and looks again before its next cycle.
+func reloadExpired(store *identity.Store, clk clock.Clock, log *slog.Logger) {
+	if store == nil || clk.Now().Before(store.NotAfter()) {
+		return
+	}
+	expired := store.NotAfter()
+	ok, err := store.Reload()
+	switch {
+	case err != nil:
+		log.Warn("the collector certificate has expired and the identity could not be read again", "not_after", expired, "error", err)
+	case ok:
+		log.Info("the certificate this command held has expired; the service has renewed it since: going on with the renewed one", "expired", expired, "not_after", store.NotAfter())
+	default:
+		log.Warn("the collector certificate has expired and no renewed one is in the state directory: the core will refuse the connection", "not_after", expired)
+	}
+}
+
 // enrolledDeps are the injectable parts of an enrolled run (tests replace them).
 type enrolledDeps struct {
 	clk clock.Clock

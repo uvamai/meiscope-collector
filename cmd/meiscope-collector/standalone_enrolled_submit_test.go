@@ -15,6 +15,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -658,4 +659,111 @@ func TestEnrolledCTPollOnceDoesNotReload(t *testing.T) {
 	var out, errb bytes.Buffer
 	err := ctPollCmd(context.Background(), nil, &out, &errb, getenv, deps)
 	f.wantNoReload(t, clk, submit.OwnedDomainsPath, errb.String(), err)
+}
+
+// expireAfterARenewal has the service renew, and then the certificate that a
+// command started before it holds expire (the renewed one is still valid).
+func (f *enrolledFixture) expireAfterARenewal(t *testing.T) {
+	t.Helper()
+	old, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renewOnDisk(t)
+	clk := f.clk.(*clock.Fake)
+	clk.Advance(old.NotAfter().Add(time.Minute).Sub(clk.Now()))
+	renewed, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !clk.Now().Before(renewed.NotAfter()) {
+		t.Fatal("the renewed certificate has expired too: the test proves nothing")
+	}
+	f.core.DropConnections()
+}
+
+// TestEnrolledEveryTakesTheRenewalAfterExpiry: when the certificate a
+// long-lived command started with has expired, the TLS handshake fails, so
+// there is no 401 to react to. The command takes the service's renewal from
+// disk before its next cycle and goes on (Sentinel C44-6).
+func TestEnrolledEveryTakesTheRenewalAfterExpiry(t *testing.T) {
+	for name, c := range map[string]struct {
+		path string
+		run  func(ctx context.Context, f *enrolledFixture, clk clock.Clock, errb *bytes.Buffer) error
+	}{
+		"adapter run": {submit.ObservationsPath, func(ctx context.Context, f *enrolledFixture, clk clock.Clock, errb *bytes.Buffer) error {
+			// The first cycle's submission fails (503), so that the second has something to send.
+			f.core.Fail(submit.ObservationsPath, http.StatusServiceUnavailable)
+			deps := adapterTestDeps(nil)
+			deps.clk = clk
+			env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+			return adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &bytes.Buffer{}, errb, env, deps)
+		}},
+		"ct-poll": {submit.OwnedDomainsPath, func(ctx context.Context, f *enrolledFixture, clk clock.Clock, errb *bytes.Buffer) error {
+			f.core.Submit.SetDomains("owned.example")
+			deps := testDeps(nil)
+			deps.clk = clk
+			env := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+			return ctPollCmd(ctx, []string{"--every", "24h"}, &bytes.Buffer{}, errb, env, deps)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSubmitFixture(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			before := 0
+			clk := &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+				switch n {
+				case 1:
+					before = f.core.Requests(c.path)
+					f.core.Fail(c.path, 0)
+					f.expireAfterARenewal(t)
+				case 3:
+					cancel()
+				}
+			}}
+			var errb bytes.Buffer
+			if err := c.run(ctx, f, clk, &errb); err != nil {
+				t.Fatalf("%s --every stopped: %v\n%s", name, err, errb.String())
+			}
+			serials := f.core.SerialsFor(c.path)
+			if before == 0 || len(serials) <= before {
+				t.Fatalf("%d requests before the expiry, %d after it:\n%s", before, len(serials)-before, errb.String())
+			}
+			if serials[before] == serials[0] {
+				t.Fatalf("certificate serials %q: want the renewed one from request %d on", serials, before+1)
+			}
+		})
+	}
+}
+
+// TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal: with no renewal on
+// disk an expired certificate changes nothing: ct-poll --every goes on, says
+// why its cycles fail, and never reaches the core.
+func TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deps := testDeps(nil)
+	deps.clk = &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+		switch n {
+		case 1:
+			f.clk.(*clock.Fake).Advance(31 * 24 * time.Hour)
+			f.core.DropConnections()
+		case 3:
+			cancel()
+		}
+	}}
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
+		t.Fatalf("ct-poll --every stopped: %v", err)
+	}
+	if n := strings.Count(errb.String(), "the collector certificate has expired and no renewed one is in the state directory"); n != 2 {
+		t.Fatalf("the expiry is logged %d times over 2 cycles:\n%s", n, errb.String())
+	}
+	if n := f.core.Requests(submit.OwnedDomainsPath); n != 1 {
+		t.Fatalf("%d owned-domain requests, want only the one before the expiry", n)
+	}
 }

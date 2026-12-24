@@ -139,6 +139,11 @@ func (c *Core) Now() time.Time {
 	return now()
 }
 
+// DropConnections closes every connection to the core, as its idle timeout
+// does between two calls that are hours apart: the next call needs a new
+// handshake, which a fake clock alone does not bring about.
+func (c *Core) DropConnections() { c.srv.CloseClientConnections() }
+
 // FailNext makes the next len(statuses) requests on path answer with these
 // statuses (a problem body), one each, before anything else is checked.
 func (c *Core) FailNext(path string, statuses ...int) {

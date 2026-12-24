@@ -96,6 +96,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, *out, stdout, log)
 	}
 	for {
+		reloadExpired(store, deps.clk, log)
 		err := poll(ctx)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {
