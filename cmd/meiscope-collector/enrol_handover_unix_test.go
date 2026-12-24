@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -21,8 +22,8 @@ const envTestEnrolBase = "MEISCOPE_TEST_ENROL_BASE"
 
 // enrolKeepsTheCode runs enrol on the state directory base/state and fails
 // unless it stops, says that the code was not used, and asked the core
-// nothing.
-func enrolKeepsTheCode(t *testing.T, core *enroltest.Core, getenv func(string) string) {
+// nothing. It returns the error.
+func enrolKeepsTheCode(t *testing.T, core *enroltest.Core, getenv func(string) string) error {
 	t.Helper()
 	_, errOut, err := runEnrol(t, getenv, "", "--token", "mse1_handover_check")
 	if err == nil || !strings.Contains(err.Error(), "The enrolment code was not used") {
@@ -31,6 +32,7 @@ func enrolKeepsTheCode(t *testing.T, core *enroltest.Core, getenv func(string) s
 	if n := core.Requests(enrol.EnrolPath); n != 0 {
 		t.Fatalf("the core was asked %d times: the code was spent", n)
 	}
+	return err
 }
 
 // enrolWithoutCapability runs the calling test again as root without one
@@ -40,7 +42,7 @@ func enrolWithoutCapability(t *testing.T, capability string, mode os.FileMode) {
 	t.Helper()
 	if base := os.Getenv(envTestEnrolBase); base != "" {
 		core := enroltest.NewCore(t)
-		enrolKeepsTheCode(t, core, enrolEnv(core, base))
+		_ = enrolKeepsTheCode(t, core, enrolEnv(core, base))
 		return
 	}
 	if os.Geteuid() != 0 {
@@ -115,7 +117,7 @@ func TestEnrolWithoutRootKeepsTheCode(t *testing.T) {
 			}
 			return own(k)
 		}
-		enrolKeepsTheCode(t, core, getenv)
+		_ = enrolKeepsTheCode(t, core, getenv)
 		if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // a directory needs x
 			t.Fatal(err)
 		}
@@ -131,7 +133,7 @@ func TestEnrolWithoutRootKeepsTheCode(t *testing.T) {
 		}
 		core := enroltest.NewCore(t)
 		own := enrolEnv(core, t.TempDir())
-		enrolKeepsTheCode(t, core, func(k string) string {
+		_ = enrolKeepsTheCode(t, core, func(k string) string {
 			if k == envStateDir {
 				return dir
 			}
@@ -167,7 +169,7 @@ func TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten(t *testing.T) {
 	}
 	func() {
 		defer restore()
-		enrolKeepsTheCode(t, core, getenv)
+		_ = enrolKeepsTheCode(t, core, getenv)
 	}()
 	if ents, err := os.ReadDir(filepath.Join(base, "state")); err != nil || len(ents) != 0 {
 		t.Fatalf("enrol left %v in the state directory (%v)", ents, err)
@@ -175,4 +177,150 @@ func TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten(t *testing.T) {
 	if _, errOut, err := runEnrol(t, getenv, "", "--token", "mse1_handover_check"); err != nil {
 		t.Fatalf("the same code afterwards: %v (%s)", err, errOut)
 	}
+}
+
+// stateLayout makes base/state with the given entries (a trailing slash
+// makes a directory) and mode.
+func stateLayout(t *testing.T, base string, mode os.FileMode, entries ...string) string {
+	t.Helper()
+	dir := filepath.Join(base, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		var err error
+		if strings.HasSuffix(e, "/") {
+			err = os.MkdirAll(filepath.Join(dir, e), 0o700)
+		} else {
+			err = os.WriteFile(filepath.Join(dir, e), []byte("x"), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestEnrolRefusesASharedStateDirectory: MEISCOPE_STATE_DIR set by mistake
+// to a directory that other programs use. enrol would make it 0700, which as
+// root breaks the host, so it stops before that and keeps the code (Sentinel
+// C44-D2 on collector #44).
+func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
+	for name, c := range map[string]struct {
+		mode    os.FileMode
+		entries []string
+	}{
+		"like /tmp":                     {0o777 | os.ModeSticky, []string{"systemd-private-1/", "x.sock"}},
+		"like an empty /tmp":            {0o777 | os.ModeSticky, nil},
+		"like /var/lib":                 {0o755, []string{"dpkg/", "systemd/", "meiscope-collector/"}},
+		"one foreign entry among ours":  {0o755, []string{"ct-state.json", "lost+found/", "postgresql/"}},
+		"owner-only but sticky":         {0o700 | os.ModeSticky, nil},
+		"a name that only starts alike": {0o755, []string{"ca.pem.d/"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			core := enroltest.NewCore(t)
+			base := t.TempDir()
+			dir := stateLayout(t, base, c.mode, c.entries...)
+			before, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = enrolKeepsTheCode(t, core, enrolEnv(core, base))
+			for _, want := range []string{dir, "MEISCOPE_STATE_DIR", "chmod 700"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+			after, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Mode() != before.Mode() || after.Mode()&(os.ModePerm|os.ModeSticky) != c.mode {
+				t.Errorf("mode %v, was %v", after.Mode(), before.Mode())
+			}
+			if ents, err := os.ReadDir(dir); err != nil || len(ents) != len(c.entries) {
+				t.Errorf("the directory now holds %v (%v)", ents, err)
+			}
+		})
+	}
+}
+
+// TestEnrolAcceptsEveryStateDirectoryLayout: what a state directory may look
+// like before enrolment in each supported install is never taken for a
+// shared directory, and nothing in it is lost.
+func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
+	const dirMode, image, volume = 0o700, 0o755, 0o775 | os.ModeSetgid
+	for name, c := range map[string]struct {
+		mode    os.FileMode
+		entries []string
+		env     map[string]string // setting -> entry of the state directory
+		link    bool
+	}{
+		"systemd, started before enrolment":            {mode: dirMode, link: true},
+		"systemd, enrolled again, a buffer kept there": {mode: dirMode, link: true, entries: []string{"ct-state.json", "scope-versions.json", "my-buffer/"}},
+		"owner-only, any content":                      {mode: dirMode, entries: []string{"notes.txt"}},
+		"container image directory or new volume":      {mode: image},
+		"new file system":                              {mode: image, entries: []string{"lost+found/"}},
+		"Kubernetes fsGroup volume":                    {mode: volume, entries: []string{"lost+found/"}},
+		"volume whose mode was reset, enrolled again":  {mode: volume, entries: []string{"ct-state.json", "scope-versions.json", ".ct-state.json-123"}},
+		"identity moved away in part":                  {mode: image, entries: []string{"ca.pem", "identity.json", "scope-keys.json", ".identity.pem.ABC"}},
+		"probe left by a killed enrol":                 {mode: image, entries: []string{".enrol-check-ABC", "..enrol-check-ABC.DEF"}},
+		"buffer in the directory itself":               {mode: image, entries: []string{"buffer.log", "acked.json", ".acked.json-1"}},
+		"files named by settings": {
+			mode: image, entries: []string{"buf/", "cursors.json", "ct.json", "versions.json", "c.age", "age.txt", "spool/", "scope.json"},
+			env: map[string]string{
+				"MEISCOPE_BUFFER_DIR": "buf", "MEISCOPE_ADAPTER_STATE_FILE": "cursors.json", "MEISCOPE_CT_STATE_FILE": "ct.json",
+				envScopeState: "versions.json", envCredentialFile: "c.age", envCredentialKey: "age.txt", "MEISCOPE_RECEIVER_DIR": "spool/push", envScopeFile: "scope.json",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			core := enroltest.NewCore(t)
+			base := t.TempDir()
+			dir := stateLayout(t, base, c.mode, c.entries...)
+			if c.link { // state -> private/state
+				if err := errors.Join(os.Mkdir(filepath.Join(base, "private"), 0o700), os.Rename(dir, filepath.Join(base, "private", "state")),
+					os.Symlink("private/state", dir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			own := enrolEnv(core, base)
+			_, errOut, err := runEnrol(t, func(k string) string {
+				if e, ok := c.env[k]; ok {
+					return filepath.Join(dir, e)
+				}
+				return own(k)
+			}, "", "--token", "mse1_layout")
+			if err != nil {
+				t.Fatalf("enrol: %v (%s)", err, errOut)
+			}
+			if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
+				t.Errorf("state directory %v (%v), want 0700", st.Mode(), err)
+			}
+			for _, e := range c.entries {
+				if _, err := os.Stat(filepath.Join(dir, e)); err != nil {
+					t.Errorf("%s is gone: %v", e, err)
+				}
+			}
+		})
+	}
+	t.Run("the token and the CA bundle are in it", func(t *testing.T) {
+		core := enroltest.NewCore(t)
+		base := t.TempDir()
+		dir := stateLayout(t, base, image, "code")
+		if err := os.WriteFile(filepath.Join(dir, "code"), []byte("mse1_layout_file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		own := enrolEnv(core, base)
+		if err := os.Rename(own(envCABundle), filepath.Join(dir, "core-ca.pem")); err != nil {
+			t.Fatal(err)
+		}
+		_, errOut, err := runEnrol(t, own, "", "--token-file", filepath.Join(dir, "code"), "--ca-bundle", filepath.Join(dir, "core-ca.pem"))
+		if err != nil {
+			t.Fatalf("enrol: %v (%s)", err, errOut)
+		}
+	})
 }

@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,10 @@ const (
 	scopeKeysFile = "scope-keys.json" // the pinned scope-signing keys
 	metaFile      = "identity.json"   // collector id and core URL
 )
+
+// identityNames are the files Save writes, in that order: identity.pem last,
+// because its rename makes the new key and certificate current together.
+var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
 
 // DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
 const DefaultDir = "/var/lib/meiscope-collector"
@@ -187,7 +192,7 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	if err != nil {
 		return nil, err
 	}
-	root, own, err := openStateDir(dir)
+	root, own, err := openStateDir(dir, nil)
 	if err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
@@ -200,10 +205,11 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 }
 
 // openStateDir opens dir for writing an identity into it: it creates dir
-// (0700) if needed and makes it owner-only. It also returns the user the
+// (0700) if needed and makes it owner-only. vet, when not nil, can refuse the
+// opened directory before its mode is changed. It also returns the user the
 // files are given to, nil when they stay with the caller. The caller closes
 // the handle.
-func openStateDir(dir string) (*os.Root, *owner, error) {
+func openStateDir(dir string, vet func(*os.Root) error) (*os.Root, *owner, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, err
 	}
@@ -218,6 +224,12 @@ func openStateDir(dir string) (*os.Root, *owner, error) {
 		return nil, nil, err
 	}
 	opened(root)
+	if vet != nil {
+		if err := vet(root); err != nil {
+			_ = root.Close()
+			return nil, nil, err
+		}
+	}
 	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
 		_ = root.Close()
 		return nil, nil, err
@@ -232,6 +244,9 @@ func openStateDir(dir string) (*os.Root, *owner, error) {
 	return root, own, nil
 }
 
+// probePrefix starts the name of the file CheckHandOver writes.
+const probePrefix = ".enrol-check-"
+
 // probeSize is more than the identity files take together.
 const probeSize = 32 << 10
 
@@ -241,13 +256,22 @@ const probeSize = 32 << 10
 // mode 0700), then writes one file of zeros there with the steps Save uses,
 // the hand-over to the directory's owner included, and removes it. It is a
 // check, not a guarantee: Save takes every step again.
-func CheckHandOver(dir string) error {
-	root, own, err := openStateDir(dir)
+//
+// Making a directory owner-only locks everybody else out of it, so one that
+// seems to be shared is refused first and left as it is (notShared). ours
+// names what the collector may already keep in dir besides the identity.
+// Save has no such check: a renewal must go on working in a directory that
+// is in use already.
+func CheckHandOver(dir string, ours ...string) error {
+	root, own, err := openStateDir(dir, func(r *os.Root) error { return notShared(r, ours) })
+	if errors.Is(err, errShared) {
+		return fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
+	}
 	if err != nil {
 		return cannotKeep(dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	name := ".enrol-check-" + rand.Text()
+	name := probePrefix + rand.Text()
 	if err := writeAtomic(root, name, make([]byte, probeSize), 0o600, own); err != nil {
 		if errors.Is(err, errHandOver) {
 			return fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
@@ -256,6 +280,49 @@ func CheckHandOver(dir string) error {
 	}
 	if err := root.Remove(name); err != nil {
 		return cannotKeep(dir, err)
+	}
+	return nil
+}
+
+// errShared marks a directory that enrol does not take for the collector's.
+var errShared = errors.New("seems to be used by others too")
+
+// notShared refuses a directory that other programs seem to use, such as
+// /tmp or /var/lib: one with the sticky bit, or one that is not owner-only
+// yet and holds an entry that is neither the collector's (the identity
+// files, ours, and temporary files of either) nor lost+found, which a new
+// file system has.
+func notShared(root *os.Root, ours []string) error {
+	if runtime.GOOS == "windows" {
+		return nil // no mode bits: nothing is made owner-only there
+	}
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	st, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Mode()&fs.ModeSticky != 0 {
+		return fmt.Errorf("%w (its mode is %v, with the sticky bit)", errShared, st.Mode())
+	}
+	if st.Mode().Perm() == 0o700 {
+		return nil
+	}
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	known := append([]string{"lost+found"}, identityNames...)
+	known = append(known, ours...)
+	for _, n := range names {
+		if !slices.ContainsFunc(known, func(k string) bool {
+			return n == k || strings.HasPrefix(n, "."+k+".") || strings.HasPrefix(n, "."+k+"-")
+		}) && !strings.HasPrefix(strings.TrimLeft(n, "."), strings.TrimLeft(probePrefix, ".")) {
+			return fmt.Errorf("%w (its mode is %v and it holds %q)", errShared, st.Mode(), n)
+		}
 	}
 	return nil
 }
@@ -291,18 +358,15 @@ func (s *Store) write(root *os.Root, core string, key crypto.Signer, cred Creden
 	if err != nil {
 		return err
 	}
-	for _, f := range []struct {
-		name string
-		data []byte
-		perm fs.FileMode
-	}{
+	data := map[string][]byte{
+		caFile:        []byte(cred.CABundle),
+		scopeKeysFile: append(keys, '\n'),
+		metaFile:      append(m, '\n'),
+		identityFile:  idPEM,
+	}
+	for _, name := range identityNames {
 		// Owner-only: Load refuses files other users can change.
-		{caFile, []byte(cred.CABundle), 0o600},
-		{scopeKeysFile, append(keys, '\n'), 0o600},
-		{metaFile, append(m, '\n'), 0o600},
-		{identityFile, idPEM, 0o600},
-	} {
-		if err := writeAtomic(root, f.name, f.data, f.perm, own); err != nil {
+		if err := writeAtomic(root, name, data[name], 0o600, own); err != nil {
 			return err
 		}
 	}
