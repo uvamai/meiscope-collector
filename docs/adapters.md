@@ -160,7 +160,7 @@ when the core answers 401 or its own has expired (docs/install.md).
 | Variable | Meaning |
 |---|---|
 | `MEISCOPE_CORE_URL` | https URL of the core |
-| `MEISCOPE_FEATURE_LOCAL_STORE_V1` | `true` enables store and file observations; default off. Set it only after the core's own switch for them is on (contract 0.9.0 or later, off by default there too): until then the core rejects each one and it is not sent again ([osquery.md](osquery.md)) |
+| `MEISCOPE_FEATURE_LOCAL_STORE_V1` | `true` enables store and file observations; default off. Set it only after the core's own switch for them is on (contract 0.9.0 or later, off by default there too): until then the core rejects each one, and the collector keeps it or reads it again and sends it once that switch is on ([below](#when-the-core-has-store-and-file-observations-switched-off)) |
 | `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1` | `true` enables cloud_resource observations (proposed contract 0.11.0); default off |
 | `MEISCOPE_CREDENTIAL_FILE`, `MEISCOPE_CREDENTIAL_KEY_FILE` | the age-encrypted credential file and the collector's identity file |
 | `MEISCOPE_BUFFER_DIR` | directory of the local buffer |

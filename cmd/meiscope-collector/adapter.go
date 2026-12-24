@@ -205,7 +205,7 @@ type coreSwitch struct {
 func (c *coreSwitch) set(off bool) {
 	switch {
 	case off && !c.off:
-		c.log.Warn("the core has store and file observations switched off (" + submit.LocalStoreDisabled + "): they are kept, not lost, and sent once its switch is on; everything else is sent as usual")
+		c.log.Warn("the core has store and file observations switched off (" + submit.LocalStoreDisabled + "): with MEISCOPE_BUFFER_DIR the rejected ones are kept there, all others are read again from their source; they are sent once its switch is on; everything else is sent as usual")
 	case !off && c.off:
 		c.log.Info("the core no longer has store and file observations switched off: the ones kept for it are sent")
 	}

@@ -202,7 +202,10 @@ func TestCoreSwitchWithNewDataWhileHeld(t *testing.T) {
 	core := s.core.Submit
 	core.SetLocalStore(false)
 	log := s.run(t)
-	for _, want := range []string{switchedOff, "buffer_depth=0 buffer_held=125"} {
+	for _, want := range []string{
+		switchedOff, "buffer_depth=0 buffer_held=125",
+		"with MEISCOPE_BUFFER_DIR the rejected ones are kept there, all others are read again from their source; they are sent once its switch is on",
+	} {
 		if strings.Count(log, want) != 1 {
 			t.Fatalf("%q not logged once:\n%s", want, log)
 		}
