@@ -43,8 +43,12 @@ const (
 	metaFile      = "identity.json"   // collector id and core URL
 )
 
-// identityNames are the files Save writes, in that order: identity.pem last,
-// because its rename makes the new key and certificate current together.
+// identityNames are the files Save and Replace write, in that order:
+// identity.pem last, because its rename makes the new key and certificate
+// current together. Reload in another process takes the four files as soon as
+// it sees a later certificate, and only then: a file written after
+// identity.pem could be missed, and a scope-signing key that the core has
+// retired would stay trusted (Sentinel C44-E1 on collector #44).
 var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
 
 // DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
@@ -364,17 +368,13 @@ func (s *Store) write(root *os.Root, core string, key crypto.Signer, cred Creden
 	if err != nil {
 		return err
 	}
-	data := map[string][]byte{
+	if err := writeFiles(root, map[string][]byte{
 		caFile:        []byte(cred.CABundle),
 		scopeKeysFile: append(keys, '\n'),
 		metaFile:      append(m, '\n'),
 		identityFile:  idPEM,
-	}
-	for _, name := range identityNames {
-		// Owner-only: Load refuses files other users can change.
-		if err := writeAtomic(root, name, data[name], 0o600, own); err != nil {
-			return err
-		}
+	}, own); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -382,6 +382,24 @@ func (s *Store) write(root *os.Root, core string, key crypto.Signer, cred Creden
 	s.id, s.core = cred.CollectorID, core
 	s.cert, s.roots = p.cert, p.roots
 	s.keys = append([]ScopeSigningKey(nil), cred.ScopeSigningKeys...)
+	return nil
+}
+
+// writeFiles writes the identity files, data by name, in the order of
+// identityNames. A name without content is an error, and then no file is
+// written: an empty file must never replace a good one.
+func writeFiles(root *os.Root, data map[string][]byte, own *owner) error {
+	for _, name := range identityNames {
+		if len(data[name]) == 0 {
+			return fmt.Errorf("write %s: no content for it; nothing was written", name)
+		}
+	}
+	for _, name := range identityNames {
+		// Owner-only: Load refuses files other users can change.
+		if err := writeAtomic(root, name, data[name], 0o600, own); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

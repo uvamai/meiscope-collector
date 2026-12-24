@@ -39,3 +39,14 @@ func OnOpen(f func(root *os.Root)) (restore func()) {
 	}
 	return func() { opened = prev }
 }
+
+// WriteFiles writes the identity files into dir as Save and Replace do, with
+// the content of data by name.
+func WriteFiles(dir string, data map[string][]byte) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return writeFiles(root, data, nil)
+}
