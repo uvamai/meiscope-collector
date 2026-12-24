@@ -30,7 +30,7 @@ func TestSecretNeverPrintsWhereverItIsHeld(t *testing.T) {
 	s := NewSecret(value)
 	h := holder{name: "n", s: s, p: &s, list: []Secret{s}, m: map[string]Secret{"k": s}, any: s}
 	// The value as text, in hex, and as the list of its bytes.
-	leaks := []string{value, fmt.Sprintf("%x", value), fmt.Sprintf("%X", value), strings.Trim(fmt.Sprint([]byte(value)), "[]")}
+	leaks := []string{value, fmt.Sprintf("%x", value), fmt.Sprintf("%X", value), strings.Trim(fmt.Sprintf("%d", []byte(value)), "[]")}
 	check := func(what, out string) {
 		t.Helper()
 		for _, l := range leaks {
