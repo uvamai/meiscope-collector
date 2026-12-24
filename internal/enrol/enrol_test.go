@@ -228,6 +228,7 @@ func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
 		"https://core.example/%zz?hidden=marker-value",
 		"http://core.example/collector?hidden=marker-value",
 		"marker-value:hidden@core.example",
+		"https://ops:marker-value",
 	} {
 		_, err := enrol.New(raw, core.Client(), "")
 		if err == nil {

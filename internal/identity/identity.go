@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,14 @@ const (
 	scopeKeysFile = "scope-keys.json" // the pinned scope-signing keys
 	metaFile      = "identity.json"   // collector id and core URL
 )
+
+// identityNames are the files Save and Replace write, in that order:
+// identity.pem last, because its rename makes the new key and certificate
+// current together. Reload in another process takes the four files as soon as
+// it sees a later certificate, and only then: a file written after
+// identity.pem could be missed, and a scope-signing key that the core has
+// retired would stay trusted (Sentinel C44-E1 on collector #44).
+var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
 
 // DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
 const DefaultDir = "/var/lib/meiscope-collector"
@@ -187,35 +196,189 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("state directory: %w", err)
-	}
-	// One handle on the directory for everything that follows: the owner is
-	// read from it and every file is created, handed over and renamed through
-	// it. A directory that another user swaps for a link after this point is
-	// not followed: root keeps writing into the directory it opened, for the
-	// owner it read there (Sentinel P40-4 on collector #40).
-	root, err := os.OpenRoot(dir)
+	root, own, err := openStateDir(dir, nil)
 	if err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	opened(root)
-	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
-		return nil, fmt.Errorf("state directory: %w", err)
-	}
-	// Root enrolling into a directory another user owns (the packaged
-	// service's user) gives the files to that user as it writes them.
-	own, err := handOverTo(root)
-	if err != nil {
-		return nil, fmt.Errorf("state directory: %w", err)
-	}
 	s := &Store{dir: dir}
 	if err := s.write(root, core, key, cred, p, own); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
+
+// openStateDir opens dir for writing an identity into it: it creates dir
+// (0700) if needed and makes it owner-only. vet, when not nil, can refuse the
+// opened directory before its mode is changed. It also returns the user the
+// files are given to, nil when they stay with the caller. The caller closes
+// the handle.
+func openStateDir(dir string, vet func(*os.Root) error) (*os.Root, *owner, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	// One handle on the directory for everything that follows: the owner is
+	// read from it and every file is created, handed over and renamed through
+	// it. A directory that another user swaps for a link after this point is
+	// not followed: root keeps writing into the directory it opened, for the
+	// owner it read there (Sentinel P40-4 on collector #40). dir itself may
+	// be a link: systemd makes it one for a dynamic user's state directory.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened(root)
+	if vet != nil {
+		if err := vet(root); err != nil {
+			_ = root.Close()
+			return nil, nil, err
+		}
+	}
+	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
+		_ = root.Close()
+		return nil, nil, err
+	}
+	// Root enrolling into a directory another user owns (the packaged
+	// service's user) gives the files to that user as it writes them.
+	own, err := handOver(root)
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	return root, own, nil
+}
+
+// probePrefix starts the name of the file CheckHandOver writes.
+const probePrefix = ".enrol-check-"
+
+// probeSize is more than the identity files take together.
+const probeSize = 32 << 10
+
+// CheckHandOver reports whether Save could keep an identity in dir, before
+// the caller spends anything on it (an enrolment code; Sentinel P40-10 on
+// collector #40, C44-4). It prepares dir as Save does (created if missing,
+// mode 0700), then writes one file of zeros there with the steps Save uses,
+// the hand-over to the directory's owner included, and removes it. It is a
+// check, not a guarantee: Save takes every step again.
+//
+// Making a directory owner-only locks everybody else out of it, so one that
+// seems to be shared is refused first and left as it is (notShared), and so
+// is one with a directory in place of an identity file (noneInTheWay). An
+// empty shared directory without the sticky bit is not recognised. ours names what the collector may already keep in dir besides the identity.
+// Save has no such check: a renewal must go on working in a directory that
+// is in use already.
+func CheckHandOver(dir string, ours ...string) error {
+	root, own, err := openStateDir(dir, func(r *os.Root) error {
+		if err := notShared(r, ours); err != nil {
+			return err
+		}
+		return noneInTheWay(r)
+	})
+	if errors.Is(err, errInTheWay) {
+		return fmt.Errorf("the state directory %s holds %w, where enrol writes a file: move it away. The enrolment code was not used", dir, err)
+	}
+	if errors.Is(err, errShared) {
+		return fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
+	}
+	if err != nil {
+		return cannotKeep(dir, err)
+	}
+	defer func() { _ = root.Close() }()
+	name := probePrefix + rand.Text()
+	if err := writeAtomic(root, name, make([]byte, probeSize), 0o600, own); err != nil {
+		if errors.Is(err, errHandOver) {
+			return fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
+		}
+		return cannotKeep(dir, err)
+	}
+	if err := root.Remove(name); err != nil {
+		return cannotKeep(dir, err)
+	}
+	return nil
+}
+
+// errInTheWay marks a directory that has the name of an identity file.
+var errInTheWay = errors.New("a directory named")
+
+// noneInTheWay refuses a state directory in which one of the identity files
+// could not get its name: a file cannot be renamed over a directory. It
+// replaces anything else, a link included.
+func noneInTheWay(root *os.Root) error {
+	for _, n := range identityNames {
+		st, err := root.Lstat(n)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		case st.IsDir():
+			return fmt.Errorf("%w %s", errInTheWay, n)
+		}
+	}
+	return nil
+}
+
+// errShared marks a directory that enrol does not take for the collector's.
+var errShared = errors.New("seems to be used by others too")
+
+// notShared refuses a directory that other programs seem to use, such as
+// /tmp or /var/lib: one with the sticky bit, or one that is not owner-only
+// yet and holds an entry that is neither the collector's (the identity
+// files, ours, a probe of CheckHandOver, and temporary files of any of them)
+// nor lost+found, which a new file system has.
+func notShared(root *os.Root, ours []string) error {
+	if runtime.GOOS == "windows" {
+		return nil // no mode bits: nothing is made owner-only there
+	}
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return usedByOthers(d, ours)
+}
+
+// openDir is what usedByOthers asks an open directory.
+type openDir interface {
+	Stat() (fs.FileInfo, error)
+	Readdirnames(n int) ([]string, error)
+}
+
+// usedByOthers does the work of notShared. A directory it cannot read to the
+// end is an error: what it did not see may belong to others.
+func usedByOthers(d openDir, ours []string) error {
+	st, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Mode()&fs.ModeSticky != 0 {
+		return fmt.Errorf("%w (its mode is %v, with the sticky bit)", errShared, st.Mode())
+	}
+	if st.Mode().Perm() == 0o700 {
+		return nil
+	}
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	known := append([]string{"lost+found"}, identityNames...)
+	known = append(known, ours...)
+	for _, n := range names {
+		if !slices.ContainsFunc(known, func(k string) bool {
+			return n == k || strings.HasPrefix(n, "."+k+".") || strings.HasPrefix(n, "."+k+"-")
+		}) && !strings.HasPrefix(n, probePrefix) && !strings.HasPrefix(n, "."+probePrefix) {
+			return fmt.Errorf("%w (its mode is %v and it holds %q)", errShared, st.Mode(), n)
+		}
+	}
+	return nil
+}
+
+func cannotKeep(dir string, err error) error {
+	return fmt.Errorf("the identity cannot be kept in the state directory %s (%w): run enrol as root, or as the user that owns the directory, and check that it is writable and has mode 0700. The enrolment code was not used", dir, err)
+}
+
+// errHandOver marks a file that could not be given to the owner of the
+// state directory.
+var errHandOver = errors.New("hand it to the owner")
 
 // write persists cred in the directory root refers to and swaps it into
 // memory. The CA bundle, the scope
@@ -240,20 +403,13 @@ func (s *Store) write(root *os.Root, core string, key crypto.Signer, cred Creden
 	if err != nil {
 		return err
 	}
-	for _, f := range []struct {
-		name string
-		data []byte
-		perm fs.FileMode
-	}{
-		// Owner-only: Load refuses files other users can change.
-		{caFile, []byte(cred.CABundle), 0o600},
-		{scopeKeysFile, append(keys, '\n'), 0o600},
-		{metaFile, append(m, '\n'), 0o600},
-		{identityFile, idPEM, 0o600},
-	} {
-		if err := writeAtomic(root, f.name, f.data, f.perm, own); err != nil {
-			return err
-		}
+	if err := writeFiles(root, map[string][]byte{
+		caFile:        []byte(cred.CABundle),
+		scopeKeysFile: append(keys, '\n'),
+		metaFile:      append(m, '\n'),
+		identityFile:  idPEM,
+	}, own); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -261,6 +417,24 @@ func (s *Store) write(root *os.Root, core string, key crypto.Signer, cred Creden
 	s.id, s.core = cred.CollectorID, core
 	s.cert, s.roots = p.cert, p.roots
 	s.keys = append([]ScopeSigningKey(nil), cred.ScopeSigningKeys...)
+	return nil
+}
+
+// writeFiles writes the identity files, data by name, in the order of
+// identityNames. A name without content is an error, and then no file is
+// written: an empty file must never replace a good one.
+func writeFiles(root *os.Root, data map[string][]byte, own *owner) error {
+	for _, name := range identityNames {
+		if len(data[name]) == 0 {
+			return fmt.Errorf("write %s: no content for it; nothing was written", name)
+		}
+	}
+	for _, name := range identityNames {
+		// Owner-only: Load refuses files other users can change.
+		if err := writeAtomic(root, name, data[name], 0o600, own); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -299,7 +473,7 @@ func writeAtomic(root *os.Root, name string, data []byte, perm fs.FileMode, own 
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := own.take(f); err != nil {
-		return fmt.Errorf("write %s: hand it to the owner of %s: %w", name, root.Name(), err)
+		return fmt.Errorf("write %s: %w of %s: %w", name, errHandOver, root.Name(), err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
@@ -314,6 +488,9 @@ func writeAtomic(root *os.Root, name string, data []byte, perm fs.FileMode, own 
 // renameIn gives a finished temporary file its final name. It is a variable
 // so that a test can look at the file at the moment it gets that name.
 var renameIn = (*os.Root).Rename
+
+// handOver is handOverTo. It is a variable so that a test can have it fail.
+var handOver = handOverTo
 
 // opened is called by Save with the directory handle right after it is
 // opened, before anything is read from or written through it. It does
@@ -362,6 +539,10 @@ func Load(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	// identity.pem is read before the three files that go with it, as it is
+	// written after them (identityNames): a renewal saved meanwhile gives the
+	// old certificate, which Reload does not take, never the new one with an
+	// old file.
 	raw, err := os.ReadFile(filepath.Clean(idPath))
 	if err != nil {
 		return nil, err
@@ -458,6 +639,28 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	}
 	defer func() { _ = root.Close() }()
 	return s.write(root, s.CoreURL(), key, cred, p, nil)
+}
+
+// Reload reads the identity in the store's directory again and makes it
+// current when it is a renewal of the one in use: the same collector and
+// core, and a certificate issued later. It reports whether it did. A
+// standalone command, which loads the identity once, uses it to pick up a
+// renewal saved by the service since then.
+func (s *Store) Reload() (bool, error) {
+	n, err := Load(s.dir)
+	if err != nil {
+		return false, err
+	}
+	s.replaceMu.Lock()
+	defer s.replaceMu.Unlock()
+	if n.CollectorID() != s.CollectorID() || n.CoreURL() != s.CoreURL() || !n.NotBefore().After(s.NotBefore()) {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gen++
+	s.cert, s.roots, s.keys = n.cert, n.roots, n.keys
+	return true, nil
 }
 
 // keysPinned reports ErrScopeKeysChanged, naming the key ids (never key

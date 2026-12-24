@@ -51,7 +51,7 @@ operations mailbox) to add them.
 New certificates only: the poller dedupes by the SHA-256 fingerprint of the
 (pre)certificate across sources and across polls. Each becomes one
 observation (`POST /collector/v1/observations`, gzip JSON, at most 1,000 per
-batch) in the shape of the core's collector API 0.4.1 (`api/collector.yaml`):
+batch) in the shape of the core's collector API (contract 0.10.1, `api/collector.yaml`):
 
 - `method: ct`, `outcome: cert_seen`;
 - `target`: kind `ct_log`, `host` and `port` = the API host and port of the
@@ -84,7 +84,9 @@ before every poll, whenever `MEISCOPE_CORE_URL` is set; `MEISCOPE_CT_DOMAINS`
 is the domain list for a dry run without a core (development, offline use)
 and is ignored, with a warning, when a core is configured. If the core's list
 cannot be read, the poll fails, nothing is submitted and no progress is
-saved; `--every` retries next cycle. A domain from the core that cannot be
+saved; `--every` retries next cycle, except after a 401 with no renewed
+certificate on disk, which stops `ct-poll` ([install.md](install.md),
+"Running an enrolled collector"). A domain from the core that cannot be
 queried (for example a single label) is skipped with a warning.
 
 | Variable | Default | Meaning |
@@ -124,8 +126,8 @@ MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll
 
 # Poll every hour until stopped (the cadence in integration-architecture.md).
 # With a core, prefer one poll per interval from a scheduler: a long-lived
-# process keeps the collector certificate it started with (install.md). An
-# enrolled "run" already polls CT itself.
+# process takes a renewed collector certificate only at a 401 or once its own
+# has expired (install.md). An enrolled "run" already polls CT itself.
 meiscope-collector ct-poll --every 1h
 
 # Coverage against the crt.sh baseline for one domain (WP0.4 acceptance:

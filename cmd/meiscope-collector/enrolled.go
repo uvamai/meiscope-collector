@@ -87,25 +87,26 @@ func unenrolledWarning(dir, roots string) string {
 // be loaded or one that belongs to another core is an error in every build:
 // the command never falls back to the system roots on an enrolled host. The identity is only read; the certificate is
 // renewed by run. base carries the proxy settings and is cloned; nil builds
-// it from the egress settings, as run does.
-func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, error) {
+// it from the egress settings, as run does. The store the client presents
+// is returned with it, for renewedSince.
+func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, *identity.Store, error) {
 	dir := stateDir(getenv)
 	enrolled, err := identity.Exists(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !enrolled {
 		if !unenrolledSubmitAllowed {
-			return nil, errNotEnrolled(dir)
+			return nil, nil, errNotEnrolled(dir)
 		}
-		return nil, nil //nolint:nilnil // development build, not enrolled: no pinned client
+		return nil, nil, nil // development build, not enrolled: no pinned client
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !sameURL(coreURL, store.CoreURL()) {
-		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
+		return nil, nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
 			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL()))
 	}
 	if base == nil {
@@ -115,10 +116,59 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 		ecfg := egress.LoadConfig(getenv)
 		ecfg.CABundle = ""
 		if base, err = egress.Transport(ecfg, creds, egress.Options{}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return egress.Client(store.Transport(base), timeout), nil
+	return egress.Client(store.Transport(base), timeout), store, nil
+}
+
+// renewedSince answers the core's 401 in adapter run --every and ct-poll
+// --every. They load the identity once, at start, so a long-lived one
+// outlives a renewal by the service, whose certificate the core then refuses
+// (Sentinel P43-4). It reads the identity again, once per 401, and reports
+// whether the service renewed the certificate since; the client then
+// presents the renewed one and the command goes on. Otherwise it stops.
+func renewedSince(store *identity.Store, log *slog.Logger) bool {
+	if store == nil {
+		return false // a development build on a host that is not enrolled
+	}
+	ok, err := store.Reload()
+	if err != nil {
+		log.Warn("the identity could not be read again after the core's 401", "error", err)
+	}
+	if ok {
+		log.Info("the core refused the certificate this command started with; the service has renewed it since: going on with the renewed one")
+	}
+	return ok
+}
+
+// reloadExpired is called by adapter run and ct-poll before each cycle. Once
+// the certificate in use has expired the TLS handshake fails, so the core
+// never answers the 401 that renewedSince waits for, and a long-lived
+// command would fail every cycle although the service has renewed the
+// certificate (Sentinel C44-6). It reads the identity again then; Reload
+// takes only a later certificate of the same collector and core. With none
+// on disk the command goes on as it is and looks again before its next cycle.
+//
+// The expiry is judged by the local clock. With a clock that is behind, the
+// handshakes fail and nothing is read again until the clock passes the
+// expiry. The failed handshake is no better signal: the core's TLS alert
+// ("expired certificate") is lost in most submissions of 100 kB or more,
+// where the connection breaks while the body is still being written.
+func reloadExpired(store *identity.Store, clk clock.Clock, log *slog.Logger) {
+	if store == nil || clk.Now().Before(store.NotAfter()) {
+		return
+	}
+	expired := store.NotAfter()
+	ok, err := store.Reload()
+	switch {
+	case err != nil:
+		log.Warn("the collector certificate has expired and the identity could not be read again", "not_after", expired, "error", err)
+	case ok:
+		log.Info("the certificate this command held has expired; the service has renewed it since: going on with the renewed one", "expired", expired, "not_after", store.NotAfter())
+	default:
+		log.Warn("by the clock of this host the collector certificate has expired, and no renewed one is in the state directory: if the clock is right, the core refuses the connection; if not, correct it", "not_after", expired)
+	}
 }
 
 // enrolledDeps are the injectable parts of an enrolled run (tests replace them).
@@ -490,11 +540,16 @@ type ctPollState struct {
 
 func (rt *enrolledRuntime) status() enrolledStatus {
 	rs := rt.renewer.Status()
+	// One read of the refusal: a recovery in between would show "refused"
+	// without refused_since (Sentinel P40-12).
+	rt.mu.Lock()
+	refused, refusedSince := rt.refused, rt.refusedAt
+	rt.mu.Unlock()
 	state := "valid"
 	switch {
 	case rt.isExpired() || rs.Expired || !rt.clk.Now().Before(rt.store.NotAfter()):
 		state = "expired"
-	case rt.isRefused():
+	case refused:
 		state = "refused"
 	case rs.Failures > 0:
 		state = "renewal_failing"
@@ -510,7 +565,7 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if state == "refused" {
-		st.Certificate.RefusedSince = rt.refusedAt
+		st.Certificate.RefusedSince = refusedSince
 		if st.Probing.State == "active" {
 			st.Probing.State = "refused" // nothing runs, whatever the schedule would do
 		}

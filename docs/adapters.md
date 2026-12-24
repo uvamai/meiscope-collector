@@ -72,23 +72,28 @@ same delta is read again next run; the core de-duplicates.
 ### Mapping observations
 
 `api/collector.yaml` is the core's contract, vendored byte for byte
-(currently 0.8.1); the core owns it. Certificate stores and files are not
+(currently 0.10.1); the core owns it. Certificate stores and files are not
 network endpoints, so the osquery adapter needs the target kinds `store` and
-`file` and the `adapter` evidence object. These are a PROPOSAL in
-`api/proposed/collector-0.5.0-proposed.yaml` (additive; `task
-contract:proposal` runs oasdiff and reports no breaking change; the new
-objects are open, with no `additionalProperties: false`).
+`file` and the `adapter` evidence object. These were proposed in
+`api/proposed/collector-0.5.0-proposed.yaml` (additive; the new objects are
+open, with no `additionalProperties: false`), and the core adopted them in
+its 0.9.0 contract. `task contract:proposal` now runs oasdiff from that
+proposal to the vendored contract and fails if the core's contract drops or
+narrows anything the proposal defines, a removed field included. oasdiff does
+not report an object that becomes closed (`additionalProperties: false`);
+`TestAdoptedFieldsAreReviewed` in `internal/submit/contract_test.go` fails on
+that once the file is vendored.
 
-**The core must adopt the proposal before a collector sends any of it.** The
-core's ingest rejects unknown fields today (`additionalProperties: false` on
-Observation, Target and CTEntry in `api/openapi/collector.yaml`, and
-`DisallowUnknownFields` in `internal/api/observations.go` of the core). So
-the requirement "the core accepts and ignores unknown fields" is a
-requirement on the core's next contract version, and the collector keeps
+**A core older than 0.9.0 rejects these fields.** The core's ingest refuses
+unknown fields (the contract closes Observation, Target and CTEntry with
+`additionalProperties: false`), so before 0.9.0 a store or file
+observation fails the whole submission. The collector therefore still keeps
 everything behind `MEISCOPE_FEATURE_LOCAL_STORE_V1` (off by default): with it
-off an adapter emits nothing the current core would reject, and logs and
+off an adapter emits nothing an older core would reject, and logs and
 counts what it skipped (`skipped_feature_disabled`); with it on it emits the
-proposed shape.
+proposed shape. A core with contract 0.9.0 or later has its own switch for
+them, off by default: turn the collector's on only after the core's
+([osquery.md](osquery.md), "The feature flag").
 
 Only public certificate data and file metadata may be carried. A guard test
 (`internal/submit/contract_test.go`) rejects key-shaped property names,
@@ -99,7 +104,7 @@ vendored contract).
 
 ### Contract drift
 
-`task contract:diff CORE=<path to the core's api/openapi/collector.yaml>`
+`task contract:diff CORE=<path to the core's collector.yaml>`
 compares the vendored file with the core's, lists the changes with oasdiff,
 and runs the tests that send the collector's output (CT poller, probe-style
 shapes, owned domains, batching) to the fake core validating against the
@@ -111,7 +116,7 @@ Real-core ingestion is left to the Phase 0 integration step.
 `azure_key_vault`, `azure_app_service`, `azure_app_gateway`, `entra_id` and
 `defender_tvm` are described in [azure.md](azure.md). The first four emit
 `cloud_resource` targets, a PROPOSAL in
-`api/proposed/collector-0.11.0-proposed.yaml` (additive over 0.10.0), kept
+`api/proposed/collector-0.11.0-proposed.yaml` (additive over 0.10.1), kept
 behind `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1` (off by default); test them
 against `submittest.NewCloudProposedCore()`.
 
@@ -146,13 +151,13 @@ identity: no client certificate, the core's certificate checked against the
 system roots and `MEISCOPE_CA_BUNDLE`, and a warning that says so
 (docs/install.md, "Running an enrolled collector"). The adapters' own API
 calls are not affected either way. Prefer one run per interval from a
-scheduler to a long-lived `--every`: the process keeps the certificate it
-started with (docs/install.md).
+scheduler to a long-lived `--every`, which takes a renewed certificate only
+when the core answers 401 or its own has expired (docs/install.md).
 
 | Variable | Meaning |
 |---|---|
 | `MEISCOPE_CORE_URL` | https URL of the core |
-| `MEISCOPE_FEATURE_LOCAL_STORE_V1` | `true` enables store and file observations (proposed contract); default off |
+| `MEISCOPE_FEATURE_LOCAL_STORE_V1` | `true` enables store and file observations; default off. Set it only after the core's own switch for them is on (contract 0.9.0 or later, off by default there too): until then the core rejects each one and it is not sent again ([osquery.md](osquery.md)) |
 | `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1` | `true` enables cloud_resource observations (proposed contract 0.11.0); default off |
 | `MEISCOPE_CREDENTIAL_FILE`, `MEISCOPE_CREDENTIAL_KEY_FILE` | the age-encrypted credential file and the collector's identity file |
 | `MEISCOPE_BUFFER_DIR` | directory of the local buffer |

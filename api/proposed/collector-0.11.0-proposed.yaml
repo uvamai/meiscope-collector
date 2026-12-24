@@ -8,12 +8,13 @@ info:
     of this file.
 
     PROPOSAL (collector WP1.2, NOT adopted by the core): this file is the
-    core's 0.10.0 contract plus additive changes for adapters that read cloud
+    core's 0.10.1 contract plus additive changes for adapters that read cloud
     platforms (Azure Key Vault, App Gateway, App Service, Entra ID; designed
     to serve AWS, Cloudflare and others too). It was first proposed as
     0.10.0-proposed over 0.9.0; the core then released its own 0.10.0
     (enrolment platform and name), so the proposal was rebased onto it and
-    renamed 0.11.0-proposed, with the same additions. api/collector.yaml
+    renamed 0.11.0-proposed, with the same additions; it follows the core's
+    0.10.1 (503s, /healthz status only) unchanged. api/collector.yaml
     stays byte-identical to the core's file; the core adopts or rejects this
     proposal in its own repository. The additions are:
     target kind cloud_resource with target fields provider, resource_id,
@@ -24,7 +25,7 @@ info:
     Only public certificate data and metadata are carried: never private key
     material, secret values, password hints or tokens (NFR-SEC-002).
 
-    Compatibility: additive within /v1. The core's 0.10.0 ingest rejects the
+    Compatibility: additive within /v1. The core's 0.10.1 ingest rejects the
     unknown kind and fields (Target has additionalProperties false), so the
     core must adopt this version BEFORE a collector sends any of it. The
     collector keeps all of it behind MEISCOPE_FEATURE_CLOUD_RESOURCE_V1 (off
@@ -40,6 +41,10 @@ info:
     the token is recognised is a generic 403 enrolment_refused (the reason
     is shown to the tenant admin and audited, never to the installer).
     Collectors before v0.4.0 cannot enrol with v1 codes.
+    0.10.1 (P247-2, additive): 503 is listed on /owned-domains and
+    /observations, and on every mTLS route it also means the collector could
+    not be authenticated just now (the check itself failed); retry with
+    backoff.
     0.9.0 (D1b, additive): collector enrolment, certificate renewal and
     signed scope delivery; local-store observations (O-07: target kinds
     store and file, adapter evidence), rebased from the collector's
@@ -193,7 +198,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Certificate issuance is not configured, or the CA did not issue; retry later.
+          description: Certificate issuance is not configured, the CA did not issue, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
           content:
             application/json:
               schema:
@@ -237,7 +242,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Scope signing is not configured on this core.
+          description: Scope signing is not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
           content:
             application/json:
               schema:
@@ -275,10 +280,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "503":
+          description: Owned domains are not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /healthz:
     get:
       operationId: getCollectorHealthz
-      summary: Liveness and build information of the collector surface
+      summary: Liveness probe of the collector surface
       tags: [health]
       responses:
         "200":
@@ -366,23 +377,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "503":
+          description: Ingest is not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 components:
   schemas:
     Health:
       type: object
       additionalProperties: false
-      required: [status, version, commit]
+      required: [status]
       properties:
         status:
           type: string
           enum: [ok]
           description: Always "ok" when the process can answer.
-        version:
-          type: string
-          description: Semantic version of the core build, or "dev".
-        commit:
-          type: string
-          description: Source commit of the core build, or "none".
     ObservationBatch:
       type: object
       additionalProperties: false

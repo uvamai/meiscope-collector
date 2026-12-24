@@ -13,8 +13,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -66,8 +68,9 @@ type Set struct {
 	lastFetch time.Time        // last successful fetch
 	lastTry   time.Time
 	lastErr   string
-	refused   int // entries refused by the last successful fetch
-	failures  int // consecutive failed fetches
+	lastClass string // errorClass of lastErr
+	refused   int    // entries refused by the last successful fetch
+	failures  int    // consecutive failed fetches
 	stopped   string
 	dropped   bool // emptied by Drop and not fetched since
 }
@@ -107,8 +110,8 @@ func (s *Set) Refresh(ctx context.Context) error {
 		err = fmt.Errorf("pinned scope-signing keys: %w", err)
 	}
 	s.mu.Lock()
-	prevErr := s.lastErr
-	s.lastTry, s.lastErr = now, err.Error()
+	prevClass := s.lastClass
+	s.lastTry, s.lastErr, s.lastClass = now, err.Error(), errorClass(err)
 	s.failures++
 	n := len(s.held)
 	level := slog.LevelError
@@ -118,7 +121,7 @@ func (s *Set) Refresh(ctx context.Context) error {
 		// fails otherwise than the one before (a network fault while the
 		// core refuses the collector) is a warning, once per change.
 		level = slog.LevelDebug
-		if s.lastErr != prevErr {
+		if s.lastClass != prevClass {
 			level = slog.LevelWarn
 		}
 	}
@@ -127,6 +130,40 @@ func (s *Set) Refresh(ctx context.Context) error {
 		s.log.Log(ctx, level, "scopes not fetched; keeping the last good set", "held", n, "error", err)
 	}
 	return err
+}
+
+// errorClass tells one kind of fetch failure from another: the text of the
+// innermost wrapped error. The outer text can change on every attempt
+// without the failure changing, e.g. with the local port of the connection
+// (Sentinel P43-5). Two kinds need more than that text (C44-7):
+//   - a failed name lookup carries the local port of its own query as plain
+//     text, so its class is the name and how the lookup failed;
+//   - a connection to the proxy fails with the same innermost text as one to
+//     the core. net/http marks it with the operation "proxyconnect".
+func errorClass(err error) string {
+	via := ""
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "proxyconnect" {
+		via = "proxy: "
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		how := "failed"
+		switch {
+		case dns.IsNotFound:
+			how = "not found"
+		case dns.IsTimeout:
+			how = "timed out"
+		}
+		return via + "lookup of " + dns.Name + " " + how
+	}
+	for {
+		inner := errors.Unwrap(err)
+		if inner == nil {
+			return via + err.Error()
+		}
+		err = inner
+	}
 }
 
 func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyring, now time.Time) {
@@ -155,7 +192,7 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 	}
 	s.mu.Lock()
 	prev := s.held
-	s.held, s.lastFetch, s.lastTry, s.lastErr, s.refused, s.failures, s.dropped = next, now, now, "", refused, 0, false
+	s.held, s.lastFetch, s.lastTry, s.lastErr, s.lastClass, s.refused, s.failures, s.dropped = next, now, now, "", "", refused, 0, false
 	s.mu.Unlock()
 	for id, e := range next {
 		if p, ok := prev[id]; !ok {

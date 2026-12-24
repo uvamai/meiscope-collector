@@ -1,6 +1,10 @@
 package identity
 
-import "os"
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"os"
+)
 
 // OnRename has every rename that gives an identity file its final name
 // followed by a call of after, with the directory handle and that name, until
@@ -18,6 +22,31 @@ func OnRename(after func(root *os.Root, name string)) (restore func()) {
 	return func() { renameIn = prev }
 }
 
+// FailRename has every rename that gives a file its final name fail with the
+// error of fail, which gets the directory handle and the temporary name,
+// until the returned function is called. Tests that use it must not run in
+// parallel.
+func FailRename(fail func(root *os.Root, tmp string) error) (restore func()) {
+	prev := renameIn
+	renameIn = func(root *os.Root, oldname, _ string) error { return fail(root, oldname) }
+	return func() { renameIn = prev }
+}
+
+// FailHandOver has the look for the owner of the state directory fail with
+// err, until the returned function is called. Tests that use it must not run
+// in parallel.
+func FailHandOver(err error) (restore func()) {
+	prev := handOver
+	handOver = func(*os.Root) (*owner, error) { return nil, err }
+	return func() { handOver = prev }
+}
+
+// HandOverError is the error of the look for the owner of root's directory.
+func HandOverError(root *os.Root) error {
+	_, err := handOverTo(root)
+	return err
+}
+
 // OnOpen has Save call f with the directory handle right after it opened the
 // state directory, until the returned function is called. Tests that use it
 // must not run in parallel.
@@ -29,3 +58,30 @@ func OnOpen(f func(root *os.Root)) (restore func()) {
 	}
 	return func() { opened = prev }
 }
+
+// WriteFiles writes the identity files into dir as Save and Replace do, with
+// the content of data by name.
+func WriteFiles(dir string, data map[string][]byte) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return writeFiles(root, data, nil)
+}
+
+// NotShared and UsedByOthers are the check for a directory that others use.
+var (
+	NotShared    = notShared
+	UsedByOthers = usedByOthers
+)
+
+// NoneInTheWay is the check for a directory in place of an identity file, and
+// OwnerOnly the step that makes the state directory 0700.
+var (
+	NoneInTheWay = noneInTheWay
+	OwnerOnly    = ownerOnly
+)
+
+// Current is the certificate, the roots and the generation in effect.
+func (s *Store) Current() (*tls.Certificate, *x509.CertPool, uint64) { return s.current() }

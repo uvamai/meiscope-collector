@@ -5,15 +5,19 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -359,5 +363,465 @@ func TestEnrolledAdapterRunWithoutABufferStopsAtTheFirstRefusal(t *testing.T) {
 	}
 	if n := f.core.Requests(submit.ObservationsPath); n != 1 {
 		t.Errorf("%d submissions, want 1", n)
+	}
+}
+
+// otherRefusals are the core's answers that say nothing about the
+// certificate: only a 401 stops a command run with --every.
+var otherRefusals = []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable}
+
+// threeCycles is a clock that stops a command run with --every every at its
+// third wait between two cycles, and counts those waits in n. Waits of
+// another length (retries, politeness) are not cycles.
+func threeCycles(every time.Duration, stop func()) *everyClock {
+	return &everyClock{Fake: clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)), every: every, wait: func(n int) {
+		if n == 3 {
+			stop()
+		}
+	}}
+}
+
+// TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals: only the core's 401
+// stops adapter run --every; a 400 or 413 for a batch is that batch's
+// problem, a 503 is the core's, and the next cycle tries again (Sentinel
+// P43-6).
+func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
+	for _, status := range otherRefusals {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f := newSubmitFixture(t)
+			env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			clk := threeCycles(24*time.Hour, cancel)
+			deps := adapterTestDeps(nil)
+			deps.clk = clk
+			f.core.Fail(submit.ObservationsPath, status)
+			var out, errb bytes.Buffer
+			if err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &out, &errb, env, deps); err != nil {
+				t.Fatalf("adapter run --every stopped after HTTP %d: %v", status, err)
+			}
+			if clk.n != 3 {
+				t.Fatalf("%d cycles, want 3", clk.n)
+			}
+			if n := f.core.Requests(submit.ObservationsPath); n < 3 {
+				t.Fatalf("%d submissions over 3 cycles", n)
+			}
+		})
+	}
+}
+
+// TestEnrolledCTPollEveryGoesOnAfterOtherRefusals: as for adapter run, only
+// a 401 stops ct-poll --every, whichever of its two calls to the core is
+// answered otherwise (Sentinel C44-2).
+func TestEnrolledCTPollEveryGoesOnAfterOtherRefusals(t *testing.T) {
+	for _, path := range []string{submit.OwnedDomainsPath, submit.ObservationsPath} {
+		for _, status := range otherRefusals {
+			t.Run(path+" "+strconv.Itoa(status), func(t *testing.T) {
+				f := newSubmitFixture(t)
+				f.core.Submit.SetDomains("owned.example")
+				state := filepath.Join(t.TempDir(), "ct-state.json")
+				getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": state})
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				clk := threeCycles(24*time.Hour, cancel)
+				deps := testDeps(nil)
+				deps.clk = clk
+				f.core.Fail(path, status)
+				var out, errb bytes.Buffer
+				if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
+					t.Fatalf("ct-poll --every stopped after HTTP %d: %v", status, err)
+				}
+				if clk.n != 3 {
+					t.Fatalf("%d cycles, want 3", clk.n)
+				}
+				if n := f.core.Requests(path); n < 3 {
+					t.Fatalf("%d requests on %s over 3 cycles", n, path)
+				}
+				if n := strings.Count(errb.String(), "CT poll failed; retrying next cycle"); n != 3 {
+					t.Fatalf("%d failed polls logged, want 3:\n%s", n, errb.String())
+				}
+				if _, err := os.Stat(state); err == nil {
+					t.Fatal("CT progress was saved although nothing was accepted")
+				}
+			})
+		}
+	}
+}
+
+// TestEnrolledCTPollStopsWhenTheCoreRefusesIt: ct-poll, like adapter run, is
+// a separate process that cannot see the service's refused state. At the
+// core's first 401, for the owned domains or for the submission, it stops,
+// also with --every: non-zero, an honest error, nothing more sent and no
+// progress saved.
+func TestEnrolledCTPollStopsWhenTheCoreRefusesIt(t *testing.T) {
+	for _, path := range []string{submit.OwnedDomainsPath, submit.ObservationsPath} {
+		t.Run(path, func(t *testing.T) {
+			f := newSubmitFixture(t)
+			f.core.Submit.SetDomains("owned.example")
+			state := filepath.Join(t.TempDir(), "ct-state.json")
+			getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": state})
+			f.core.Fail(path, http.StatusUnauthorized)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var out, errb bytes.Buffer
+			err := ctPollCmd(ctx, []string{"--every", "1h"}, &out, &errb, getenv, testDeps(nil))
+			if err == nil {
+				t.Fatalf("ct-poll --every went on while the core refused the collector (%d owned-domain requests)", f.core.Requests(submit.OwnedDomainsPath))
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("ct-poll stopped only at the test's deadline: %v", err)
+			}
+			for _, want := range []string{"HTTP 401", "the core refused this collector's certificate", "no CT progress was saved"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+			if n := f.core.Requests(submit.OwnedDomainsPath); n != 1 {
+				t.Errorf("%d owned-domain requests, want 1: nothing is asked after the first refusal", n)
+			}
+			if n, want := f.core.Requests(submit.ObservationsPath), map[string]int{submit.OwnedDomainsPath: 0, submit.ObservationsPath: 1}[path]; n != want {
+				t.Errorf("%d submissions, want %d", n, want)
+			}
+			if _, err := os.Stat(state); err == nil {
+				t.Error("CT progress was saved although nothing was sent")
+			}
+		})
+	}
+}
+
+// everyClock is the fake clock of a command run with --every: each wait of
+// the --every interval first calls wait with its number (1, 2, …).
+type everyClock struct {
+	*clock.Fake
+	every time.Duration
+	wait  func(n int)
+	n     int
+}
+
+func (c *everyClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d == c.every {
+		c.n++
+		c.wait(c.n)
+	}
+	return c.Fake.Sleep(ctx, d)
+}
+
+// renewOnDisk renews the certificate as the service does: a new one, issued
+// later, saved in the state directory.
+func (f *enrolledFixture) renewOnDisk(t *testing.T) {
+	t.Helper()
+	rt := f.runtime(t, platform.Config{})
+	clk := f.clk.(*clock.Fake)
+	clk.Advance(rt.store.RenewAt().Sub(clk.Now()))
+	if _, err := rt.renewer.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const renewedSinceMessage = "the core refused the certificate this command started with; the service has renewed it since: going on with the renewed one"
+
+// TestEnrolledAdapterRunEveryTakesTheServicesRenewal: a long-lived adapter
+// run --every outlives a renewal by the service, and the core then refuses
+// the certificate it started with. It reads the identity again and goes on
+// with the renewed certificate (Sentinel P43-4). Without a renewal on disk it
+// stops as before (TestEnrolledAdapterRunStopsWhenTheCoreRefusesIt).
+func TestEnrolledAdapterRunEveryTakesTheServicesRenewal(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deps := adapterTestDeps(nil)
+	deps.clk = &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+		switch n {
+		case 1: // the core was down; meanwhile the service renews and the core refuses the old certificate
+			f.renewOnDisk(t)
+			f.core.Fail(submit.ObservationsPath, 0)
+			f.core.FailNext(submit.ObservationsPath, http.StatusUnauthorized)
+		default:
+			cancel()
+		}
+	}}
+	f.core.Fail(submit.ObservationsPath, http.StatusServiceUnavailable)
+	var out, errb bytes.Buffer
+	if err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &out, &errb, env, deps); err != nil {
+		t.Fatalf("adapter run --every stopped: %v\n%s", err, errb.String())
+	}
+	if !strings.Contains(errb.String(), renewedSinceMessage) {
+		t.Fatalf("the reload is not logged:\n%s", errb.String())
+	}
+	serials := f.core.SerialsFor(submit.ObservationsPath)
+	if len(serials) < 3 || serials[len(serials)-1] == serials[0] || serials[len(serials)-2] != serials[0] {
+		t.Fatalf("certificate serials of the submissions %q: want the old one up to the 401, the renewed one after it", serials)
+	}
+	total := 0
+	for _, raw := range f.core.Submit.Batches() {
+		total += strings.Count(string(raw), `"method":"adapter"`)
+	}
+	if total != 125 {
+		t.Fatalf("core holds %d observations, want 125", total)
+	}
+}
+
+// TestEnrolledCTPollEveryTakesTheServicesRenewal: as for adapter run, a
+// ct-poll --every goes on with the service's renewal after a 401.
+func TestEnrolledCTPollEveryTakesTheServicesRenewal(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deps := testDeps(nil)
+	deps.clk = &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+		switch n {
+		case 1:
+			f.renewOnDisk(t)
+			f.core.FailNext(submit.OwnedDomainsPath, http.StatusUnauthorized)
+		default:
+			cancel()
+		}
+	}}
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
+		t.Fatalf("ct-poll --every stopped: %v\n%s", err, errb.String())
+	}
+	if !strings.Contains(errb.String(), renewedSinceMessage) {
+		t.Fatalf("the reload is not logged:\n%s", errb.String())
+	}
+	serials := f.core.SerialsFor(submit.OwnedDomainsPath)
+	if len(serials) != 3 || serials[1] != serials[0] || serials[2] == serials[0] {
+		t.Fatalf("certificate serials of the owned-domain requests %q: want old, old (401), renewed", serials)
+	}
+}
+
+// firstWaitClock is a fake clock that calls hook in its first wait.
+type firstWaitClock struct {
+	*clock.Fake
+	hook func()
+	done bool
+}
+
+func (c *firstWaitClock) Sleep(ctx context.Context, d time.Duration) error {
+	if !c.done {
+		c.done = true
+		c.hook()
+	}
+	return c.Fake.Sleep(ctx, d)
+}
+
+// refusedAfterARenewal makes the core answer the calls on path with 503 and
+// then 401. The service renews while the command waits to try again after
+// the 503, so at the 401 a newer certificate is on disk.
+func (f *enrolledFixture) refusedAfterARenewal(t *testing.T, path string) *firstWaitClock {
+	t.Helper()
+	f.core.FailNext(path, http.StatusServiceUnavailable, http.StatusUnauthorized)
+	return &firstWaitClock{Fake: f.clk.(*clock.Fake), hook: func() { f.renewOnDisk(t) }}
+}
+
+// wantNoReload fails unless a command run once stopped at the 401 of
+// refusedAfterARenewal, with the certificate it started with.
+func (f *enrolledFixture) wantNoReload(t *testing.T, clk *firstWaitClock, path, stderr string, err error) {
+	t.Helper()
+	if !clk.done {
+		t.Fatal("the service did not renew: the test proves nothing")
+	}
+	if err == nil || !strings.Contains(err.Error(), "the core refused this collector's certificate (HTTP 401)") {
+		t.Fatalf("error %v, want the refusal", err)
+	}
+	if strings.Contains(stderr, renewedSinceMessage) {
+		t.Error("a command run once read the identity again")
+	}
+	if s := f.core.SerialsFor(path); len(s) != 2 || s[0] != s[1] {
+		t.Errorf("certificate serials on %s %q: want two calls (503, 401) with the first certificate", path, s)
+	}
+}
+
+// TestEnrolledAdapterRunOnceDoesNotReload: without --every, adapter run
+// stops at a 401 even when the service has renewed the certificate since it
+// started: the next run reads the renewed one (Sentinel C44-10).
+func TestEnrolledAdapterRunOnceDoesNotReload(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	clk := f.refusedAfterARenewal(t, submit.ObservationsPath)
+	deps := adapterTestDeps(nil)
+	deps.clk = clk
+	var out, errb bytes.Buffer
+	err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, env, deps)
+	f.wantNoReload(t, clk, submit.ObservationsPath, errb.String(), err)
+}
+
+// TestEnrolledCTPollOnceDoesNotReload: as for adapter run.
+func TestEnrolledCTPollOnceDoesNotReload(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+	clk := f.refusedAfterARenewal(t, submit.OwnedDomainsPath)
+	deps := testDeps(nil)
+	deps.clk = clk
+	var out, errb bytes.Buffer
+	err := ctPollCmd(context.Background(), nil, &out, &errb, getenv, deps)
+	f.wantNoReload(t, clk, submit.OwnedDomainsPath, errb.String(), err)
+}
+
+// expireAfterARenewal has the service renew, and then the certificate that a
+// command started before it holds expire (the renewed one is still valid).
+func (f *enrolledFixture) expireAfterARenewal(t *testing.T) {
+	t.Helper()
+	old, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renewOnDisk(t)
+	clk := f.clk.(*clock.Fake)
+	clk.Advance(old.NotAfter().Add(time.Minute).Sub(clk.Now()))
+	renewed, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !clk.Now().Before(renewed.NotAfter()) {
+		t.Fatal("the renewed certificate has expired too: the test proves nothing")
+	}
+	f.core.DropConnections()
+}
+
+// TestEnrolledEveryTakesTheRenewalAfterExpiry: when the certificate a
+// long-lived command started with has expired, the TLS handshake fails, so
+// there is no 401 to react to. The command takes the service's renewal from
+// disk before its next cycle and goes on (Sentinel C44-6).
+func TestEnrolledEveryTakesTheRenewalAfterExpiry(t *testing.T) {
+	for name, c := range map[string]struct {
+		path string
+		run  func(ctx context.Context, f *enrolledFixture, clk clock.Clock, errb *bytes.Buffer) error
+	}{
+		"adapter run": {submit.ObservationsPath, func(ctx context.Context, f *enrolledFixture, clk clock.Clock, errb *bytes.Buffer) error {
+			// The first cycle's submission fails (503), so that the second has something to send.
+			f.core.Fail(submit.ObservationsPath, http.StatusServiceUnavailable)
+			deps := adapterTestDeps(nil)
+			deps.clk = clk
+			env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+			return adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &bytes.Buffer{}, errb, env, deps)
+		}},
+		"ct-poll": {submit.OwnedDomainsPath, func(ctx context.Context, f *enrolledFixture, clk clock.Clock, errb *bytes.Buffer) error {
+			f.core.Submit.SetDomains("owned.example")
+			deps := testDeps(nil)
+			deps.clk = clk
+			env := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+			return ctPollCmd(ctx, []string{"--every", "24h"}, &bytes.Buffer{}, errb, env, deps)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSubmitFixture(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			before := 0
+			clk := &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+				switch n {
+				case 1:
+					before = f.core.Requests(c.path)
+					f.core.Fail(c.path, 0)
+					f.expireAfterARenewal(t)
+				case 3:
+					cancel()
+				}
+			}}
+			var errb bytes.Buffer
+			if err := c.run(ctx, f, clk, &errb); err != nil {
+				t.Fatalf("%s --every stopped: %v\n%s", name, err, errb.String())
+			}
+			serials := f.core.SerialsFor(c.path)
+			if before == 0 || len(serials) <= before {
+				t.Fatalf("%d requests before the expiry, %d after it:\n%s", before, len(serials)-before, errb.String())
+			}
+			if serials[before] == serials[0] {
+				t.Fatalf("certificate serials %q: want the renewed one from request %d on", serials, before+1)
+			}
+		})
+	}
+}
+
+// TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal: with no renewal on
+// disk an expired certificate changes nothing: ct-poll --every goes on, says
+// why its cycles fail, and never reaches the core.
+func TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deps := testDeps(nil)
+	deps.clk = &everyClock{Fake: f.clk.(*clock.Fake), every: 24 * time.Hour, wait: func(n int) {
+		switch n {
+		case 1:
+			f.clk.(*clock.Fake).Advance(31 * 24 * time.Hour)
+			f.core.DropConnections()
+		case 3:
+			cancel()
+		}
+	}}
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
+		t.Fatalf("ct-poll --every stopped: %v", err)
+	}
+	if n := strings.Count(errb.String(), "if the clock is right, the core refuses the connection; if not, correct it"); n != 2 {
+		t.Fatalf("the expiry is logged %d times over 2 cycles:\n%s", n, errb.String())
+	}
+	if n := f.core.Requests(submit.OwnedDomainsPath); n != 1 {
+		t.Fatalf("%d owned-domain requests, want only the one before the expiry", n)
+	}
+}
+
+// TestReloadExpiredFromTheMomentOfExpiry: with a renewal on disk, nothing is
+// read while the certificate in use is valid; from its expiry on the renewal
+// is taken, and the log says so and nothing else. A command without an
+// identity has nothing to read.
+func TestReloadExpiredFromTheMomentOfExpiry(t *testing.T) {
+	f := newSubmitFixture(t)
+	store, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renewOnDisk(t)
+	clk, expiry, gen := f.clk.(*clock.Fake), store.NotAfter(), store.Generation()
+	log := &logBuffer{}
+	l := slog.New(slog.NewJSONHandler(log, nil))
+	reloadExpired(nil, clk, l)
+	clk.Advance(expiry.Add(-time.Second).Sub(clk.Now()))
+	reloadExpired(store, clk, l)
+	if store.Generation() != gen || len(log.b.Bytes()) != 0 {
+		t.Fatalf("a second before the expiry the identity was read again: %s", log.b.String())
+	}
+	clk.Advance(time.Second)
+	reloadExpired(store, clk, l)
+	if store.Generation() == gen || !store.NotAfter().After(expiry) {
+		t.Fatal("the renewal was not taken at the expiry")
+	}
+	if n := log.count(t, "INFO", "the certificate this command held has expired; the service has renewed it since: going on with the renewed one"); n != 1 || strings.Count(log.b.String(), "\n") != 1 {
+		t.Fatalf("want one line that says the renewal was taken:\n%s", log.b.String())
+	}
+	if !strings.Contains(log.b.String(), `"expired":"`+expiry.Format(time.RFC3339)) {
+		t.Errorf("the log does not name the expiry %v:\n%s", expiry, log.b.String())
+	}
+}
+
+// TestReloadExpiredSaysWhenTheIdentityCannotBeRead: the certificate has
+// expired and the identity on disk cannot be loaded: the command keeps what
+// it has and the log says why (Sentinel C44-D4 on collector #44).
+func TestReloadExpiredSaysWhenTheIdentityCannotBeRead(t *testing.T) {
+	f := newSubmitFixture(t)
+	store, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := store.Generation()
+	if err := os.Remove(filepath.Join(f.dir, "identity.pem")); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.(*clock.Fake).Advance(31 * 24 * time.Hour)
+	log := &logBuffer{}
+	reloadExpired(store, f.clk, slog.New(slog.NewJSONHandler(log, nil)))
+	if n := log.count(t, "WARN", "the collector certificate has expired and the identity could not be read again"); n != 1 {
+		t.Fatalf("logged %d times, want once: %v", n, log.messages(t, "WARN"))
+	}
+	if store.Generation() != gen {
+		t.Fatal("the identity in use changed")
 	}
 }

@@ -79,12 +79,14 @@ type Env struct {
 	Features Features
 }
 
-// Features are switches for behaviour the core has not adopted yet. They
-// default to off: the collector never sends what the core's current contract
+// Features are switches for behaviour that not every core accepts. They
+// default to off: the collector never sends what an older core's contract
 // would reject.
 type Features struct {
 	// LocalStoreV1 enables store and file targets and adapter evidence
-	// (proposed contract 0.5.0). Environment: MEISCOPE_FEATURE_LOCAL_STORE_V1.
+	// (proposed in 0.5.0, part of the contract from 0.9.0 on). A core accepts
+	// them only once its own switch is on: LocalStoreAdvice.
+	// Environment: MEISCOPE_FEATURE_LOCAL_STORE_V1.
 	LocalStoreV1 bool
 	// CloudResourceV1 enables cloud_resource targets and the adapter
 	// evidence fields of the proposed contract 0.10.0 (cloud adapters).
@@ -94,6 +96,12 @@ type Features struct {
 
 // EnvLocalStoreV1 is the environment variable of Features.LocalStoreV1.
 const EnvLocalStoreV1 = "MEISCOPE_FEATURE_LOCAL_STORE_V1"
+
+// LocalStoreAdvice ends every log message that says EnvLocalStoreV1 is off:
+// when it is safe to turn it on (Sentinel C44-E3 on collector #44). The
+// core's switch has the same name (api/collector.yaml, 0.9.0).
+const LocalStoreAdvice = "set it to true only after the core's own switch, also named " + EnvLocalStoreV1 +
+	", is on: it needs contract 0.9.0 or later and is off by default, and until it is on the core rejects every store and file observation and the collector does not send it again"
 
 // EnvCloudResourceV1 is the environment variable of Features.CloudResourceV1.
 const EnvCloudResourceV1 = "MEISCOPE_FEATURE_CLOUD_RESOURCE_V1"

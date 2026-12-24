@@ -16,6 +16,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/ct"
+	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -66,12 +67,14 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		return err
 	}
 	var sub *submit.Client
+	var store *identity.Store // the identity the core client presents; nil: none
 	if cfg.CoreURL != "" {
 		// On an enrolled host the core is reached as run reaches it: mTLS,
 		// pinned CA only. The CT services keep their own transport. With no
 		// identity a release build stops here; a development build submits
 		// with deps.core.
-		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, nil, deps.creds(getenv), time.Minute)
+		var coreHC *http.Client
+		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, nil, deps.creds(getenv), time.Minute)
 		if err != nil {
 			return err
 		}
@@ -92,11 +95,28 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	poll := func(ctx context.Context) error {
 		return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, *out, stdout, log)
 	}
-	if *every == 0 {
-		return poll(ctx)
+	for {
+		reloadExpired(store, deps.clk, log)
+		err := poll(ctx)
+		if refusedByCore(err) {
+			if *every != 0 && renewedSince(store, log) {
+				continue // poll again at once, with the renewed certificate
+			}
+			// As adapter run: this process cannot share the service's state,
+			// so it stops at the core's first 401, also with --every, unless
+			// the service renewed the certificate since it started.
+			return standaloneRefused(err, "no CT progress was saved, so a later run finds the same entries again")
+		}
+		if *every == 0 {
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error("CT poll failed; retrying next cycle", "error", err)
+		}
+		if deps.clk.Sleep(ctx, *every) != nil {
+			return nil // stopped by a signal: a clean exit
+		}
 	}
-	ctLoop(ctx, deps.clk, *every, poll, log)
-	return nil // stopped by a signal: a clean exit
 }
 
 // ctSetup builds the poller for ctCfg and loads its saved progress (shared
@@ -117,7 +137,7 @@ func ctSetup(ctCfg ct.Config, deps ctDeps, getenv func(string) string, log *slog
 }
 
 // ctLoop polls, then waits every, until ctx ends. A failed poll is logged
-// and retried next cycle (ct-poll --every, and the enrolled run).
+// and retried next cycle (the enrolled run).
 func ctLoop(ctx context.Context, clk clock.Clock, every time.Duration, poll func(context.Context) error, log *slog.Logger) {
 	for {
 		if err := poll(ctx); err != nil && ctx.Err() == nil {

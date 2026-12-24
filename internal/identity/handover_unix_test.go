@@ -3,8 +3,11 @@
 package identity_test
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -133,13 +136,16 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 
 	// A directory that root owns is left alone.
 	rootDir := filepath.Join(base, "root-state")
+	if err := errors.Join(os.Mkdir(rootDir, 0o700), os.Chown(rootDir, 0, gid)); err != nil {
+		t.Fatal(err)
+	}
 	key, cred = creds(t, ca, scopeKey(t, "k1"))
 	if _, err := identity.Save(rootDir, "https://core.example", key, cred); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if u, _ := ownerOf(t, filepath.Join(rootDir, n)); u != 0 {
-			t.Errorf("root-owned directory: %s owner %d, want 0", n, u)
+		if u, g := ownerOf(t, filepath.Join(rootDir, n)); u != 0 || g != 0 {
+			t.Errorf("root-owned directory: %s owner %d:%d, want 0:0", n, u, g)
 		}
 	}
 }
@@ -225,5 +231,101 @@ func TestSaveAsRootKeepsToTheDirectoryItOpened(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(other); err != nil || len(ents) != 0 {
 		t.Errorf("the directory swapped in holds %d entries (%v), want none", len(ents), err)
+	}
+}
+
+// TestCheckHandOverAsRootWithoutCAPCHOWN: root without CAP_CHOWN cannot give
+// the identity files to the owner of the state directory. enrol checks that
+// before it spends the enrolment code (Sentinel P40-10 on collector #40);
+// the check leaves nothing behind either way. Needs root and setpriv: the
+// test runs itself again without the capability.
+func TestCheckHandOverAsRootWithoutCAPCHOWN(t *testing.T) {
+	if dir := os.Getenv("MEISCOPE_TEST_HANDOVER_DIR"); dir != "" {
+		err := identity.CheckHandOver(dir)
+		if err == nil || !strings.Contains(err.Error(), "CAP_CHOWN") || !strings.Contains(err.Error(), "The enrolment code was not used") {
+			t.Fatalf("without CAP_CHOWN: %v, want the hand-over error", err)
+		}
+		return
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
+	}
+	setpriv, err := exec.LookPath("setpriv")
+	if err != nil {
+		t.Skip("needs setpriv (util-linux)")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(dir, 61693, 61694); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(dir); err != nil {
+		t.Fatalf("root with CAP_CHOWN: %v", err)
+	}
+	cmd := exec.Command(setpriv, "--inh-caps=-chown", "--bounding-set=-chown", os.Args[0], "-test.run=^TestCheckHandOverAsRootWithoutCAPCHOWN$", "-test.count=1") //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), "MEISCOPE_TEST_HANDOVER_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+		t.Fatalf("the check left %v behind (%v)", ents, err)
+	}
+	if err := identity.CheckHandOver(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("a directory that Save creates: %v", err)
+	}
+}
+
+// TestCheckHandOverNeverWidensAnotherUsersDirectory: root makes a directory
+// of another user owner-only, but gives that user no right the directory did
+// not have; the owner stays, and nothing is left behind (Sentinel C44-4 on
+// collector #44). Needs root: CI runs it in the root step of the unit job.
+func TestCheckHandOverNeverWidensAnotherUsersDirectory(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
+	}
+	const uid, gid = 61693, 61694
+	for _, c := range []struct {
+		name       string
+		mode, want os.FileMode
+		ok         bool
+	}{
+		{"0755 is narrowed", 0o755, 0o700, true},
+		{"sticky is refused", 0o700 | os.ModeSticky, 0o700 | os.ModeSticky, false},
+		{"0500 is refused", 0o500, 0o500, false},
+		{"0600 is refused", 0o600, 0o600, false},
+		{"0300 is refused", 0o300, 0o300, false},
+		{"0050 is refused", 0o050, 0o050, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(dir, uid, gid); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			err := identity.CheckHandOver(dir)
+			if (err == nil) != c.ok || (err != nil && !strings.Contains(err.Error(), "The enrolment code was not used")) {
+				t.Fatalf("check: %v, want success %t", err, c.ok)
+			}
+			st, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Mode() & (os.ModePerm | os.ModeSticky); got != c.want {
+				t.Errorf("mode %v, want %v", got, c.want)
+			}
+			if u, g := ownerOf(t, dir); u != uid || g != gid {
+				t.Errorf("owner %d:%d, want %d:%d", u, g, uid, gid)
+			}
+			if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+				t.Errorf("the check left %v behind (%v)", ents, err)
+			}
+		})
 	}
 }

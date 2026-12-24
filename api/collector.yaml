@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.10.0
+  version: 0.10.1
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -17,6 +17,10 @@ info:
     the token is recognised is a generic 403 enrolment_refused (the reason
     is shown to the tenant admin and audited, never to the installer).
     Collectors before v0.4.0 cannot enrol with v1 codes.
+    0.10.1 (P247-2, additive): 503 is listed on /owned-domains and
+    /observations, and on every mTLS route it also means the collector could
+    not be authenticated just now (the check itself failed); retry with
+    backoff.
     0.9.0 (D1b, additive): collector enrolment, certificate renewal and
     signed scope delivery; local-store observations (O-07: target kinds
     store and file, adapter evidence), rebased from the collector's
@@ -170,7 +174,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Certificate issuance is not configured, or the CA did not issue; retry later.
+          description: Certificate issuance is not configured, the CA did not issue, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
           content:
             application/json:
               schema:
@@ -214,7 +218,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Scope signing is not configured on this core.
+          description: Scope signing is not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
           content:
             application/json:
               schema:
@@ -252,10 +256,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "503":
+          description: Owned domains are not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /healthz:
     get:
       operationId: getCollectorHealthz
-      summary: Liveness and build information of the collector surface
+      summary: Liveness probe of the collector surface
       tags: [health]
       responses:
         "200":
@@ -343,23 +353,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "503":
+          description: Ingest is not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 components:
   schemas:
     Health:
       type: object
       additionalProperties: false
-      required: [status, version, commit]
+      required: [status]
       properties:
         status:
           type: string
           enum: [ok]
           description: Always "ok" when the process can answer.
-        version:
-          type: string
-          description: Semantic version of the core build, or "dev".
-        commit:
-          type: string
-          description: Source commit of the core build, or "none".
     ObservationBatch:
       type: object
       additionalProperties: false

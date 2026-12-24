@@ -23,6 +23,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
+	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -258,12 +259,13 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return err
 	}
 	if !feats.LocalStoreV1 {
-		log.Warn(adapter.EnvLocalStoreV1 + " is off: store and file observations (osquery) are counted and logged but not sent, because the core has not adopted them yet")
+		log.Warn(adapter.EnvLocalStoreV1 + " is off: store and file observations (osquery) are counted and logged but not sent; " + adapter.LocalStoreAdvice)
 	}
 	env := adapter.Env{HTTP: hc, Creds: creds, Clock: deps.clk, Log: log, Features: feats}
 
 	var sub *submit.Client
 	var buf *buffer.Buffer
+	var store *identity.Store // the identity the core client presents; nil: none
 	stateFile := getenv("MEISCOPE_ADAPTER_STATE_FILE")
 	if cfg.CoreURL != "" {
 		// hc is the adapters' client: system roots plus MEISCOPE_CA_BUNDLE,
@@ -271,7 +273,8 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		// its own client instead: mTLS, pinned CA only (as run does). With
 		// no identity a release build stops here; a development build
 		// submits with hc.
-		coreHC, err := enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
+		var coreHC *http.Client
+		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
 		if err != nil {
 			return err
 		}
@@ -300,11 +303,20 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return err
 	}
 	for {
+		reloadExpired(store, deps.clk, log)
 		err := adapterCycle(ctx, env, instances, cursors, sub, buf, stdout, log)
 		if refusedByCore(err) {
+			if *every != 0 && renewedSince(store, log) {
+				continue // the same cycle again, with the renewed certificate
+			}
 			// This process cannot share the service's state: it stops at the
-			// core's first 401, also with --every.
-			return standaloneRefused(err, buf != nil)
+			// core's first 401, also with --every, unless the service renewed
+			// the certificate since it started.
+			kept := "the observations of this run were not sent"
+			if buf != nil {
+				kept = "the observations stay in the buffer (MEISCOPE_BUFFER_DIR) and are sent by a later run once the core accepts the collector"
+			}
+			return standaloneRefused(err, kept)
 		}
 		if *every == 0 {
 			return err
@@ -325,14 +337,11 @@ func refusedByCore(err error) bool {
 	return errors.As(err, &pe) && pe.Status == http.StatusUnauthorized
 }
 
-// standaloneRefused is the error adapter run stops with when the core
-// refuses it. A standalone command reads the identity once, when it starts,
-// so the cause may also be a renewal by the service since then.
-func standaloneRefused(err error, buffered bool) error {
-	kept := "the observations of this run were not sent"
-	if buffered {
-		kept = "the observations stay in the buffer (MEISCOPE_BUFFER_DIR) and are sent by a later run once the core accepts the collector"
-	}
+// standaloneRefused is the error adapter run and ct-poll stop with when the
+// core refuses them; kept says what became of the observations. A command
+// run once reads the identity only when it starts, so the cause may also be a
+// renewal by the service since then (with --every see renewedSince).
+func standaloneRefused(err error, kept string) error {
 	return fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err)
 }
 

@@ -84,12 +84,14 @@ func TestHealthHandler(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d", rr.Code)
 	}
-	var h Health
+	// Liveness only: /healthz answers anyone who can reach the listener, so
+	// it names no build (as the core's /healthz since contract 0.10.1).
+	var h map[string]any
 	if err := json.Unmarshal(rr.Body.Bytes(), &h); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if h != (Health{Status: "ok", Version: Version, Commit: Commit}) {
-		t.Fatalf("unexpected body %+v", h)
+	if len(h) != 1 || h["status"] != "ok" {
+		t.Fatalf("body %s, want only {\"status\":\"ok\"}", rr.Body.Bytes())
 	}
 
 	rr = httptest.NewRecorder()

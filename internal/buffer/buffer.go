@@ -175,6 +175,9 @@ func (b *Buffer) Corrupt() int {
 	return b.corrupt
 }
 
+// Files are the names of the files a buffer keeps in its directory.
+func Files() []string { return []string{logName, ackName} }
+
 func (b *Buffer) path(name string) string { return filepath.Join(b.opts.Dir, name) }
 
 func (b *Buffer) loadAck() error {

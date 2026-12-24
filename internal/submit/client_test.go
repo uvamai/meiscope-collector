@@ -126,7 +126,7 @@ func postRaw(t *testing.T, core *submittest.Core, body string) int {
 }
 
 // TestFakeCoreRejectsUnknownFields proves the fake core is strict, as the
-// core is (it decodes with DisallowUnknownFields): a field the vendored
+// core is: a field the vendored
 // contract does not define, anywhere in a batch, fails the request. Among
 // them are the fields of the earlier proposed CT shape.
 func TestFakeCoreRejectsUnknownFields(t *testing.T) {
@@ -269,6 +269,7 @@ func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
 		"https://core.example/%zz?hidden=marker-value",
 		"core.example/collector?hidden=marker-value",
 		"marker-value:hidden@core.example",
+		"https://ops:marker-value",
 	} {
 		_, err := submit.New(raw, nil)
 		if err == nil {

@@ -39,6 +39,15 @@ service's user when that user already owns the state directory, so the
 service can read them. An upgrade of the package restarts a running
 collector.
 
+Before it uses the code, `enrol` checks that it can keep the identity: it
+creates the state directory if it is missing, sets it to mode 0700, and
+writes and removes one file there. If that fails (for example `enrol`
+without root, or root without the capabilities to hand files to the
+service's user) it stops with an error that ends in "The enrolment code was
+not used": put the cause right and run it again with the same code. A state
+directory of another user is only ever made more private; if its owner has
+less than full access to it, `enrol` stops and says so.
+
 ### Upgrading
 
 **Check `MEISCOPE_CORE_URL` in `/etc/meiscope-collector/collector.env`
@@ -82,7 +91,27 @@ lifetime with a new key.
 | `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
-| `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). If you choose another place, its parent directory must be writable by root only: `enrol` run as root writes the identity into the directory it opens under that name and hands the files to that directory's owner |
+| `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). Read "Choosing another state directory" below before you change it |
+
+**Choosing another state directory.** Every directory above it, up to `/`, must belong to root and be writable by
+root only, not just its parent (`namei -l PATH` shows them). `enrol` does not
+check this. **A user who can write to one of those directories can obtain the
+collector's private key**, and with it the collector's identity at the core:
+`enrol` run as root writes the identity into the directory it finds under that
+name and gives the files to that directory's owner, so a user who puts a
+directory of their own there can read `identity.pem`. Such a user can also put
+a link there, and `enrol` run as root then creates the directory, or makes one
+0700, where that user chose. Never use a place such as `/tmp/collector`.
+
+**It must be a directory that only the collector uses, never a shared one such
+as `/tmp` or `/var/lib`**: `enrol` closes it to every other user (mode 0700).
+As a guard `enrol` stops, before it changes anything or uses the code, at a
+directory with the sticky bit, and at one that is not 0700 yet and holds files
+other than the collector's own (its identity, state and buffer files, paths
+your settings name, `lost+found`). If such a directory is the collector's, run
+`chmod 700` on it first. The guard goes by what the directory holds, so **an
+empty shared directory without the sticky bit is not recognised**: `enrol`
+takes it for the collector's and closes it to everybody else.
 
 The first contact trusts **one** CA bundle and nothing else (not the system
 roots), and the collector never follows a redirect, so the token is only
@@ -170,18 +199,32 @@ sends no observation. Two calls to the core go on: the scope fetch, which
 is how the collector learns that it is accepted again, and, from `renew_at`
 on, the certificate renewal with its usual back-off (a refused attempt is a
 warning), so that a collector restored close to its expiry still renews.
-`adapter run` is a separate process and does not know the state: at the
-core's first 401 to one of its own submissions it stops, also with
-`--every`, submits nothing more and exits with the error "the core refused
-this collector's certificate (HTTP 401): …". With `MEISCOPE_BUFFER_DIR` its
-observations stay in the buffer and are sent by a later run after recovery.
-It reads the identity once, when it starts, so the same error follows a
-renewal by the service since then: run the command again. The collector logs one
+`adapter run` and `ct-poll` are separate processes and do not know the
+state: at the core's first 401 to one of their own calls they stop, also
+with `--every`, send nothing more and exit with the error "the core refused
+this collector's certificate (HTTP 401): …". With `MEISCOPE_BUFFER_DIR` the
+observations of `adapter run` stay in the buffer and are sent by a later run
+after recovery; `ct-poll` saves no progress, so a later run finds the same
+entries again. Run once, they read the identity only when they start, so the
+same error follows a renewal by the service since then: run the command
+again. With `--every` they read it again at a 401, and before a cycle once
+their certificate has expired (an expired certificate fails in the TLS
+handshake, without a 401). If the service has renewed the certificate since,
+for the same collector and core, they go on with the renewed one (logged at
+info level); otherwise a 401 stops them, and after an expiry every cycle
+fails with a logged error until a renewed certificate is on disk. The expiry
+is judged by the clock of the host: one that is behind delays this until it
+passes the expiry, and every cycle fails until then, so keep the host's clock
+synchronised. Any other
+answer or a network error does not stop `--every`: the next cycle tries
+again. The collector logs one
 error when the refusal is confirmed, "the core refused this collector's
 certificate (HTTP 401): it was probably revoked or retired in the portal;
 nothing is scanned or sent. …"; the scope fetches that fail after that are
 logged at debug level only, except that a fetch failing otherwise than the
-one before it (for example a network error while refused) logs one warning
+one before it (for example a network error while refused, or a proxy that
+cannot be reached instead of the core; the same error with another local
+port is not another kind) logs one warning
 "scopes not fetched; keeping the last good set" (the 401s before the
 refusal is confirmed each log that line as an error). `/healthz` keeps answering and
 `GET /status` shows the certificate's `"state": "refused"` with
@@ -245,8 +288,9 @@ started on the enrolled host with the same state directory
 (`MEISCOPE_STATE_DIR`): they read the identity, present the collector
 certificate and trust only the pinned bundle for the core; the system roots
 and `MEISCOPE_CA_BUNDLE` are not used for that connection. They never renew
-the certificate (`run` does) and they read the identity once, when they
-start. If the state directory cannot be read, the identity cannot be loaded,
+the certificate (`run` does). They read the identity when they start; with
+`--every` they read it again at a 401 and once their certificate has
+expired (above). If the state directory cannot be read when they start, the identity cannot be loaded,
 or `MEISCOPE_CORE_URL` names another core than the one enrolled with, they
 stop with an error instead of falling back.
 
@@ -263,13 +307,13 @@ command runs as the user that owns the state directory (the container
 image, or a host where `MEISCOPE_STATE_DIR` belongs to that user).
 
 **Run them from a scheduler, one run per interval** (a systemd timer, cron),
-not as a long-lived `adapter run --every` or `ct-poll --every`. A long-lived
-process keeps the certificate it started with, and that certificate may be
-close to its end: `run` renews at two thirds of the lifetime, so of the 30
-days the core issues, as little as 10 days can be left when the process
-starts (less while renewals are failing). When that certificate expires the
-core refuses every submission from the process until it is restarted. If
-you do keep such a process running, restart it at least every 10 days.
+not as a long-lived `adapter run --every` or `ct-poll --every`. Each run then
+starts with the certificate that is current, and one that stopped at a 401
+is tried again at the next interval. A long-lived process does not need a
+restart after a renewal: it keeps the certificate it holds until the core
+answers 401 or that certificate expires, and then takes the renewed one from
+the state directory. The cycle in which the certificate expires can fail;
+the next one uses the renewed certificate.
 
 **No identity in the state directory: release packages refuse to submit.**
 Observations are sent to the core only with the collector certificate, over
@@ -370,7 +414,7 @@ scopes at the refresh interval until it is removed: remove it.
 
 | Path | Who may call it |
 |---|---|
-| `GET /healthz` | anyone who can reach the address (liveness for container probes) |
+| `GET /healthz` | anyone who can reach the address (liveness for container probes). It answers `{"status":"ok"}` and nothing else: no version or commit (run `meiscope-collector version` on the host for those) |
 | `GET /status` | loopback only: the caller's address **and** the `Host` header must be `localhost`, `127.0.0.1` or `[::1]` (any port). `MEISCOPE_STATUS_REMOTE=true` opens it to other callers |
 | `POST /pause`, `POST /resume` | loopback only, always, whatever address the listener binds ([probe.md](probe.md)) |
 

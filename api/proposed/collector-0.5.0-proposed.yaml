@@ -7,7 +7,7 @@ info:
     additive-only within /v1). The public collector repository vendors a copy
     of this file.
 
-    PROPOSAL (collector WP1.1, NOT adopted by the core): this file is the
+    PROPOSAL (collector WP1.1, adopted by the core in 0.9.0, see below): this file is the
     core's 0.4.1 contract plus additive changes for adapters that read
     certificate stores and files (osquery). api/collector.yaml stays
     byte-identical to the core's file; the core adopts this proposal in its
@@ -21,10 +21,15 @@ info:
 
     Compatibility: the change is additive within /v1 for readers that ignore
     unknown fields. The core's 0.4.1 and 0.8.1 ingest REJECT unknown fields
-    (additionalProperties false; DisallowUnknownFields), so the core must
+    (additionalProperties false), so the core must
     adopt this version, and for the new objects defined here must accept and
     ignore unknown fields, BEFORE a collector sends any of it. The collector
     keeps all of it behind MEISCOPE_FEATURE_LOCAL_STORE_V1 (off by default).
+    ADOPTED: the core took these additions into its 0.9.0 contract. This file
+    stays as the reference of what the collector sends behind that flag;
+    "task contract:proposal" now checks that the core's contract drops and
+    narrows nothing defined here. Its /healthz follows the core's 0.10.1 (status
+    only).
     Every request is authenticated by the collector's mTLS client certificate,
     which identifies its tenant and collector record; no request body names a
     tenant.
@@ -73,7 +78,7 @@ paths:
   /healthz:
     get:
       operationId: getCollectorHealthz
-      summary: Liveness and build information of the collector surface
+      summary: Liveness probe of the collector surface
       tags: [health]
       responses:
         "200":
@@ -144,18 +149,12 @@ components:
     Health:
       type: object
       additionalProperties: false
-      required: [status, version, commit]
+      required: [status]
       properties:
         status:
           type: string
           enum: [ok]
           description: Always "ok" when the process can answer.
-        version:
-          type: string
-          description: Semantic version of the core build, or "dev".
-        commit:
-          type: string
-          description: Source commit of the core build, or "none".
     ObservationBatch:
       type: object
       additionalProperties: false

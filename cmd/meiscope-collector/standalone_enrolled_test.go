@@ -131,7 +131,7 @@ func TestStandaloneCommandsRefuseABadIdentity(t *testing.T) {
 		_, err := newEnrolledRuntime(f.getenv, platform.Config{CoreURL: secret["MEISCOPE_CORE_URL"]}, quietLog(), f.deps())
 		return err
 	}()
-	_, clientErr := enrolledCoreClient(f.getenv, secret["MEISCOPE_CORE_URL"], f.core.Transport(), credential.None{}, time.Minute)
+	_, _, clientErr := enrolledCoreClient(f.getenv, secret["MEISCOPE_CORE_URL"], f.core.Transport(), credential.None{}, time.Minute)
 	const refused = "MEISCOPE_CORE_URL: must not carry a user name or password"
 	mismatch := "MEISCOPE_CORE_URL is https://REDACTED@core.elsewhere.test, but this collector enrolled with the core at " + f.core.URL
 	for name, c := range map[string]struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -266,5 +267,153 @@ func TestReplaceRefusesAnotherCollector(t *testing.T) {
 	}
 	if err := s.Replace(key, cred); err == nil {
 		t.Fatal("Replace accepted credentials for another collector")
+	}
+}
+
+// TestReloadTakesARenewalSavedByAnotherProcess: a standalone command holds
+// the identity it loaded at start; Reload takes the renewal the service has
+// saved since, and nothing else.
+func TestReloadTakesARenewalSavedByAnotherProcess(t *testing.T) {
+	core := enroltest.NewCore(t)
+	svc, dir := enrolled(t, core)
+	cmd, err := identity.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := cmd.Reload(); ok || err != nil {
+		t.Fatalf("Reload with nothing new on disk: %v, %v", ok, err)
+	}
+	gen := cmd.Generation()
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: cmd.Transport(core.Transport())}
+	if code := get(t, hc, core.URL+"/collector/v1/scopes"); code != http.StatusOK {
+		t.Fatalf("GET /scopes: %d", code)
+	}
+	first := core.LastClientSerial()
+
+	// The service renews, a second later on the core's clock.
+	now := time.Now().Add(time.Second)
+	core.SetNow(func() time.Time { return now })
+	key2, _ := identity.NewKey()
+	csr2, _ := identity.CSR(key2)
+	cl, _ := enrol.New(core.URL, &http.Client{Timeout: 10 * time.Second, Transport: svc.Transport(core.Transport())}, "test")
+	cred, err := cl.Renew(context.Background(), csr2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Replace(key2, cred); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := cmd.Reload(); !ok || err != nil {
+		t.Fatalf("Reload after a renewal: %v, %v", ok, err)
+	}
+	if cmd.Generation() == gen || !cmd.NotAfter().Equal(svc.NotAfter()) {
+		t.Fatal("the renewed certificate is not current after Reload")
+	}
+	if code := get(t, hc, core.URL+"/collector/v1/scopes"); code != http.StatusOK || core.LastClientSerial() == first {
+		t.Fatalf("after Reload: %d, the same client must present the renewed certificate", code)
+	}
+	// Once taken, the same renewal is not new any more.
+	if ok, err := cmd.Reload(); ok || err != nil {
+		t.Fatalf("second Reload: %v, %v", ok, err)
+	}
+}
+
+// TestReloadRefusesAnotherIdentity: a later certificate that was saved for
+// another collector, or for another core, is not a renewal of this one. A
+// command whose collector was revoked must stop on a host that was enrolled
+// again meanwhile, not go on under the new identity (Sentinel C44-1).
+func TestReloadRefusesAnotherIdentity(t *testing.T) {
+	const url, id = "https://core.example", "collector-1"
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	save := func(t *testing.T, dir, core, collector string, from time.Time) {
+		t.Helper()
+		key, err := identity.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := testpki.Create(t, testpki.LeafTemplate(collector, from, time.Hour), ca.Cert, key.Public(), ca.Key)
+		if _, err := identity.Save(dir, core, key, identity.Credentials{
+			CollectorID: collector, CertificateChain: testpki.PEM(leaf), CABundle: testpki.PEM(ca.Cert),
+			ScopeSigningKeys: []identity.ScopeSigningKey{scopeKey(t, "k1")},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for name, c := range map[string]struct {
+		core, id string
+		want     bool
+	}{
+		"another collector id":      {url, "collector-2", false},
+		"another core URL":          {"https://other.example", id, false},
+		"control: the same of both": {url, id, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			save(t, dir, url, id, start)
+			s, err := identity.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gen, notBefore := s.Generation(), s.NotBefore()
+			save(t, dir, c.core, c.id, start.Add(30*time.Second))
+			ok, err := s.Reload()
+			if ok != c.want || err != nil {
+				t.Fatalf("Reload: %v, %v, want %v", ok, err, c.want)
+			}
+			if s.CollectorID() != id || s.CoreURL() != url {
+				t.Fatalf("now collector %s at %s", s.CollectorID(), s.CoreURL())
+			}
+			if !c.want && (s.Generation() != gen || !s.NotBefore().Equal(notBefore)) {
+				t.Fatal("Reload said no, but the certificate in use changed")
+			}
+		})
+	}
+}
+
+// TestCheckHandOverPreparesTheDirectoryAndLeavesNothing: where Save could
+// keep an identity the check passes, a missing directory is created
+// owner-only as Save does, and no probe stays behind (the cases that need
+// root are in handover_unix_test.go).
+func TestCheckHandOverPreparesTheDirectoryAndLeavesNothing(t *testing.T) {
+	base := t.TempDir()
+	for _, d := range []string{base, filepath.Join(base, "missing", "state")} {
+		if err := identity.CheckHandOver(d); err != nil {
+			t.Fatalf("%s: %v", d, err)
+		}
+		if ents, err := os.ReadDir(d); err != nil || len(ents) != 0 {
+			t.Fatalf("%s: the check left %v behind (%v)", d, ents, err)
+		}
+		st, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: mode %v, want 0700", d, st.Mode().Perm())
+		}
+	}
+	// So is a directory created on the way: who can write there can replace
+	// the state directory.
+	if st, err := os.Stat(filepath.Join(base, "missing")); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o700) {
+		t.Fatalf("the created parent: %v (%v), want 0700", st.Mode().Perm(), err)
+	}
+}
+
+// TestCheckHandOverReportsAProbeItCannotRemove: a state directory in which a
+// file can be created but not removed is not one to spend the code on.
+func TestCheckHandOverReportsAProbeItCannotRemove(t *testing.T) {
+	restore := identity.OnRename(func(root *os.Root, name string) {
+		// Known to the check for a shared directory when enrol is killed here.
+		if !strings.HasPrefix(name, ".enrol-check-") {
+			t.Errorf("the probe is named %s", name)
+		}
+		if err := root.Remove(name); err != nil { // the check then fails to
+			t.Error(err)
+		}
+	})
+	defer restore()
+	err := identity.CheckHandOver(t.TempDir())
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "The enrolment code was not used") {
+		t.Fatalf("check: %v, want the failed removal and that the code was not used", err)
 	}
 }

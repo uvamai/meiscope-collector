@@ -3,7 +3,7 @@
 # collector.yaml and validates everything the collector emits in tests
 # against the core's file, so drift is caught when the core changes.
 #
-# Usage: task contract:diff CORE=<path to the core's api/openapi/collector.yaml>
+# Usage: task contract:diff CORE=<path to the core's collector.yaml>
 #        STRICT=1 also fails when the files differ at all (the vendored copy
 #        is meant to be byte-identical to the core's file).
 #
@@ -56,12 +56,14 @@ else
   status=1
 fi
 
-echo "--- proposal check: the collector's proposed contract against the core's file"
-if oasdiff breaking --flatten-allof "$core_abs" api/proposed/collector-0.5.0-proposed.yaml --fail-on ERR >/dev/null 2>&1; then
-  echo "PROPOSAL: no breaking change relative to the core's file"
+echo "--- proposal check: the core's file against the adopted 0.5.0 proposal (core 0.9.0 took it)"
+# WARN: oasdiff rates a removed request property (a field the collector sends
+# and a closed object of the core then refuses) as a warning only.
+if oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" --fail-on WARN >/dev/null 2>&1; then
+  echo "PROPOSAL: the core's file drops and narrows nothing the adopted proposal defines (an object that became closed is not reported here: TestAdoptedFieldsAreReviewed checks that once the file is vendored)"
 else
-  echo "PROPOSAL: breaking relative to the core's file (the proposal needs rebasing on it):"
-  oasdiff breaking --flatten-allof "$core_abs" api/proposed/collector-0.5.0-proposed.yaml || true
+  echo "PROPOSAL: the core's file breaks what the adopted proposal defines (store and file targets, adapter evidence):"
+  oasdiff breaking --flatten-allof api/proposed/collector-0.5.0-proposed.yaml "$core_abs" || true
   status=1
 fi
 exit "$status"
