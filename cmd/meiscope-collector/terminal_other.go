@@ -5,7 +5,13 @@ package main
 import (
 	"errors"
 	"os"
+	"syscall"
 )
+
+// stopSignal is never sent: no terminal is supported.
+const stopSignal = syscall.Signal(0)
+
+func suspend() {}
 
 // hideInput cannot hide what is typed on this system, so it refuses every
 // character device but accepts pipes and files.

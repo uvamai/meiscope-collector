@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -12,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
 	"github.com/uvamai/meiscope-collector/internal/identity"
@@ -161,7 +166,7 @@ func TestCredentialSetInterruptedGivesTheTerminalBack(t *testing.T) {
 	if err := credentialCmd(context.Background(), []string{"init"}, nil, &out, &errb, getenv); err != nil {
 		t.Fatal(err)
 	}
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		_, terminal := openPTY(t)
 		done := make(chan error, 1)
 		go func() {
@@ -269,5 +274,250 @@ func TestEnrolInterruptedGivesTheTerminalBack(t *testing.T) {
 	}
 	if ok, err := identity.Exists(filepath.Join(dir, "state")); err != nil || ok {
 		t.Errorf("an identity exists: %v, %v", ok, err)
+	}
+}
+
+const envRole = "TEST_TERMINAL_ROLE"
+
+// typedCommand is "credential set api_token" at a terminal of its own, started
+// as a shell starts it: another process owns the terminal, sees the command
+// stop, and lets it go on.
+type typedCommand struct {
+	keyboard, terminal *os.File
+	getenv             func(string) string
+	events             *bufio.Reader // from the shell: "started PID", "stopped", "ended CODE"
+	goOn               *os.File
+	pid                int
+}
+
+// TestTerminalRoles is the shell and the command of typedCommand.
+func TestTerminalRoles(t *testing.T) {
+	switch os.Getenv(envRole) {
+	case "command":
+		if err := credentialCmd(context.Background(), []string{"set", "api_token"}, os.Stdin, os.Stdout, os.Stderr, os.Getenv); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case "shell":
+		events, goOn := os.NewFile(3, "events"), os.NewFile(4, "go on")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTerminalRoles$") //nolint:gosec // the test binary itself
+		cmd.Env = append(os.Environ(), envRole+"=command")
+		cmd.Stdin, cmd.SysProcAttr = os.Stdin, &syscall.SysProcAttr{Foreground: true, Ctty: 0}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fmt.Fprintln(events, "started", cmd.Process.Pid)
+		for {
+			var ws syscall.WaitStatus
+			if _, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WUNTRACED, nil); errors.Is(err, syscall.EINTR) {
+				continue
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if !ws.Stopped() {
+				_, _ = fmt.Fprintln(events, "ended", ws.ExitStatus()) // -1 after a signal
+				return
+			}
+			_, _ = fmt.Fprintln(events, "stopped")
+			_, _ = goOn.Read(make([]byte, 1))
+			_ = syscall.Kill(cmd.Process.Pid, syscall.SIGCONT)
+		}
+	}
+}
+
+func startTyped(t *testing.T, prepare func(terminal *os.File)) *typedCommand {
+	t.Helper()
+	dir := t.TempDir()
+	c := &typedCommand{getenv: credEnv(dir)}
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, io.Discard, io.Discard, c.getenv); err != nil {
+		t.Fatal(err)
+	}
+	c.keyboard, c.terminal = openPTY(t)
+	if prepare != nil {
+		prepare(c.terminal)
+	}
+	events, eventsW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goOnR, goOn, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = events.Close(), goOn.Close() })
+	shell := exec.Command(os.Args[0], "-test.run=^TestTerminalRoles$") //nolint:gosec // the test binary itself
+	shell.Env = append(os.Environ(), envRole+"=shell")
+	for _, k := range []string{envCredentialFile, envCredentialKey} {
+		shell.Env = append(shell.Env, k+"="+c.getenv(k))
+	}
+	shell.Stdin, shell.ExtraFiles = c.terminal, []*os.File{eventsW, goOnR}
+	shell.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := errors.Join(shell.Start(), eventsW.Close(), goOnR.Close()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if c.pid != 0 {
+			_ = syscall.Kill(c.pid, syscall.SIGKILL)
+		}
+		_ = shell.Process.Kill()
+		_ = shell.Wait()
+	})
+	if err := events.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c.events, c.goOn = bufio.NewReader(events), goOn
+	if _, err := fmt.Sscanf(c.event(t), "started %d", &c.pid); err != nil {
+		t.Fatal(err)
+	}
+	waitHidden(t, c.terminal)
+	return c
+}
+
+func (c *typedCommand) event(t *testing.T) string {
+	t.Helper()
+	line, err := c.events.ReadString('\n')
+	if err != nil {
+		t.Fatalf("the command neither stops nor ends: %v", err)
+	}
+	return strings.TrimSpace(line)
+}
+
+func (c *typedCommand) typed(t *testing.T, s string) {
+	t.Helper()
+	if _, err := c.keyboard.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // the terminal hands it on in its own time
+}
+
+// nothingLeft fails when the next program at the terminal, usually the shell,
+// would get something of what was typed for this one.
+func (c *typedCommand) nothingLeft(t *testing.T) {
+	t.Helper()
+	if !echoes(t, c.terminal) {
+		t.Error("the terminal stays without display")
+	}
+	c.typed(t, "\n")
+	b := make([]byte, 256)
+	n, err := c.terminal.Read(b)
+	if err != nil || string(b[:n]) != "\n" {
+		t.Errorf("left for the next program: %q, %v", b[:n], err)
+	}
+}
+
+func (c *typedCommand) stored(t *testing.T) string {
+	t.Helper()
+	src, _, _ := fileSource(c.getenv)
+	s, err := src.Get(context.Background(), "api_token")
+	if errors.Is(err, credential.ErrNoFile) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Reveal()
+}
+
+// TestPastedLinesDoNotReachTheShell: the first line is the value, the others
+// are dropped.
+func TestPastedLinesDoNotReachTheShell(t *testing.T) {
+	c := startTyped(t, nil)
+	c.typed(t, "synthetic-one\nsynthetic-two\nsynthetic-three")
+	if got := c.event(t); got != "ended 0" {
+		t.Fatal(got)
+	}
+	c.nothingLeft(t)
+	if got := c.stored(t); got != "synthetic-one" {
+		t.Errorf("stored %q", got)
+	}
+}
+
+// TestAnEndFromOutsideLeavesNothingTyped: half a value is typed when the
+// command is ended.
+func TestAnEndFromOutsideLeavesNothingTyped(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			c := startTyped(t, nil)
+			c.typed(t, "synthetic-ha")
+			if err := syscall.Kill(c.pid, sig); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.event(t); got != "ended 1" {
+				t.Errorf("%s, want the command's own end", got)
+			}
+			c.nothingLeft(t)
+			if got := c.stored(t); got != "" {
+				t.Errorf("stored %q", got)
+			}
+		})
+	}
+}
+
+// TestKeysThatEndTheCommand: Ctrl-C and Ctrl-\ work at the prompt, also at a
+// terminal on which they were switched off before.
+func TestKeysThatEndTheCommand(t *testing.T) {
+	for name, key := range map[string]string{"Ctrl-C": "\x03", "Ctrl-\\": "\x1c"} {
+		t.Run(name, func(t *testing.T) {
+			c := startTyped(t, func(terminal *os.File) {
+				st, err := termios(terminal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				st.Lflag &^= syscall.ISIG
+				if err := setTermios(terminal, st); err != nil {
+					t.Fatal(err)
+				}
+			})
+			c.typed(t, "synthetic-ha"+key)
+			if got := c.event(t); got != "ended 1" {
+				t.Errorf("%s, want the command's own end", got)
+			}
+			c.nothingLeft(t)
+		})
+	}
+}
+
+// TestCtrlZGivesTheTerminalBack: while the command is stopped the terminal
+// shows what is typed; when it goes on it asks again, without display.
+func TestCtrlZGivesTheTerminalBack(t *testing.T) {
+	c := startTyped(t, nil)
+	for range 2 {
+		c.typed(t, "synthetic-ha\x1a")
+		if got := c.event(t); got != "stopped" {
+			t.Fatal(got)
+		}
+		c.nothingLeft(t)
+		if _, err := c.goOn.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		waitHidden(t, c.terminal)
+	}
+	c.typed(t, "synthetic-value\n")
+	if got := c.event(t); got != "ended 0" {
+		t.Fatal(got)
+	}
+	c.nothingLeft(t)
+	if got := c.stored(t); got != "synthetic-value" {
+		t.Errorf("stored %q", got)
+	}
+}
+
+type panicWriter struct{}
+
+func (panicWriter) Write([]byte) (int, error) { panic("synthetic") }
+
+// TestAPanicGivesTheTerminalBack: the prompt cannot be written.
+func TestAPanicGivesTheTerminalBack(t *testing.T) {
+	_, terminal := openPTY(t)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("no panic")
+			}
+		}()
+		_, _ = readValue(terminal, panicWriter{}, "value")
+	}()
+	if !echoes(t, terminal) {
+		t.Error("the terminal stays without display")
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
@@ -46,10 +47,11 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 
 // readToken returns the token from --token, or from --token-file (a path,
 // or "-" for standard input), trimmed. The token is a credential: it is
-// never printed or logged, nor shown when it is typed at a terminal. For a file it also returns the checked, still
-// open tokenFile, so the caller can wipe that same file after a successful
-// enrolment (AC-G3-13) and must Close it. A file that group or others can
-// read, that another user owns, or that is a symbolic link is refused.
+// never printed or logged, nor shown when it is typed at a terminal. For a
+// file it also returns the checked, still open tokenFile, so the caller can
+// wipe that same file after a successful enrolment (AC-G3-13) and must Close
+// it. A file that group or others can read, that another user owns, or that
+// is a symbolic link is refused.
 func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
@@ -227,7 +229,7 @@ func ownEntries(getenv func(string) string, dir string, paths ...string) []strin
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName}, buffer.Files()...)
+	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName, credential.LockFile}, buffer.Files()...)
 	for _, v := range []string{
 		envScopeState, envScopeFile, "MEISCOPE_CT_STATE_FILE", "MEISCOPE_BUFFER_DIR", "MEISCOPE_ADAPTER_STATE_FILE",
 		"MEISCOPE_RECEIVER_DIR", envCredentialFile, envCredentialKey, envCABundle,

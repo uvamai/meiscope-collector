@@ -8,15 +8,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
+	"time"
 
 	"filippo.io/age"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // FileSource reads credentials from an age-encrypted file (ADR-0009: the
@@ -121,31 +122,58 @@ func (f FileSource) Refs() ([]string, error) {
 	return out, nil
 }
 
-func (f FileSource) identities() ([]age.Identity, error) {
-	if runtime.GOOS != "windows" {
-		fi, err := os.Stat(f.IdentityPath)
-		if err != nil {
-			return nil, fmt.Errorf("credential identity: %w", err)
-		}
-		if fi.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("credential identity %s: %w", f.IdentityPath, ErrIdentityPermissions)
-		}
+// LockFile is the lock under which the credential file beside it is changed.
+const LockFile = "credentials.lock"
+
+const (
+	lockWait = 10 * time.Second
+	maxFile  = 1 << 20
+)
+
+// openBeside opens the directory path is in and returns it with the name path
+// has there.
+func openBeside(path string, create bool) (*statedir.Dir, string, error) {
+	path = filepath.Clean(path)
+	open := statedir.Open
+	if create {
+		open = statedir.Create
 	}
-	fh, err := os.Open(filepath.Clean(f.IdentityPath))
+	d, err := open(filepath.Dir(path))
+	return d, filepath.Base(path), err
+}
+
+func readFile(path string) ([]byte, fs.FileMode, error) {
+	d, name, err := openBeside(path, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Read(name, maxFile)
+}
+
+func (f FileSource) identities() ([]age.Identity, error) {
+	b, mode, err := readFile(f.IdentityPath)
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
 	}
-	defer func() { _ = fh.Close() }()
-	ids, err := age.ParseIdentities(fh)
+	if runtime.GOOS != "windows" && mode.Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("credential identity %s: %w", f.IdentityPath, ErrIdentityPermissions)
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(b))
 	if err != nil {
 		return nil, errors.New("credential identity file is not an age identity file")
 	}
 	return ids, nil
 }
 
-// load decrypts the file.
+// load reads and decrypts the file.
 func (f FileSource) load() (map[string]string, error) {
-	enc, err := os.ReadFile(filepath.Clean(f.Path))
+	enc, _, err := readFile(f.Path)
+	return f.decrypt(enc, err)
+}
+
+// decrypt takes what reading the file gave.
+func (f FileSource) decrypt(enc []byte, err error) (map[string]string, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s; check MEISCOPE_CREDENTIAL_FILE, or create the file with \"meiscope-collector credential set\"", ErrNoFile, f.Path)
 	}
@@ -160,7 +188,7 @@ func (f FileSource) load() (map[string]string, error) {
 	if err != nil {
 		return nil, errors.New("credential file cannot be decrypted with the identity file")
 	}
-	plain, err := io.ReadAll(io.LimitReader(r, 1<<20))
+	plain, err := io.ReadAll(io.LimitReader(r, maxFile))
 	if err != nil {
 		return nil, errors.New("credential file is damaged")
 	}
@@ -174,22 +202,27 @@ func (f FileSource) load() (map[string]string, error) {
 // InitIdentity creates a new age identity file with mode 0600. It refuses to
 // overwrite an existing file.
 func InitIdentity(path string) error {
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("%s already exists", path)
-	}
 	id, err := age.GenerateX25519Identity()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	d, name, err := openBeside(path, true)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte("# meiscope-collector credential keystore (age identity); keep private\n"+id.String()+"\n"), 0o600)
+	defer func() { _ = d.Close() }()
+	err = fsutil.CreateNew(d, name, []byte("# meiscope-collector credential keystore (age identity); keep private\n"+id.String()+"\n"))
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s already exists", path)
+	}
+	return err
 }
 
 // Set stores value under ref, re-encrypting the whole file to the identity's
 // recipient. The reference must be valid and the value non-empty. A file that
-// does not exist yet is created.
+// does not exist yet is created. Two commands that set values at the same time
+// wait for each other. Set by root, the file belongs to the owner of its
+// directory.
 func (f FileSource) Set(ref, value string) error {
 	if !refPattern.MatchString(ref) {
 		return fmt.Errorf("invalid credential reference %q", ref)
@@ -251,7 +284,22 @@ func (f FileSource) SetVaultNames(names []string) error {
 // change replaces the file with what edit makes of its entries. create allows
 // a file that does not exist yet.
 func (f FileSource) change(create bool, edit func(m map[string]string, vaultNames []string) error) error {
-	m, err := f.load()
+	d, name, err := openBeside(f.Path, create)
+	if err != nil {
+		_, err = f.decrypt(nil, err)
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	lock, err := d.Lock(context.Background(), LockFile, statedir.Exclusive, lockWait)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was changed", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+	if err := d.Clean(name); err != nil {
+		return fmt.Errorf("credential file: %w", err)
+	}
+	enc, _, err := d.Read(name, maxFile)
+	m, err := f.decrypt(enc, err)
 	if create && errors.Is(err, ErrNoFile) {
 		m, err = map[string]string{}, nil
 	}
@@ -292,5 +340,8 @@ func (f FileSource) change(create bool, edit func(m map[string]string, vaultName
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(f.Path, buf.Bytes())
+	if buf.Len() > maxFile {
+		return fmt.Errorf("the credential file would be larger than %d KiB; nothing was changed", maxFile>>10)
+	}
+	return fsutil.Replace(d, name, buf.Bytes())
 }

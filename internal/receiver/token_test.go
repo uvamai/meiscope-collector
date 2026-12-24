@@ -1,8 +1,10 @@
 package receiver_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,6 +26,8 @@ type countingCreds struct {
 	err   error
 	reads int
 	wait  chan struct{} // when set, Get waits for it or for ctx
+	slow  func()        // when set, called during a read
+	limit time.Duration // the time the last read was given
 }
 
 func (c *countingCreds) set(value string, err error) {
@@ -41,8 +45,14 @@ func (c *countingCreds) count() int {
 func (c *countingCreds) Get(ctx context.Context, _ string) (credential.Secret, error) {
 	c.mu.Lock()
 	c.reads++
-	value, err, wait := c.value, c.err, c.wait
+	value, err, wait, slow := c.value, c.err, c.wait, c.slow
+	if end, ok := ctx.Deadline(); ok {
+		c.limit = time.Until(end)
+	}
 	c.mu.Unlock()
+	if slow != nil {
+		slow()
+	}
 	if wait != nil {
 		select {
 		case <-wait:
@@ -58,8 +68,13 @@ func (c *countingCreds) Get(ctx context.Context, _ string) (credential.Secret, e
 
 func countingReceiver(t *testing.T, c *countingCreds) (http.Handler, *clock.Fake) {
 	t.Helper()
+	return loggingReceiver(t, c, nil)
+}
+
+func loggingReceiver(t *testing.T, c *countingCreds, log *slog.Logger) (http.Handler, *clock.Fake) {
+	t.Helper()
 	clk := clock.NewFake(t0)
-	r, err := receiver.New(receiver.Config{Enabled: true, Addr: "127.0.0.1:9100", Dir: t.TempDir(), TokenRef: "push_token", RatePerSecond: 1000, Burst: 1000}, c, clk, osquery.ValidateEvent)
+	r, err := receiver.New(receiver.Config{Enabled: true, Addr: "127.0.0.1:9100", Dir: t.TempDir(), TokenRef: "push_token", RatePerSecond: 1000, Burst: 1000, Log: log}, c, clk, osquery.ValidateEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,12 +207,123 @@ func TestACallerThatLeavesDoesNotFailTheRead(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond)
 	close(c.wait)
+	answers := map[int]int{}
 	for range 9 {
-		if got := <-codes; got != http.StatusNoContent {
-			t.Errorf("status %d, want 204", got)
-		}
+		answers[<-codes]++
+	}
+	if answers[http.StatusNoContent] != 8 || answers[http.StatusServiceUnavailable] != 1 {
+		t.Errorf("answers %v, want 204 for the 8 that stayed", answers)
 	}
 	if n := c.count(); n != 1 {
 		t.Errorf("%d reads for 9 concurrent requests, want 1", n)
+	}
+}
+
+// TestThePauseStartsWhenTheReadHasFailed: a source that needs 30 seconds to
+// fail is still read only once for ten requests, and again after the pause.
+func TestThePauseStartsWhenTheReadHasFailed(t *testing.T) {
+	c := &countingCreds{err: errors.New("no answer")}
+	h, clk := countingReceiver(t, c)
+	c.slow = func() { clk.Advance(30 * time.Second) }
+	for range 10 {
+		if got := post(t, h, "any", ""); got != http.StatusServiceUnavailable {
+			t.Fatalf("status %d, want 503", got)
+		}
+	}
+	if n := c.count(); n != 1 {
+		t.Errorf("%d reads for 10 requests, want 1", n)
+	}
+	clk.Advance(15 * time.Second)
+	_ = post(t, h, "any", "")
+	if n := c.count(); n != 2 {
+		t.Errorf("%d reads after the pause, want 2", n)
+	}
+}
+
+// TestASlowReadDoesNotLengthenTheHoldTime: a token is used for one minute
+// from the moment the source was asked for it.
+func TestASlowReadDoesNotLengthenTheHoldTime(t *testing.T) {
+	c := &countingCreds{value: token}
+	h, clk := countingReceiver(t, c)
+	c.slow = func() { clk.Advance(9 * time.Second) }
+	_ = post(t, h, token, event("/a.pem"))
+	clk.Advance(51 * time.Second)
+	_ = post(t, h, token, event("/a.pem"))
+	if n := c.count(); n != 2 {
+		t.Errorf("%d reads, want 2", n)
+	}
+}
+
+// TestAReadEndsBeforeTheAnswerIsDue: the server ends an answer after 15 s.
+func TestAReadEndsBeforeTheAnswerIsDue(t *testing.T) {
+	c := &countingCreds{value: token}
+	h, _ := countingReceiver(t, c)
+	_ = post(t, h, token, event("/a.pem"))
+	if c.limit <= 0 || c.limit > 12*time.Second {
+		t.Errorf("a read may take %s", c.limit)
+	}
+}
+
+// TestACallerThatLeavesDoesNotWait: neither the caller that started the read
+// nor one that waits for it stays once its request has ended.
+func TestACallerThatLeavesDoesNotWait(t *testing.T) {
+	c := &countingCreds{value: token, wait: make(chan struct{})}
+	defer close(c.wait)
+	h, _ := countingReceiver(t, c)
+	ctx, leave := context.WithCancel(context.Background())
+	left := make(chan int, 3)
+	for range 3 {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(event("/a.pem"))).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			left <- rec.Code
+		}()
+	}
+	for c.count() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	leave()
+	for range 3 {
+		select {
+		case got := <-left:
+			if got != http.StatusServiceUnavailable {
+				t.Errorf("status %d", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a caller that has left still waits for the read")
+		}
+	}
+}
+
+// TestAFailedReadIsLoggedOnce: the log says why pushes are refused, once per
+// read and without the token of any side.
+func TestAFailedReadIsLoggedOnce(t *testing.T) {
+	c := &countingCreds{value: token}
+	var log bytes.Buffer
+	h, clk := loggingReceiver(t, c, slog.New(slog.NewTextHandler(&log, nil)))
+	_ = post(t, h, token, event("/a.pem"))
+	if log.Len() != 0 {
+		t.Errorf("logged without a failure: %s", &log)
+	}
+	c.set("", errors.New("source is down"))
+	clk.Advance(time.Minute)
+	for range 5 {
+		_ = post(t, h, "presented-by-a-caller", "")
+	}
+	got := log.String()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "source is down") || !strings.Contains(got, "push_token") {
+		t.Errorf("log: %q, want one line with the reason and the reference", got)
+	}
+	clk.Advance(15 * time.Second)
+	c.set("", nil)
+	_ = post(t, h, "presented-by-a-caller", "")
+	got = log.String()
+	if strings.Count(got, "\n") != 2 || !strings.Contains(got, "the bearer token is empty") {
+		t.Errorf("log after the pause: %q", got)
+	}
+	if strings.Contains(got, token) || strings.Contains(got, "presented") {
+		t.Errorf("a token is in the log: %q", got)
 	}
 }

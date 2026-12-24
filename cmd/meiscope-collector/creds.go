@@ -65,23 +65,28 @@ func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
 	if !ok {
 		return readLine(stdin)
 	}
-	// Main turns these signals into a cancelled context, which does not end a
-	// read: they are taken here, before the display is switched off, so that
-	// it is always switched on again.
+	// Main turns the first two into a cancelled context, which does not end a
+	// read, and the others end the process at once. All are taken here, before
+	// the display is switched off, so that it is always switched on again. No
+	// program can do that when it is killed (SIGKILL) or aborted (SIGABRT).
+	end := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sig, end...)
 	defer signal.Stop(sig)
 	restore, err := hideInput(f)
 	if err != nil {
-		return "", fmt.Errorf("the value typed here would be shown on the screen (%w): pipe it in instead", err)
+		return "", errShown(err)
 	}
 	if restore == nil { // not a terminal
 		signal.Stop(sig)
 		return readLine(f)
 	}
-	fmt.Fprintf(stderr, "%s (not shown): ", what)
 	defer fmt.Fprintln(stderr)
-	defer restore()
+	defer func() { restore() }()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, stopSignal)
+	defer signal.Stop(stop)
+	fmt.Fprintf(stderr, "%s (not shown): ", what)
 	type answer struct {
 		line string
 		err  error
@@ -91,15 +96,32 @@ func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
 		line, err := readLine(f)
 		got <- answer{line, err}
 	}()
-	select {
-	case a := <-got:
-		if len(a.line) >= maxTyped {
-			return "", errors.New("the value is too long for a terminal, which cuts long lines: pipe it in instead")
+	for {
+		select {
+		case a := <-got:
+			if len(a.line) >= maxTyped {
+				return "", errors.New("the value is too long for a terminal, which cuts long lines: pipe it in instead")
+			}
+			return a.line, a.err
+		case <-sig:
+			return "", errors.New("interrupted")
+		case <-stop:
+			restore()
+			suspend()
+			hidden, err := hideInput(f)
+			if err != nil {
+				return "", errShown(err)
+			}
+			if hidden != nil {
+				restore = hidden
+			}
+			fmt.Fprintf(stderr, "\n%s (not shown): ", what)
 		}
-		return a.line, a.err
-	case <-sig:
-		return "", errors.New("interrupted")
 	}
+}
+
+func errShown(err error) error {
+	return fmt.Errorf("the value typed here would be shown on the screen (%w): pipe it in instead", err)
 }
 
 func readLine(r io.Reader) (string, error) {

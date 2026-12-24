@@ -5,13 +5,16 @@ package main
 import (
 	"errors"
 	"os"
+	"os/signal"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
 // hideInput switches off the display of what is typed when f is a terminal
-// and returns the function that switches it back on. It returns nil when f is
-// not a terminal.
+// and returns the function that switches it back on and drops the input nobody
+// has read: the next program at the terminal, usually the shell, would show it
+// and might run it. It returns nil when f is not a terminal.
 func hideInput(f *os.File) (restore func(), err error) {
 	st, err := f.Stat()
 	if err != nil {
@@ -30,7 +33,26 @@ func hideInput(f *os.File) (restore func(), err error) {
 	if err := setTermios(f, &hidden); err != nil {
 		return nil, err
 	}
-	return func() { _ = setTermios(f, old) }, nil
+	return func() { _ = ioctl(f, ioctlSetTermiosFlush, old) }, nil
+}
+
+// stopSignal is sent by Ctrl-Z.
+const stopSignal = syscall.SIGTSTP
+
+// suspend stops the process and returns when it goes on. Go does not give
+// stopSignal its default action back once it was caught, so this uses another
+// signal that stops a process. Like Ctrl-Z it does nothing where no shell
+// could let the process go on, for example for the first process of a
+// container: then suspend returns after a moment.
+func suspend() {
+	goOn := make(chan os.Signal, 1)
+	signal.Notify(goOn, syscall.SIGCONT)
+	defer signal.Stop(goOn)
+	_ = syscall.Kill(os.Getpid(), syscall.SIGTTOU)
+	select {
+	case <-goOn:
+	case <-time.After(time.Second):
+	}
 }
 
 func termios(f *os.File) (*syscall.Termios, error) {

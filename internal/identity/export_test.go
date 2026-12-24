@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"os"
+
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // OnRename has every rename that gives an identity file its final name
@@ -37,13 +39,13 @@ func FailRename(fail func(root *os.Root, tmp string) error) (restore func()) {
 // in parallel.
 func FailHandOver(err error) (restore func()) {
 	prev := handOver
-	handOver = func(*os.Root) (*owner, error) { return nil, err }
+	handOver = func(*os.Root) (*statedir.Dir, error) { return nil, err }
 	return func() { handOver = prev }
 }
 
 // HandOverError is the error of the look for the owner of root's directory.
 func HandOverError(root *os.Root) error {
-	_, err := handOverTo(root)
+	_, err := statedir.New(root)
 	return err
 }
 
@@ -67,7 +69,11 @@ func WriteFiles(dir string, data map[string][]byte) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	return writeFiles(root, data, nil)
+	files, err := newStateFiles(root)
+	if err != nil {
+		return err
+	}
+	return writeFiles(files, data)
 }
 
 // NotShared and UsedByOthers are the check for a directory that others use.
