@@ -91,7 +91,27 @@ lifetime with a new key.
 | `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
-| `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). If you choose another place, every directory above it, up to `/`, must belong to root and be writable by root only (`namei -l PATH` shows them), not just its parent. `enrol` does not check this. Whoever can write to one of them can put a link there, and `enrol` run as root then creates the directory, or makes one 0700, where that user chose. `enrol` run as root writes the identity into the directory it opens under that name and hands the files to that directory's owner. **It must be a directory that only the collector uses, never a shared one such as `/tmp` or `/var/lib`**: `enrol` closes it to every other user (mode 0700). As a guard `enrol` stops, before it changes anything or uses the code, at a directory with the sticky bit, and at one that is not 0700 yet and holds files other than the collector's own (its identity, state and buffer files, paths your settings name, `lost+found`); if such a directory is the collector's, run `chmod 700` on it first |
+| `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). Read "Choosing another state directory" below before you change it |
+
+#### Choosing another state directory
+
+**Every directory above it, up to `/`, must belong to root and be writable by
+root only**, not just its parent (`namei -l PATH` shows them). `enrol` does not
+check this. **A user who can write to one of those directories can obtain the
+collector's private key**, and with it the collector's identity at the core:
+`enrol` run as root writes the identity into the directory it finds under that
+name and gives the files to that directory's owner, so a user who puts a
+directory of their own there can read `identity.pem`. Such a user can also put
+a link there, and `enrol` run as root then creates the directory, or makes one
+0700, where that user chose. Never use a place such as `/tmp/collector`.
+
+**It must be a directory that only the collector uses, never a shared one such
+as `/tmp` or `/var/lib`**: `enrol` closes it to every other user (mode 0700).
+As a guard `enrol` stops, before it changes anything or uses the code, at a
+directory with the sticky bit, and at one that is not 0700 yet and holds files
+other than the collector's own (its identity, state and buffer files, paths
+your settings name, `lost+found`). If such a directory is the collector's, run
+`chmod 700` on it first.
 
 The first contact trusts **one** CA bundle and nothing else (not the system
 roots), and the collector never follows a redirect, so the token is only
