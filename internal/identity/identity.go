@@ -187,29 +187,11 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("state directory: %w", err)
-	}
-	// One handle on the directory for everything that follows: the owner is
-	// read from it and every file is created, handed over and renamed through
-	// it. A directory that another user swaps for a link after this point is
-	// not followed: root keeps writing into the directory it opened, for the
-	// owner it read there (Sentinel P40-4 on collector #40).
-	root, err := os.OpenRoot(dir)
+	root, own, err := openStateDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	opened(root)
-	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
-		return nil, fmt.Errorf("state directory: %w", err)
-	}
-	// Root enrolling into a directory another user owns (the packaged
-	// service's user) gives the files to that user as it writes them.
-	own, err := handOverTo(root)
-	if err != nil {
-		return nil, fmt.Errorf("state directory: %w", err)
-	}
 	s := &Store{dir: dir}
 	if err := s.write(root, core, key, cred, p, own); err != nil {
 		return nil, err
@@ -217,38 +199,74 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	return s, nil
 }
 
-// CheckHandOver reports whether Save could give the identity files to the
-// owner of dir, before the caller spends anything on them (an enrolment
-// code; Sentinel P40-10 on collector #40). Only root writing into a
-// directory another user owns hands files over, through the descriptor,
-// which needs CAP_CHOWN. It does that once with an empty file, which it
-// removes. A directory that does not exist yet is created by Save and needs
-// no hand-over.
-func CheckHandOver(dir string) error {
-	root, err := os.OpenRoot(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+// openStateDir opens dir for writing an identity into it: it creates dir
+// (0700) if needed and makes it owner-only. It also returns the user the
+// files are given to, nil when they stay with the caller. The caller closes
+// the handle.
+func openStateDir(dir string) (*os.Root, *owner, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
 	}
+	// One handle on the directory for everything that follows: the owner is
+	// read from it and every file is created, handed over and renamed through
+	// it. A directory that another user swaps for a link after this point is
+	// not followed: root keeps writing into the directory it opened, for the
+	// owner it read there (Sentinel P40-4 on collector #40). dir itself may
+	// be a link: systemd makes it one for a dynamic user's state directory.
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return fmt.Errorf("state directory: %w", err)
+		return nil, nil, err
+	}
+	opened(root)
+	if err := ownerOnly(root); err != nil { // a directory needs x; 0700 is owner-only
+		_ = root.Close()
+		return nil, nil, err
+	}
+	// Root enrolling into a directory another user owns (the packaged
+	// service's user) gives the files to that user as it writes them.
+	own, err := handOverTo(root)
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	return root, own, nil
+}
+
+// probeSize is more than the identity files take together.
+const probeSize = 32 << 10
+
+// CheckHandOver reports whether Save could keep an identity in dir, before
+// the caller spends anything on it (an enrolment code; Sentinel P40-10 on
+// collector #40, C44-4). It prepares dir as Save does (created if missing,
+// mode 0700), then writes one file of zeros there with the steps Save uses,
+// the hand-over to the directory's owner included, and removes it. It is a
+// check, not a guarantee: Save takes every step again.
+func CheckHandOver(dir string) error {
+	root, own, err := openStateDir(dir)
+	if err != nil {
+		return cannotKeep(dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	own, err := handOverTo(root)
-	if err != nil || own == nil {
-		return err
+	name := ".enrol-check-" + rand.Text()
+	if err := writeAtomic(root, name, make([]byte, probeSize), 0o600, own); err != nil {
+		if errors.Is(err, errHandOver) {
+			return fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
+		}
+		return cannotKeep(dir, err)
 	}
-	f, name, err := createTemp(root, ".handover-check-")
-	if err != nil {
-		return fmt.Errorf("state directory: %w", err)
-	}
-	err = own.take(f)
-	_ = f.Close()
-	_ = root.Remove(name)
-	if err != nil {
-		return fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
+	if err := root.Remove(name); err != nil {
+		return cannotKeep(dir, err)
 	}
 	return nil
 }
+
+func cannotKeep(dir string, err error) error {
+	return fmt.Errorf("the identity cannot be kept in the state directory %s (%w): run enrol as root, or as the user that owns the directory, and check that it is writable and has mode 0700. The enrolment code was not used", dir, err)
+}
+
+// errHandOver marks a file that could not be given to the owner of the
+// state directory.
+var errHandOver = errors.New("hand it to the owner")
 
 // write persists cred in the directory root refers to and swaps it into
 // memory. The CA bundle, the scope
@@ -332,7 +350,7 @@ func writeAtomic(root *os.Root, name string, data []byte, perm fs.FileMode, own 
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := own.take(f); err != nil {
-		return fmt.Errorf("write %s: hand it to the owner of %s: %w", name, root.Name(), err)
+		return fmt.Errorf("write %s: %w of %s: %w", name, errHandOver, root.Name(), err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)

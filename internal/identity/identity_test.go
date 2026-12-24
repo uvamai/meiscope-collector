@@ -370,17 +370,25 @@ func TestReloadRefusesAnotherIdentity(t *testing.T) {
 	}
 }
 
-// TestCheckHandOverNeedsNothingHere: not root, or a directory Save creates:
-// there is nothing to hand over, the check passes and leaves nothing behind
-// (the root case is in handover_unix_test.go).
-func TestCheckHandOverNeedsNothingHere(t *testing.T) {
-	dir := t.TempDir()
-	for _, d := range []string{dir, filepath.Join(dir, "missing")} {
+// TestCheckHandOverPreparesTheDirectoryAndLeavesNothing: where Save could
+// keep an identity the check passes, a missing directory is created
+// owner-only as Save does, and no probe stays behind (the cases that need
+// root are in handover_unix_test.go).
+func TestCheckHandOverPreparesTheDirectoryAndLeavesNothing(t *testing.T) {
+	base := t.TempDir()
+	for _, d := range []string{base, filepath.Join(base, "missing", "state")} {
 		if err := identity.CheckHandOver(d); err != nil {
 			t.Fatalf("%s: %v", d, err)
 		}
-	}
-	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
-		t.Fatalf("the check left %v behind (%v)", ents, err)
+		if ents, err := os.ReadDir(d); err != nil || len(ents) != 0 {
+			t.Fatalf("%s: the check left %v behind (%v)", d, ents, err)
+		}
+		st, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: mode %v, want 0700", d, st.Mode().Perm())
+		}
 	}
 }

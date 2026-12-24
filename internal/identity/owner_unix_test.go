@@ -3,8 +3,10 @@
 package identity_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,5 +41,78 @@ func TestSaveMakesAnExistingStateDirectoryOwnerOnly(t *testing.T) {
 	}
 	if _, err := identity.Load(dir); err != nil {
 		t.Errorf("the saved identity does not load: %v", err)
+	}
+}
+
+// TestCheckHandOverDoesNotCreateThroughALink: the state directory's path may
+// be a link to a directory (systemd makes one for a dynamic user), but a
+// link that leads nowhere is an error, not a directory to create at its
+// target.
+func TestCheckHandOverDoesNotCreateThroughALink(t *testing.T) {
+	base := t.TempDir()
+	target, link := filepath.Join(base, "target"), filepath.Join(base, "state")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(link); err == nil || !strings.Contains(err.Error(), "The enrolment code was not used") {
+		t.Fatalf("a link that leads nowhere: %v, want an error", err)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the link's target was created (%v)", err)
+	}
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(link); err != nil {
+		t.Fatalf("a link to a directory: %v", err)
+	}
+	if ents, err := os.ReadDir(target); err != nil || len(ents) != 0 {
+		t.Fatalf("the check left %v behind (%v)", ents, err)
+	}
+}
+
+// TestCheckHandOverStaysInTheDirectoryItOpened: the path is swapped for a
+// link to another directory right after it was opened; the check works on the
+// directory it opened, and the other one is not touched.
+func TestCheckHandOverStaysInTheDirectoryItOpened(t *testing.T) {
+	base := t.TempDir()
+	dir, moved, other := filepath.Join(base, "state"), filepath.Join(base, "moved"), filepath.Join(base, "other")
+	for _, d := range []string{dir, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o750); err != nil { //nolint:gosec // the test needs group-readable directories
+			t.Fatal(err)
+		}
+	}
+	restore := identity.OnOpen(func(*os.Root) {
+		if err := errors.Join(os.Rename(dir, moved), os.Symlink(other, dir)); err != nil {
+			t.Errorf("swap: %v", err)
+		}
+	})
+	seen := 0
+	unhook := identity.OnRename(func(*os.Root, string) {
+		seen++
+		if ents, err := os.ReadDir(moved); err != nil || len(ents) != 1 {
+			t.Errorf("the probe is not in the directory that was opened: %v (%v)", ents, err)
+		}
+	})
+	err := identity.CheckHandOver(dir)
+	unhook()
+	restore()
+	if err != nil || seen != 1 {
+		t.Fatalf("check: %v (%d probes)", err, seen)
+	}
+	for d, want := range map[string]os.FileMode{moved: 0o700, other: 0o750} {
+		st, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != want {
+			t.Errorf("%s: mode %v, want %v", filepath.Base(d), st.Mode().Perm(), want)
+		}
+		if ents, err := os.ReadDir(d); err != nil || len(ents) != 0 {
+			t.Errorf("%s: %v left behind (%v)", filepath.Base(d), ents, err)
+		}
 	}
 }

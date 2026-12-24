@@ -272,3 +272,54 @@ func TestCheckHandOverAsRootWithoutCAPCHOWN(t *testing.T) {
 		t.Fatalf("a directory that Save creates: %v", err)
 	}
 }
+
+// TestCheckHandOverNeverWidensAnotherUsersDirectory: root makes a directory
+// of another user owner-only, but gives that user no right the directory did
+// not have; the owner stays, and nothing is left behind (Sentinel C44-4 on
+// collector #44). Needs root: CI runs it in the root step of the unit job.
+func TestCheckHandOverNeverWidensAnotherUsersDirectory(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
+	}
+	const uid, gid = 61693, 61694
+	for _, c := range []struct {
+		name       string
+		mode, want os.FileMode
+		ok         bool
+	}{
+		{"0755 is narrowed", 0o755, 0o700, true},
+		{"sticky is narrowed", 0o700 | os.ModeSticky, 0o700, true},
+		{"0500 is refused", 0o500, 0o500, false},
+		{"0050 is refused", 0o050, 0o050, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(dir, uid, gid); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			err := identity.CheckHandOver(dir)
+			if (err == nil) != c.ok || (err != nil && !strings.Contains(err.Error(), "The enrolment code was not used")) {
+				t.Fatalf("check: %v, want success %t", err, c.ok)
+			}
+			st, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Mode() & (os.ModePerm | os.ModeSticky); got != c.want {
+				t.Errorf("mode %v, want %v", got, c.want)
+			}
+			if u, g := ownerOf(t, dir); u != uid || g != gid {
+				t.Errorf("owner %d:%d, want %d:%d", u, g, uid, gid)
+			}
+			if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+				t.Errorf("the check left %v behind (%v)", ents, err)
+			}
+		})
+	}
+}
