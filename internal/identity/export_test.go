@@ -50,3 +50,6 @@ func WriteFiles(dir string, data map[string][]byte) error {
 	defer func() { _ = root.Close() }()
 	return writeFiles(root, data, nil)
 }
+
+// NoneInTheWay is the check for a directory in place of an identity file.
+var NoneInTheWay = noneInTheWay

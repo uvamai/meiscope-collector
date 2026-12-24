@@ -262,12 +262,21 @@ const probeSize = 32 << 10
 // check, not a guarantee: Save takes every step again.
 //
 // Making a directory owner-only locks everybody else out of it, so one that
-// seems to be shared is refused first and left as it is (notShared). ours
-// names what the collector may already keep in dir besides the identity.
+// seems to be shared is refused first and left as it is (notShared), and so
+// is one with a directory in place of an identity file (noneInTheWay). An
+// empty shared directory without the sticky bit is not recognised. ours names what the collector may already keep in dir besides the identity.
 // Save has no such check: a renewal must go on working in a directory that
 // is in use already.
 func CheckHandOver(dir string, ours ...string) error {
-	root, own, err := openStateDir(dir, func(r *os.Root) error { return notShared(r, ours) })
+	root, own, err := openStateDir(dir, func(r *os.Root) error {
+		if err := notShared(r, ours); err != nil {
+			return err
+		}
+		return noneInTheWay(r)
+	})
+	if errors.Is(err, errInTheWay) {
+		return fmt.Errorf("the state directory %s holds %w, where enrol writes a file: move it away. The enrolment code was not used", dir, err)
+	}
 	if errors.Is(err, errShared) {
 		return fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
 	}
@@ -275,12 +284,6 @@ func CheckHandOver(dir string, ours ...string) error {
 		return cannotKeep(dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	// A file cannot be renamed over a directory; it replaces anything else.
-	for _, n := range identityNames {
-		if st, err := root.Lstat(n); err == nil && st.IsDir() {
-			return fmt.Errorf("the state directory %s holds a directory named %s, where enrol writes a file: move it away. The enrolment code was not used", dir, n)
-		}
-	}
 	name := probePrefix + rand.Text()
 	if err := writeAtomic(root, name, make([]byte, probeSize), 0o600, own); err != nil {
 		if errors.Is(err, errHandOver) {
@@ -290,6 +293,26 @@ func CheckHandOver(dir string, ours ...string) error {
 	}
 	if err := root.Remove(name); err != nil {
 		return cannotKeep(dir, err)
+	}
+	return nil
+}
+
+// errInTheWay marks a directory that has the name of an identity file.
+var errInTheWay = errors.New("a directory named")
+
+// noneInTheWay refuses a state directory in which one of the identity files
+// could not get its name: a file cannot be renamed over a directory. It
+// replaces anything else, a link included.
+func noneInTheWay(root *os.Root) error {
+	for _, n := range identityNames {
+		st, err := root.Lstat(n)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		case st.IsDir():
+			return fmt.Errorf("%w %s", errInTheWay, n)
+		}
 	}
 	return nil
 }

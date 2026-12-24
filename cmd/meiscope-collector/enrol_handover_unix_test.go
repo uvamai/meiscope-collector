@@ -395,10 +395,14 @@ func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
 }
 
 // TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay: as root or not, enrol does
-// not ask the core when one of the identity's names is a directory.
+// not ask the core when one of the identity's names is a directory, and it
+// leaves the mode of the state directory as it was (Sentinel C44-E5).
 func TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay(t *testing.T) {
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
-	stateLayout(t, base, 0o700, "ca.pem/")
+	dir := stateLayout(t, base, 0o755, "ca.pem/", "buffer.log")
 	_ = enrolKeepsTheCode(t, core, enrolEnv(core, base))
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("the state directory now has mode %v (%v), want 0755", st.Mode().Perm(), err)
+	}
 }

@@ -93,10 +93,8 @@ lifetime with a new key.
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). Read "Choosing another state directory" below before you change it |
 
-#### Choosing another state directory
-
-**Every directory above it, up to `/`, must belong to root and be writable by
-root only**, not just its parent (`namei -l PATH` shows them). `enrol` does not
+**Choosing another state directory.** Every directory above it, up to `/`, must belong to root and be writable by
+root only, not just its parent (`namei -l PATH` shows them). `enrol` does not
 check this. **A user who can write to one of those directories can obtain the
 collector's private key**, and with it the collector's identity at the core:
 `enrol` run as root writes the identity into the directory it finds under that
@@ -111,7 +109,9 @@ As a guard `enrol` stops, before it changes anything or uses the code, at a
 directory with the sticky bit, and at one that is not 0700 yet and holds files
 other than the collector's own (its identity, state and buffer files, paths
 your settings name, `lost+found`). If such a directory is the collector's, run
-`chmod 700` on it first.
+`chmod 700` on it first. The guard goes by what the directory holds, so **an
+empty shared directory without the sticky bit is not recognised**: `enrol`
+takes it for the collector's and closes it to everybody else.
 
 The first contact trusts **one** CA bundle and nothing else (not the system
 roots), and the collector never follows a redirect, so the token is only

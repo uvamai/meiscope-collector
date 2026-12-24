@@ -211,9 +211,16 @@ func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
 			if err := os.Mkdir(name, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // the test needs a directory that is not owner-only yet
+				t.Fatal(err)
+			}
 			err := identity.CheckHandOver(dir)
-			if err == nil || !strings.Contains(err.Error(), "a directory named "+e.Name()) || !strings.Contains(err.Error(), "The enrolment code was not used") {
+			if err == nil || !strings.Contains(err.Error(), "holds a directory named "+e.Name()+", where enrol writes a file: move it away.") || !strings.Contains(err.Error(), "The enrolment code was not used") {
 				t.Fatalf("check: %v, want an error that names %s", err, e.Name())
+			}
+			// A directory that is refused stays as it was (Sentinel C44-E5).
+			if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
+				t.Errorf("mode %v (%v), want 0755 as before the check", st.Mode().Perm(), err)
 			}
 			if ents, err := os.ReadDir(dir); err != nil || len(ents) != 1 {
 				t.Fatalf("the check left %v (%v)", ents, err)
@@ -225,5 +232,48 @@ func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
 				t.Fatalf("a link to a directory: %v", err)
 			}
 		})
+	}
+}
+
+// TestNoneInTheWayReportsAFailedLook: an entry that cannot be looked at is an
+// error, not an entry that is not there (Sentinel C44-E5).
+func TestNoneInTheWayReportsAFailedLook(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.NoneInTheWay(root); err != nil {
+		t.Fatalf("control, an empty directory: %v", err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.NoneInTheWay(root); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("a directory that cannot be read: %v, want ErrClosed", err)
+	}
+}
+
+// TestCheckHandOverNeedsToSeeWhatIsInTheWay: in a directory of the caller's
+// that has no search right the entries can be listed but not looked at. The
+// check stops there and does not guess: a directory in place of ca.pem would
+// otherwise come to light only after the code is spent (Sentinel C44-E5).
+func TestCheckHandOverNeedsToSeeWhatIsInTheWay(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may look at every entry")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(filepath.Join(dir, "ca.pem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }() //nolint:gosec // a directory needs x; so that it can be removed
+	err := identity.CheckHandOver(dir)
+	if err == nil || !strings.Contains(err.Error(), "The enrolment code was not used") {
+		t.Fatalf("check: %v, want an error that says the code was not used", err)
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v (%v), want 0600 as before the check", st.Mode().Perm(), err)
 	}
 }
