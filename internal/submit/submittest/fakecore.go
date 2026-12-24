@@ -31,8 +31,8 @@ func VendoredSpecPath() string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "..", "api", "collector.yaml")
 }
 
-// ProposedSpecPath returns the path of the proposed contract 0.5.0, which the
-// core has not adopted (api/proposed).
+// ProposedSpecPath returns the path of the proposed contract 0.5.0
+// (api/proposed), which the core adopted in its contract 0.9.0.
 func ProposedSpecPath() string {
 	_, file, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(file), "..", "..", "..", "api", "proposed", "collector-0.5.0-proposed.yaml")
