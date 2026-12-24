@@ -953,3 +953,46 @@ func TestEnrolledRefusalOfARequestOutDuringARenewalIsIgnored(t *testing.T) {
 	rt.noteCoreAnswer(context.Background(), rt.store.Generation(), http.StatusUnauthorized)
 	f.wantNormal(t, "valid")
 }
+
+// TestEnrolledStatusReadsTheRefusalInOnePiece: GET /status is answered while
+// the calls to the core go on. It must never show "refused" without
+// refused_since, or refused_since in another state, whatever answer of the
+// core lands meanwhile (Sentinel P40-12, C44-3). Under -race it also holds
+// the lock around that read.
+func TestEnrolledStatusReadsTheRefusalInOnePiece(t *testing.T) {
+	f := newRefusedFixture(t)
+	rt, ctx := f.rt, context.Background()
+	rt.refresh = time.Second // so that the fake clock stays far from the certificate's end
+	gen := rt.store.Generation()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() { // the core refuses the collector, confirms it, accepts it again
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			rt.noteCoreAnswer(ctx, gen, http.StatusUnauthorized)
+			f.clk.Advance(rt.refresh)
+			rt.noteCoreAnswer(ctx, gen, http.StatusUnauthorized)
+			rt.noteCoreAnswer(ctx, gen, http.StatusOK)
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	seen := map[string]int{}
+	deadline := time.Now().Add(20 * time.Second)
+	for n := 0; n < 20000 || seen["refused"] < 100 || seen["valid"] < 100; n++ {
+		if time.Now().After(deadline) {
+			t.Fatalf("states seen %v after %d answers: the test needs both", seen, n)
+		}
+		c := rt.status().Certificate
+		seen[c.State]++
+		if (c.State == "refused") == c.RefusedSince.IsZero() {
+			t.Fatalf("answer %d: state %q with refused_since %v", n, c.State, c.RefusedSince)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("states seen %v, want refused and valid only", seen)
+	}
+}
