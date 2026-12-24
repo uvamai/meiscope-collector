@@ -67,6 +67,7 @@ jobs:
           grep -q -e '^--- PASS: TestSaveAsRootKeepsToTheDirectoryItOpened ' "$out"
           grep -q -e '^--- PASS: TestCheckHandOverAsRootWithoutCAPCHOWN ' "$out"
           grep -q -e '^--- PASS: TestCheckHandOverNeverWidensAnotherUsersDirectory ' "$out"
+          grep -q -e '^--- PASS: TestStateDirectoryStepsReportAFailure ' "$out"
           grep -q -e '^--- PASS: TestEnrolWithoutCAPCHOWNKeepsTheCode ' "$out"
           grep -q -e '^--- PASS: TestEnrolWithoutCAPFOWNERKeepsTheCode ' "$out"
 

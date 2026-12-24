@@ -69,6 +69,15 @@ func ownerOnly(root *os.Root) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
+	return narrow(d)
+}
+
+// narrow does the work of ownerOnly on the open directory d.
+func narrow(d interface {
+	Stat() (fs.FileInfo, error)
+	Chmod(mode fs.FileMode) error
+},
+) error {
 	st, err := d.Stat()
 	if err != nil {
 		return err

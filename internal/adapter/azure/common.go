@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,7 +65,8 @@ func (b *base) now() time.Time { return b.env.Clock.Now().UTC().Truncate(time.Se
 
 // finish applies the feature switches. Observations whose shape the core's
 // current contract would reject are dropped and counted, and the cursor is
-// not advanced, so nothing is lost for the day the switch is turned on:
+// not advanced, so nothing is lost for the day the switch is turned on (for
+// store targets: after the core's own switch, adapter.LocalStoreAdvice):
 // cloud_resource targets need MEISCOPE_FEATURE_CLOUD_RESOURCE_V1, store
 // targets MEISCOPE_FEATURE_LOCAL_STORE_V1.
 func (b *base) finish(cfg adapter.Config, obs []submit.Observation, st map[string]int, next, since adapter.Cursor) adapter.Result {
@@ -88,7 +90,11 @@ func (b *base) finish(cfg adapter.Config, obs []submit.Observation, st map[strin
 	}
 	if b.env.Log != nil {
 		if len(off) > 0 {
-			b.env.Log.Warn(b.desc.Name+" observations were not sent because a feature switch is off; the core has not adopted their shape yet, and the cursor was not advanced",
+			why := "; the core has not adopted their shape yet"
+			if slices.Contains(off, adapter.EnvLocalStoreV1) {
+				why = "; for " + adapter.EnvLocalStoreV1 + ": " + adapter.LocalStoreAdvice
+			}
+			b.env.Log.Warn(b.desc.Name+" observations were not sent because a feature switch is off, and the cursor was not advanced"+why,
 				"instance", cfg.Name, "switches", strings.Join(off, ","), StatSkippedFeatureDisabled, st[StatSkippedFeatureDisabled])
 		}
 		keys := make([]string, 0, len(st))

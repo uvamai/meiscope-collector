@@ -4,13 +4,17 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"unicode"
 
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
@@ -142,35 +146,49 @@ func TestEnrolWithoutRootKeepsTheCode(t *testing.T) {
 	})
 }
 
+// envTestFileLimit is set for the copy of the test binary that runs with a
+// limit on the size of its files.
+const envTestFileLimit = "MEISCOPE_TEST_FILE_LIMIT"
+
 // TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten: files in the state
 // directory can be created but not filled, as on a full file system; a limit
-// on the size of the files this process writes brings it about for real. The
+// on the size of the files a process writes brings it about for real. The
 // core is not asked, and the same code works once there is room (Sentinel
 // C44-D1 on collector #44).
+//
+// The test runs itself again in a child process: the limit holds for a whole
+// process, and SIGXFSZ, once ignored, stays ignored in it even after
+// signal.Reset (Sentinel C44-E6).
 func TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten(t *testing.T) {
+	if os.Getenv(envTestFileLimit) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v") //nolint:gosec // the test binary itself
+		cmd.Env = append(os.Environ(), envTestFileLimit+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+			t.Fatalf("with a limit on the file size: %v\n%s", err, out)
+		}
+		return
+	}
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
 	getenv := enrolEnv(core, base)
-	var before syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
 	signal.Ignore(syscall.SIGXFSZ) // the write then fails with EFBIG instead
-	defer signal.Reset(syscall.SIGXFSZ)
-	small := before
-	small.Cur = 512 // less than any identity file with a certificate in it
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &small); err != nil {
+	before := limit.Cur
+	limit.Cur = 512 // less than any identity file with a certificate in it
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
-	restore := func() {
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
-			t.Fatal(err)
-		}
+	if err := enrolKeepsTheCode(t, core, getenv); !errors.Is(err, syscall.EFBIG) {
+		t.Fatalf("enrol: %v, want EFBIG from the limit", err)
 	}
-	func() {
-		defer restore()
-		_ = enrolKeepsTheCode(t, core, getenv)
-	}()
+	limit.Cur = before
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
 	if ents, err := os.ReadDir(filepath.Join(base, "state")); err != nil || len(ents) != 0 {
 		t.Fatalf("enrol left %v in the state directory (%v)", ents, err)
 	}
@@ -208,18 +226,38 @@ func stateLayout(t *testing.T, base string, mode os.FileMode, entries ...string)
 // to a directory that other programs use. enrol would make it 0700, which as
 // root breaks the host, so it stops before that and keeps the code (Sentinel
 // C44-D2 on collector #44).
+//
+// The error shows an entry of that directory, whose name anybody may have
+// chosen, on the terminal of the person who enrols, often root: a name with
+// control characters is escaped (Sentinel C44-E2).
 func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
-	for name, c := range map[string]struct {
+	const hostile = "a\x1b]0;x\a\x1b[2J\n2026 forged \u202ez"
+	type layout struct {
 		mode    os.FileMode
 		entries []string
-	}{
-		"like /tmp":                     {0o777 | os.ModeSticky, []string{"systemd-private-1/", "x.sock"}},
-		"like an empty /tmp":            {0o777 | os.ModeSticky, nil},
-		"like /var/lib":                 {0o755, []string{"dpkg/", "systemd/", "meiscope-collector/"}},
-		"one foreign entry among ours":  {0o755, []string{"ct-state.json", "lost+found/", "postgresql/"}},
-		"owner-only but sticky":         {0o700 | os.ModeSticky, nil},
-		"a name that only starts alike": {0o755, []string{"ca.pem.d/"}},
-	} {
+		env     map[string]string // setting -> path below the test's directory
+	}
+	cases := map[string]layout{
+		"like /tmp":                     {0o777 | os.ModeSticky, []string{"systemd-private-1/", "x.sock"}, nil},
+		"like an empty /tmp":            {0o777 | os.ModeSticky, nil, nil},
+		"like /var/lib":                 {0o755, []string{"dpkg/", "systemd/", "meiscope-collector/"}, nil},
+		"one foreign entry among ours":  {0o755, []string{"ct-state.json", "lost+found/", "postgresql/"}, nil},
+		"owner-only but sticky":         {0o700 | os.ModeSticky, nil, nil},
+		"a name that only starts alike": {0o755, []string{"ca.pem.d/"}, nil},
+		"a group's setgid directory":    {0o770 | os.ModeSetgid, []string{"project/"}, nil},
+		"a Kubernetes volume, shared":   {0o775 | os.ModeSetgid, []string{"lost+found/", "ct-state.json", "other-app/"}, nil},
+		"a hostile entry name":          {0o755, []string{hostile}, nil},
+		// A setting speaks for the entry it names, not for the rest.
+		"a setting names another entry":   {0o755, []string{"buf/", "project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "state/buf"}},
+		"a setting names the same, below": {0o755, []string{"buf/", "project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "state/buf/project"}},
+		"a setting names it, elsewhere":   {0o755, []string{"project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "elsewhere/project"}},
+		"a setting names the directory":   {0o755, []string{"project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "state"}},
+	}
+	// One right of the group or of others is enough to be shared.
+	for _, bit := range []os.FileMode{0o040, 0o020, 0o010, 0o004, 0o002, 0o001, 0o070, 0o050, 0o007, 0o077} {
+		cases[fmt.Sprintf("mode %#o", 0o700|bit)] = layout{0o700 | bit, []string{"project/"}, nil}
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			core := enroltest.NewCore(t)
 			base := t.TempDir()
@@ -228,23 +266,78 @@ func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = enrolKeepsTheCode(t, core, enrolEnv(core, base))
+			own := enrolEnv(core, base)
+			err = enrolKeepsTheCode(t, core, func(k string) string {
+				if p, ok := c.env[k]; ok {
+					return filepath.Join(base, p)
+				}
+				return own(k)
+			})
 			for _, want := range []string{dir, "MEISCOPE_STATE_DIR", "chmod 700"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not say %q", err, want)
 				}
 			}
+			if i := strings.IndexFunc(err.Error(), func(r rune) bool { return !unicode.IsPrint(r) }); i >= 0 {
+				t.Errorf("error %q holds a character that is not printable, at %d", err, i)
+			}
+			if slices.Contains(c.entries, hostile) && !strings.Contains(err.Error(), strconv.Quote(hostile)) {
+				t.Errorf("error %q does not name the entry %q", err, hostile)
+			}
 			after, err := os.Stat(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if after.Mode() != before.Mode() || after.Mode()&(os.ModePerm|os.ModeSticky) != c.mode {
+			if after.Mode() != before.Mode() || after.Mode()&(os.ModePerm|os.ModeSticky|os.ModeSetgid) != c.mode {
 				t.Errorf("mode %v, was %v", after.Mode(), before.Mode())
 			}
 			if ents, err := os.ReadDir(dir); err != nil || len(ents) != len(c.entries) {
 				t.Errorf("the directory now holds %v (%v)", ents, err)
 			}
 		})
+	}
+}
+
+// TestEnrolLooksAtEveryEntryOfTheStateDirectory: one foreign entry among
+// many of the collector's own is found wherever the file system lists it. The
+// order differs between file systems (by hash, by age, newest first), so the
+// test reads it and picks a name that is neither the first nor the last (Sentinel C44-E2).
+func TestEnrolLooksAtEveryEntryOfTheStateDirectory(t *testing.T) {
+	core := enroltest.NewCore(t)
+	base := t.TempDir()
+	dir, foreign := "", ""
+	for i := 0; foreign == ""; i++ {
+		if i == 200 {
+			t.Fatal("no name that is listed between two others")
+		}
+		// Made between the others, for a file system that lists by age.
+		name := fmt.Sprintf("other-%d", i)
+		dir = stateLayout(t, base, 0o755, "ca.pem", "scope-keys.json", "identity.json", "ct-state.json", "scope-versions.json",
+			name+"/", "buffer.log", "acked.json", "lost+found/", ".ca.pem.A", ".enrol-check-A")
+		d, err := os.Open(filepath.Clean(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := d.Readdirnames(-1)
+		if err := errors.Join(err, d.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if at := slices.Index(names, name); at > 0 && at < len(names)-1 {
+			foreign = name
+		} else if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := enrolKeepsTheCode(t, core, enrolEnv(core, base))
+	if !strings.Contains(err.Error(), strconv.Quote(foreign)) {
+		t.Fatalf("error %q does not name %s", err, foreign)
+	}
+	// Without it the same directory is the collector's own.
+	if err := os.Remove(filepath.Join(dir, foreign)); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, err := runEnrol(t, enrolEnv(core, base), "", "--token", "mse1_handover_check"); err != nil {
+		t.Fatalf("control, without the foreign entry: %v (%s)", err, errOut)
 	}
 }
 
@@ -326,10 +419,14 @@ func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
 }
 
 // TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay: as root or not, enrol does
-// not ask the core when one of the identity's names is a directory.
+// not ask the core when one of the identity's names is a directory, and it
+// leaves the mode of the state directory as it was (Sentinel C44-E5).
 func TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay(t *testing.T) {
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
-	stateLayout(t, base, 0o700, "ca.pem/")
+	dir := stateLayout(t, base, 0o755, "ca.pem/", "buffer.log")
 	_ = enrolKeepsTheCode(t, core, enrolEnv(core, base))
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("the state directory now has mode %v (%v), want 0755", st.Mode().Perm(), err)
+	}
 }

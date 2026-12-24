@@ -94,8 +94,8 @@ Each root has its own keystore query (`meiscope_keystores_windows_<root>`) and c
 
 ## The feature flag
 
-The core accepts store and file targets and adapter evidence from contract
-0.9.0 on. An older core rejects unknown fields, and with them the whole
+Store and file targets and adapter evidence are in the contract from 0.9.0 on.
+An older core rejects unknown fields, and with them the whole
 submission, so the osquery adapter keeps all of it behind
 `MEISCOPE_FEATURE_LOCAL_STORE_V1`, which is **off by default**. With it off the adapter emits nothing, logs and counts
 what it skipped (`skipped_feature_disabled`) and does not advance its cursor,
