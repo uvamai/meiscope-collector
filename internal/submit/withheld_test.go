@@ -33,6 +33,14 @@ func TestWithheldIsOnlyTheCoresSwitch(t *testing.T) {
 			t.Errorf("message %q is withheld", msg)
 		}
 	}
+	// Adapter evidence alone is enough, whatever the target kind.
+	cloud := cloudObservation()
+	if !(submit.Rejection{Code: "invalid_target", Message: submittest.LocalStoreDisabledMessage}).Withheld(&cloud) {
+		t.Error("an observation with adapter evidence that is neither store nor file is not withheld")
+	}
+	if local, others := submit.SplitLocalStore([]submit.Observation{cloud}); len(local) != 1 || len(others) != 0 {
+		t.Errorf("split: local %d, others %d", len(local), len(others))
+	}
 	entry := ctObservation(0)
 	probe := submit.Observation{Target: submit.Target{Kind: submit.KindHostPortSNI, Host: "web01.example.test", Port: 443}, Method: submit.MethodProbe}
 	for _, o := range []submit.Observation{entry, probe} {
