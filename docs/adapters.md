@@ -193,8 +193,9 @@ The core has its own switch for local-store observations (store and file
 targets, adapter evidence). While it is off the core rejects each of them with
 `invalid_target` and a message that starts with `local_store_disabled:`. That
 says nothing about the observation, so the collector keeps it
-(`submit.Rejection.Withheld`; every other rejection is final) and sends it once
-the switch is on. Nothing has to be restarted, reset or deleted for that.
+(`submit.Rejection.Withheld`; every other rejection is final, also one with that
+message for another kind of observation) and sends it once the switch is on.
+Nothing has to be restarted, reset or deleted for that.
 
 | | With `MEISCOPE_BUFFER_DIR` | Without |
 |---|---|---|
@@ -203,15 +204,30 @@ the switch is on. Nothing has to be restarted, reset or deleted for that.
 | Attempts | each cycle offers the core the oldest held one, alone; when the core takes it, the rest follow and the adapters go on in the same cycle | a process running with `--every` offers one per instance and cycle; a new process first sends the whole delta once |
 | Other observations | are sent as usual | are sent as usual |
 
+An answer that rejects an observation twice, or one that was not in the request,
+is an error: nothing is acknowledged, moved or deleted because of it, and the
+batch is sent again in the next cycle.
+
 Limits: held observations do not expire after 72 hours, because they wait for a
 decision and not for the core to come back. They do not count against the
 buffer's size bound either. Since nothing is added while some are held,
-`held.log` holds at most what the buffer held when the core first refused (512 MiB
-by default). It has a bound of its own, twice the buffer's; if it were reached,
-the flush would fail with an error and keep everything in the buffer. A crash
+`held.log` normally holds at most what the buffer held when the core first
+refused (512 MiB by default). It has a bound of its own, twice the buffer's; if
+it were reached, the flush would fail with an error in each cycle. What could not
+be moved, and everything behind it, would then wait in the buffer, where it
+expires after 72 hours. A crash
 while observations are being moved or sent can send some twice; they are
 identical, and the core counts them as duplicates (same target, method and
 `observed_at`).
+
+- Unsetting `MEISCOPE_BUFFER_DIR` leaves held observations unsent, without a
+  warning, until it is set to the same directory again.
+- After a downgrade to a version without `held.log` that file stays where it is
+  and a later upgrade sends it, but what the older version submits while the
+  core's switch is off is lost.
+- Only one process may use the buffer directory at a time. Nothing enforces that
+  yet: do not start a second `adapter run` with the same directory while one is
+  running.
 
 What stays with the adapter is only as safe as its source: keep the osquery logs
 and the log-push receiver's spool files until the switch is on, and expect
@@ -219,8 +235,8 @@ Fleet to report only each host's latest result. The spool's own limit still
 applies while its files wait.
 
 In the logs: one warning when the core is first seen to have them switched off
-and one line when it takes them again. With a buffer that also holds across runs;
-without one, each new process warns once. In every cycle, `buffer_held` in
+and one line when it no longer has them switched off. With a buffer that also
+holds across runs; without one, each new process warns once. In every cycle, `buffer_held` in
 `collector heartbeat` and `withheld` in `adapter run` and `adapter run totals`
 show the state. `GET /status` does not: it belongs to `run`, which runs no
 adapters.

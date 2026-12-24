@@ -99,16 +99,20 @@ The core accepts store and file targets and adapter evidence from contract
 submission, so the osquery adapter keeps all of it behind
 `MEISCOPE_FEATURE_LOCAL_STORE_V1`, which is **off by default**. With it off the adapter emits nothing, logs and counts
 what it skipped (`skipped_feature_disabled`) and does not advance its cursor,
-so nothing is lost when the flag is turned on. Turn it on only when the
-core has contract 0.9.0 or later and accepts these observations: the core has
-a switch of its own for them, and with that off it rejects each one with
-`invalid_target` and a message that starts with `local_store_disabled:`
-(`api/collector.yaml`). Nothing is lost then either: the collector keeps those
-observations, or leaves the adapter's cursor where it was, logs one warning,
-and sends them once the core's switch is on
-([adapters.md](adapters.md), "When the core has store and file observations
-switched off"). Until then do not remove osquery logs or receiver spool files
-that the adapter has not read.
+so nothing is lost while the flag is off.
+
+**Turn it on only after the core's own switch is on.** Contract 0.9.0 or later
+is not enough: the core has a switch of its own for these observations, with
+the same name and off by default. While that is off the core rejects each one
+with `invalid_target` and a message that starts with `local_store_disabled:`
+(`api/collector.yaml`). Ask whoever runs the core whether it is on.
+
+If the flag is on too early, the observations are not lost: the collector keeps
+them, or leaves the adapter's cursor where it was, logs one warning, and sends
+them once the core's switch is on ([adapters.md](adapters.md), "When the core
+has store and file observations switched off", which also has the limits). Until
+then do not remove osquery logs or receiver spool files that the adapter has not
+read.
 
 ## Deployment
 
