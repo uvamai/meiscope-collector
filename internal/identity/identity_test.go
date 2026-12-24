@@ -317,6 +317,59 @@ func TestReloadTakesARenewalSavedByAnotherProcess(t *testing.T) {
 	}
 }
 
+// TestReloadRefusesAnotherIdentity: a later certificate that was saved for
+// another collector, or for another core, is not a renewal of this one. A
+// command whose collector was revoked must stop on a host that was enrolled
+// again meanwhile, not go on under the new identity (Sentinel C44-1).
+func TestReloadRefusesAnotherIdentity(t *testing.T) {
+	const url, id = "https://core.example", "collector-1"
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	save := func(t *testing.T, dir, core, collector string, from time.Time) {
+		t.Helper()
+		key, err := identity.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := testpki.Create(t, testpki.LeafTemplate(collector, from, time.Hour), ca.Cert, key.Public(), ca.Key)
+		if _, err := identity.Save(dir, core, key, identity.Credentials{
+			CollectorID: collector, CertificateChain: testpki.PEM(leaf), CABundle: testpki.PEM(ca.Cert),
+			ScopeSigningKeys: []identity.ScopeSigningKey{scopeKey(t, "k1")},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for name, c := range map[string]struct {
+		core, id string
+		want     bool
+	}{
+		"another collector id":      {url, "collector-2", false},
+		"another core URL":          {"https://other.example", id, false},
+		"control: the same of both": {url, id, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			save(t, dir, url, id, start)
+			s, err := identity.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gen, notBefore := s.Generation(), s.NotBefore()
+			save(t, dir, c.core, c.id, start.Add(30*time.Second))
+			ok, err := s.Reload()
+			if ok != c.want || err != nil {
+				t.Fatalf("Reload: %v, %v, want %v", ok, err, c.want)
+			}
+			if s.CollectorID() != id || s.CoreURL() != url {
+				t.Fatalf("now collector %s at %s", s.CollectorID(), s.CoreURL())
+			}
+			if !c.want && (s.Generation() != gen || !s.NotBefore().Equal(notBefore)) {
+				t.Fatal("Reload said no, but the certificate in use changed")
+			}
+		})
+	}
+}
+
 // TestCheckHandOverNeedsNothingHere: not root, or a directory Save creates:
 // there is nothing to hand over, the check passes and leaves nothing behind
 // (the root case is in handover_unix_test.go).
