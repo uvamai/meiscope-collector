@@ -323,8 +323,8 @@ var errShared = errors.New("seems to be used by others too")
 // notShared refuses a directory that other programs seem to use, such as
 // /tmp or /var/lib: one with the sticky bit, or one that is not owner-only
 // yet and holds an entry that is neither the collector's (the identity
-// files, ours, and temporary files of either) nor lost+found, which a new
-// file system has.
+// files, ours, a probe of CheckHandOver, and temporary files of any of them)
+// nor lost+found, which a new file system has.
 func notShared(root *os.Root, ours []string) error {
 	if runtime.GOOS == "windows" {
 		return nil // no mode bits: nothing is made owner-only there
@@ -334,6 +334,18 @@ func notShared(root *os.Root, ours []string) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
+	return usedByOthers(d, ours)
+}
+
+// openDir is what usedByOthers asks an open directory.
+type openDir interface {
+	Stat() (fs.FileInfo, error)
+	Readdirnames(n int) ([]string, error)
+}
+
+// usedByOthers does the work of notShared. A directory it cannot read to the
+// end is an error: what it did not see may belong to others.
+func usedByOthers(d openDir, ours []string) error {
 	st, err := d.Stat()
 	if err != nil {
 		return err
@@ -353,7 +365,7 @@ func notShared(root *os.Root, ours []string) error {
 	for _, n := range names {
 		if !slices.ContainsFunc(known, func(k string) bool {
 			return n == k || strings.HasPrefix(n, "."+k+".") || strings.HasPrefix(n, "."+k+"-")
-		}) && !strings.HasPrefix(strings.TrimLeft(n, "."), strings.TrimLeft(probePrefix, ".")) {
+		}) && !strings.HasPrefix(n, probePrefix) && !strings.HasPrefix(n, "."+probePrefix) {
 			return fmt.Errorf("%w (its mode is %v and it holds %q)", errShared, st.Mode(), n)
 		}
 	}
@@ -524,6 +536,10 @@ func Load(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	// identity.pem is read before the three files that go with it, as it is
+	// written after them (identityNames): a renewal saved meanwhile gives the
+	// old certificate, which Reload does not take, never the new one with an
+	// old file.
 	raw, err := os.ReadFile(filepath.Clean(idPath))
 	if err != nil {
 		return nil, err

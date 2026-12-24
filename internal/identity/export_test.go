@@ -1,6 +1,10 @@
 package identity
 
-import "os"
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"os"
+)
 
 // OnRename has every rename that gives an identity file its final name
 // followed by a call of after, with the directory handle and that name, until
@@ -51,5 +55,18 @@ func WriteFiles(dir string, data map[string][]byte) error {
 	return writeFiles(root, data, nil)
 }
 
-// NoneInTheWay is the check for a directory in place of an identity file.
-var NoneInTheWay = noneInTheWay
+// NotShared and UsedByOthers are the check for a directory that others use.
+var (
+	NotShared    = notShared
+	UsedByOthers = usedByOthers
+)
+
+// NoneInTheWay is the check for a directory in place of an identity file, and
+// OwnerOnly the step that makes the state directory 0700.
+var (
+	NoneInTheWay = noneInTheWay
+	OwnerOnly    = ownerOnly
+)
+
+// Current is the certificate, the roots and the generation in effect.
+func (s *Store) Current() (*tls.Certificate, *x509.CertPool, uint64) { return s.current() }

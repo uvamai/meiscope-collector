@@ -235,21 +235,27 @@ func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 	type layout struct {
 		mode    os.FileMode
 		entries []string
+		env     map[string]string // setting -> path below the test's directory
 	}
 	cases := map[string]layout{
-		"like /tmp":                     {0o777 | os.ModeSticky, []string{"systemd-private-1/", "x.sock"}},
-		"like an empty /tmp":            {0o777 | os.ModeSticky, nil},
-		"like /var/lib":                 {0o755, []string{"dpkg/", "systemd/", "meiscope-collector/"}},
-		"one foreign entry among ours":  {0o755, []string{"ct-state.json", "lost+found/", "postgresql/"}},
-		"owner-only but sticky":         {0o700 | os.ModeSticky, nil},
-		"a name that only starts alike": {0o755, []string{"ca.pem.d/"}},
-		"a group's setgid directory":    {0o770 | os.ModeSetgid, []string{"project/"}},
-		"a Kubernetes volume, shared":   {0o775 | os.ModeSetgid, []string{"lost+found/", "ct-state.json", "other-app/"}},
-		"a hostile entry name":          {0o755, []string{hostile}},
+		"like /tmp":                     {0o777 | os.ModeSticky, []string{"systemd-private-1/", "x.sock"}, nil},
+		"like an empty /tmp":            {0o777 | os.ModeSticky, nil, nil},
+		"like /var/lib":                 {0o755, []string{"dpkg/", "systemd/", "meiscope-collector/"}, nil},
+		"one foreign entry among ours":  {0o755, []string{"ct-state.json", "lost+found/", "postgresql/"}, nil},
+		"owner-only but sticky":         {0o700 | os.ModeSticky, nil, nil},
+		"a name that only starts alike": {0o755, []string{"ca.pem.d/"}, nil},
+		"a group's setgid directory":    {0o770 | os.ModeSetgid, []string{"project/"}, nil},
+		"a Kubernetes volume, shared":   {0o775 | os.ModeSetgid, []string{"lost+found/", "ct-state.json", "other-app/"}, nil},
+		"a hostile entry name":          {0o755, []string{hostile}, nil},
+		// A setting speaks for the entry it names, not for the rest.
+		"a setting names another entry":   {0o755, []string{"buf/", "project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "state/buf"}},
+		"a setting names the same, below": {0o755, []string{"buf/", "project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "state/buf/project"}},
+		"a setting names it, elsewhere":   {0o755, []string{"project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "elsewhere/project"}},
+		"a setting names the directory":   {0o755, []string{"project/"}, map[string]string{"MEISCOPE_BUFFER_DIR": "state"}},
 	}
 	// One right of the group or of others is enough to be shared.
 	for _, bit := range []os.FileMode{0o040, 0o020, 0o010, 0o004, 0o002, 0o001, 0o070, 0o050, 0o007, 0o077} {
-		cases[fmt.Sprintf("mode %#o", 0o700|bit)] = layout{0o700 | bit, []string{"project/"}}
+		cases[fmt.Sprintf("mode %#o", 0o700|bit)] = layout{0o700 | bit, []string{"project/"}, nil}
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -260,7 +266,13 @@ func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = enrolKeepsTheCode(t, core, enrolEnv(core, base))
+			own := enrolEnv(core, base)
+			err = enrolKeepsTheCode(t, core, func(k string) string {
+				if p, ok := c.env[k]; ok {
+					return filepath.Join(base, p)
+				}
+				return own(k)
+			})
 			for _, want := range []string{dir, "MEISCOPE_STATE_DIR", "chmod 700"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not say %q", err, want)

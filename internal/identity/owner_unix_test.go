@@ -173,6 +173,60 @@ func TestCheckHandOverReportsAFailedWrite(t *testing.T) {
 	}
 }
 
+// TestCheckHandOverKnowsOnlyItsOwnNames: in a directory that is not
+// owner-only yet, an entry is the collector's by its whole name, or as a
+// temporary file of such a name; a similar name is somebody else's (Sentinel
+// C44-E2).
+func TestCheckHandOverKnowsOnlyItsOwnNames(t *testing.T) {
+	const other, mine = "belongs to others", "is the collector's"
+	for name, want := range map[string]string{
+		"lost+found": mine, "ca.pem": mine, "scope-keys.json": mine, "identity.json": mine, "identity.pem": mine, "buf": mine,
+		".ca.pem.X": mine, ".ca.pem-X": mine, ".buf-X": mine, ".buf.X": mine, ".enrol-check-X": mine, "..enrol-check-X.Y": mine,
+		"ca.pem.X": other, "ca.pem-X": other, ".ca.pem": other, ".ca.pemX": other, "Xca.pem": other, "ca.pe": other, "buf2": other, ".buf2": other,
+		"enrol-check-X": other, "...enrol-check-X": other, "X.enrol-check-X": other, ".enrol-checkX": other, "lost+found2": other,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // the test needs a directory that is not owner-only yet
+				t.Fatal(err)
+			}
+			mode := os.FileMode(0o700)
+			if want == other {
+				mode = 0o755
+			}
+			err := identity.CheckHandOver(dir, "buf")
+			if (err != nil) != (want == other) {
+				t.Errorf("check: %v, but %s %s", err, name, want)
+			}
+			if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != mode {
+				t.Errorf("mode %v (%v), want %v", st.Mode().Perm(), err, mode)
+			}
+		})
+	}
+}
+
+// TestCheckHandOverLeavesAnOwnerOnlyDirectoryAlone: a directory that is 0700
+// is the collector's whatever it holds, and no mode is set on it again: a
+// chmod would clear the setgid bit, and fail for root without CAP_FOWNER.
+func TestCheckHandOverLeavesAnOwnerOnlyDirectoryAlone(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(dir); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode() != os.ModeDir|0o700|os.ModeSetgid {
+		t.Fatalf("mode %v (%v), want it as it was", st.Mode(), err)
+	}
+}
+
 // TestCheckHandOverRestoresTheCallersOwnDirectory: the rule that a directory
 // is never opened up is about another user's; the caller's own is set to
 // 0700 whatever it was (Sentinel C44-D4 on collector #44).
@@ -235,21 +289,59 @@ func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
 	}
 }
 
-// TestNoneInTheWayReportsAFailedLook: an entry that cannot be looked at is an
-// error, not an entry that is not there (Sentinel C44-E5).
-func TestNoneInTheWayReportsAFailedLook(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+// brokenDir is an open directory on a file system that fails.
+type brokenDir struct {
+	*os.File
+	stat, read error
+}
+
+func (d brokenDir) Stat() (os.FileInfo, error) {
+	st, err := d.File.Stat()
+	return st, errors.Join(err, d.stat)
+}
+
+func (d brokenDir) Readdirnames(n int) ([]string, error) {
+	names, err := d.File.Readdirnames(n)
+	return names, errors.Join(err, d.read)
+}
+
+// TestStateDirectoryStepsReportAFailure: a directory or an entry that cannot
+// be looked at is an error; it is not taken for one that is in order
+// (Sentinel C44-E2, C44-E5).
+func TestStateDirectoryStepsReportAFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // a directory that is not owner-only yet, so that its entries are read
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := identity.NoneInTheWay(root); err != nil {
+	d, err := root.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := errors.Join(identity.NotShared(root, nil), identity.NoneInTheWay(root), identity.UsedByOthers(brokenDir{File: d}, nil)); err != nil {
 		t.Fatalf("control, an empty directory: %v", err)
+	}
+	if err := identity.UsedByOthers(brokenDir{File: d, stat: syscall.EIO}, nil); !errors.Is(err, syscall.EIO) {
+		t.Errorf("its mode cannot be read: %v, want EIO", err)
+	}
+	if err := identity.UsedByOthers(brokenDir{File: d, read: syscall.EIO}, nil); !errors.Is(err, syscall.EIO) {
+		t.Errorf("its entries cannot be read: %v, want EIO", err)
 	}
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := identity.NotShared(root, nil); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("it cannot be opened: %v, want ErrClosed", err)
+	}
 	if err := identity.NoneInTheWay(root); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("a directory that cannot be read: %v, want ErrClosed", err)
+		t.Errorf("an entry cannot be looked at: %v, want ErrClosed", err)
+	}
+	if err := identity.OwnerOnly(root); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("its mode cannot be set: %v, want ErrClosed", err)
 	}
 }
 

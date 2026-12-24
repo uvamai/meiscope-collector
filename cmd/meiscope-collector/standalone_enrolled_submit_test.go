@@ -769,6 +769,39 @@ func TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal(t *testing.T) {
 	}
 }
 
+// TestReloadExpiredFromTheMomentOfExpiry: with a renewal on disk, nothing is
+// read while the certificate in use is valid; from its expiry on the renewal
+// is taken, and the log says so and nothing else. A command without an
+// identity has nothing to read.
+func TestReloadExpiredFromTheMomentOfExpiry(t *testing.T) {
+	f := newSubmitFixture(t)
+	store, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renewOnDisk(t)
+	clk, expiry, gen := f.clk.(*clock.Fake), store.NotAfter(), store.Generation()
+	log := &logBuffer{}
+	l := slog.New(slog.NewJSONHandler(log, nil))
+	reloadExpired(nil, clk, l)
+	clk.Advance(expiry.Add(-time.Second).Sub(clk.Now()))
+	reloadExpired(store, clk, l)
+	if store.Generation() != gen || len(log.b.Bytes()) != 0 {
+		t.Fatalf("a second before the expiry the identity was read again: %s", log.b.String())
+	}
+	clk.Advance(time.Second)
+	reloadExpired(store, clk, l)
+	if store.Generation() == gen || !store.NotAfter().After(expiry) {
+		t.Fatal("the renewal was not taken at the expiry")
+	}
+	if n := log.count(t, "INFO", "the certificate this command held has expired; the service has renewed it since: going on with the renewed one"); n != 1 || strings.Count(log.b.String(), "\n") != 1 {
+		t.Fatalf("want one line that says the renewal was taken:\n%s", log.b.String())
+	}
+	if !strings.Contains(log.b.String(), `"expired":"`+expiry.Format(time.RFC3339)) {
+		t.Errorf("the log does not name the expiry %v:\n%s", expiry, log.b.String())
+	}
+}
+
 // TestReloadExpiredSaysWhenTheIdentityCannotBeRead: the certificate has
 // expired and the identity on disk cannot be loaded: the command keeps what
 // it has and the log says why (Sentinel C44-D4 on collector #44).

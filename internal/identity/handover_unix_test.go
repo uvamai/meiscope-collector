@@ -3,6 +3,7 @@
 package identity_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,13 +136,16 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 
 	// A directory that root owns is left alone.
 	rootDir := filepath.Join(base, "root-state")
+	if err := errors.Join(os.Mkdir(rootDir, 0o700), os.Chown(rootDir, 0, gid)); err != nil {
+		t.Fatal(err)
+	}
 	key, cred = creds(t, ca, scopeKey(t, "k1"))
 	if _, err := identity.Save(rootDir, "https://core.example", key, cred); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if u, _ := ownerOf(t, filepath.Join(rootDir, n)); u != 0 {
-			t.Errorf("root-owned directory: %s owner %d, want 0", n, u)
+		if u, g := ownerOf(t, filepath.Join(rootDir, n)); u != 0 || g != 0 {
+			t.Errorf("root-owned directory: %s owner %d:%d, want 0:0", n, u, g)
 		}
 	}
 }

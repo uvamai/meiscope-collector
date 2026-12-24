@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -390,5 +391,29 @@ func TestCheckHandOverPreparesTheDirectoryAndLeavesNothing(t *testing.T) {
 		if runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
 			t.Fatalf("%s: mode %v, want 0700", d, st.Mode().Perm())
 		}
+	}
+	// So is a directory created on the way: who can write there can replace
+	// the state directory.
+	if st, err := os.Stat(filepath.Join(base, "missing")); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o700) {
+		t.Fatalf("the created parent: %v (%v), want 0700", st.Mode().Perm(), err)
+	}
+}
+
+// TestCheckHandOverReportsAProbeItCannotRemove: a state directory in which a
+// file can be created but not removed is not one to spend the code on.
+func TestCheckHandOverReportsAProbeItCannotRemove(t *testing.T) {
+	restore := identity.OnRename(func(root *os.Root, name string) {
+		// Known to the check for a shared directory when enrol is killed here.
+		if !strings.HasPrefix(name, ".enrol-check-") {
+			t.Errorf("the probe is named %s", name)
+		}
+		if err := root.Remove(name); err != nil { // the check then fails to
+			t.Error(err)
+		}
+	})
+	defer restore()
+	err := identity.CheckHandOver(t.TempDir())
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "The enrolment code was not used") {
+		t.Fatalf("check: %v, want the failed removal and that the code was not used", err)
 	}
 }
