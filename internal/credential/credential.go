@@ -1,14 +1,19 @@
 // Package credential is the collector's only way to obtain a credential
 // (CLAUDE.md: credentials come only through the CredentialSource interface
-// and are never written to disk, logs or observations).
+// and are never written to disk in clear text, to logs or to observations).
 //
-// Production sources lease from the customer's vault and arrive with the
-// adapter framework (WP1.1). The development-only EnvSource exists only in builds with the devcredentials tag (env_dev.go).
+// Release builds have one source: FileSource, an age-encrypted file on the
+// collector's own host, written with the "credential" command. The value is
+// on disk in that file, encrypted; the file's key is a separate file on the
+// same host. The development-only EnvSource exists only in builds with the
+// devcredentials tag (env_dev.go).
 package credential
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 )
@@ -23,16 +28,35 @@ type Source interface {
 }
 
 // Secret holds a credential value. It never prints or logs its value.
-type Secret struct{ v string }
+//
+// The value is behind a pointer because fmt cannot call the methods below on
+// a Secret in an unexported field of another type: it prints the parts of
+// the Secret instead, which is then an address. It must stay a pointer to a
+// string: of a pointer to a struct or a slice fmt can print the content.
+type Secret struct{ v *string }
 
 // NewSecret wraps a value.
-func NewSecret(v string) Secret { return Secret{v: v} }
+func NewSecret(v string) Secret { return Secret{v: &v} }
 
 // Reveal returns the value, for the single call that uses it.
-func (s Secret) Reveal() string { return s.v }
+func (s Secret) Reveal() string {
+	if s.v == nil {
+		return ""
+	}
+	return *s.v
+}
 
 // Empty reports whether the secret has no value.
-func (s Secret) Empty() bool { return s.v == "" }
+func (s Secret) Empty() bool { return s.Reveal() == "" }
+
+// Format redacts the value for every verb, also one that does not fit.
+func (s Secret) Format(f fmt.State, verb rune) {
+	out := s.String()
+	if verb == 'v' && f.Flag('#') {
+		out = s.GoString()
+	}
+	_, _ = io.WriteString(f, out)
+}
 
 // String redacts the value.
 func (s Secret) String() string { return "[redacted]" }
