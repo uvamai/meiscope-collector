@@ -28,10 +28,10 @@ pipeline in `.github/workflows` and signed (cosign keyless, SBOM, provenance).
 
 | | |
 |---|---|
-| **Sends** (to the core, over mutually authenticated TLS, outbound on TCP 8443 to `collector.meiscope.cloud` for Meiscope's service, see [docs/install.md](docs/install.md#network)) | The **public** certificate (DER), its fingerprint and chain; the binding where it was seen (host, port, SNI, path or certificate store); the owner reference; expiry and policy findings; the daily count of managed certificates. In metadata-only mode, hostnames are replaced by keyed hashes. |
-| **For enrolment and renewal** | A certificate signing request (CSR). The core returns a public certificate. |
-| **Never sends** | **Private keys** - they are generated on the host or platform that uses them and never leave it. **Credentials** - platform credentials are leased just-in-time from *your* vault (CyberArk, HashiCorp Vault, Azure Key Vault) by the collector, used for the call, and never written to disk, logs or observations, and never sent to the core. **Raw device configurations.** |
-| **Never does** | Authenticate to a scanned target: the TLS handshake stops after the server's Certificate message. Probe outside the signed scan scope it was given. Accept a write job by default: the default enrolment is read-only; write capability is a separate, two-person-approved enrolment per host. |
+| **Sends** (to the core, over mutually authenticated TLS, outbound on TCP 8443 to `collector.meiscope.cloud` for Meiscope's service, see [docs/install.md](docs/install.md#network)) | The **public** certificates a server shows (DER, with chain); where they were seen (host, port, SNI; for certificate files the path and file details, if you switch that on); the time and result of each check; the TLS version, cipher and protocol; entries from public Certificate Transparency logs. Host names are readable by you and Meiscope. |
+| **For enrolment and renewal** | A certificate signing request (CSR), the one-time code, the collector's name, and its operating system, architecture, package type and version. The core returns a public certificate. |
+| **Never sends** | **Private keys** - they are generated on the host or platform that uses them and never leave it. **Credentials** - when a data source needs a login, the collector reads it from an encrypted file on its own host. Credentials are not written to logs or observations and are never sent to Meiscope. **Raw device configurations.** |
+| **Never does** | Authenticate to a scanned target: the TLS handshake stops after the server's Certificate message. Probe outside the signed scan scope it was given. Change anything on a target or on your systems: this version only reads. |
 
 Scanning obeys a signed `ScanPolicy`: allow and deny lists, a rate limit per
 /24, at most one connection per target:port at a time, back-off, maintenance
@@ -50,7 +50,7 @@ task package    # deb and rpm into dist/
 bin/meiscope-collector version
 ```
 
-Run the placeholder loop:
+Run it locally:
 
 ```sh
 MEISCOPE_HEALTH_ADDR=127.0.0.1:8090 bin/meiscope-collector run
@@ -84,35 +84,33 @@ These are the steps the Meiscope portal shows under **Collectors ▸ Add
 collector**. The portal fills in the core URL and the CA fingerprint, and
 gives you the CA certificate (`collector-ca.crt`) and a one-time enrolment
 code. The steps are for a Debian or Ubuntu server on amd64 and the
-`v0.3.0-rc1` pre-release. Run them on the server, as a user with `sudo`.
+`v0.4.0` release. Run them on the server, as a user with `sudo`.
 You also need `curl` and [cosign](https://docs.sigstore.dev/cosign/system_config/installation/).
 
 1. **Download** the package, the checksums and the package's signature:
 
    ```sh
-   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.3.0-rc1/meiscope-collector_0.3.0.rc1_amd64.deb
-   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.3.0-rc1/SHA256SUMS
-   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.3.0-rc1/meiscope-collector_0.3.0.rc1_amd64.deb.sigstore.json
+   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.4.0/meiscope-collector_0.4.0_amd64.deb
+   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.4.0/SHA256SUMS
+   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.4.0/meiscope-collector_0.4.0_amd64.deb.sigstore.json
    ```
 
 2. **Check that the package is ours.** Both checks must pass: the first
    prints `OK`, the second `Verified OK`. If either fails, stop.
-   (GitHub stores a `~` in a file name as `.`, while `SHA256SUMS` for
-   v0.3.0-rc1 lists the `~` names, so the first command maps them.)
 
    ```sh
-   sed 's/~/./g' SHA256SUMS | sha256sum -c --ignore-missing
-   cosign verify-blob --bundle meiscope-collector_0.3.0.rc1_amd64.deb.sigstore.json \
+   sha256sum -c --ignore-missing SHA256SUMS
+   cosign verify-blob --bundle meiscope-collector_0.4.0_amd64.deb.sigstore.json \
      --certificate-identity-regexp '^https://github.com/uvamai/meiscope-collector/' \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-     meiscope-collector_0.3.0.rc1_amd64.deb
+     meiscope-collector_0.4.0_amd64.deb
    ```
 
 3. **Install it.** This installs the collector and its systemd service. The
    service is not started yet.
 
    ```sh
-   sudo apt install ./meiscope-collector_0.3.0.rc1_amd64.deb
+   sudo apt install ./meiscope-collector_0.4.0_amd64.deb
    ```
 
 4. **Save the core's CA certificate** (`collector-ca.crt` from the portal)

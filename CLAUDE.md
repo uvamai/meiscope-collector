@@ -8,7 +8,7 @@ Outbound-only probe and adapter runner deployed in customer networks. Go only. P
 
 ## Rules that override defaults
 - Never authenticate to a target; stop the handshake after the Certificate message; obey ScanPolicy (one connection per target:port, rate per /24, windows, canary, pause).
-- Credentials come only through the CredentialSource interface and are never written to disk, logs or observations.
+- Credentials come only through the CredentialSource interface and are never written to disk in clear text, to logs or to observations.
 - Private keys never leave the host; the collector sends CSRs and public certificates only.
 - Additive-only changes to the collector API surface; support core versions N-2.
 - Every adapter ships with redacted recorded fixtures; every probe plugin ships with a TLS zoo target.

@@ -44,9 +44,12 @@ the code-signing certificate exists.
   identity they refuse to submit, and a state directory that cannot be read
   is an error, never "not enrolled". Submitting without an identity exists
   only in development builds (`-tags devcredentials`).
-- Private keys never leave the host; credentials come from the customer's
-  vault (WP3.4) or the collector's age-encrypted credential file, and are
-  never written to disk in clear text, logs or observations.
+- Private keys never leave the host. Credentials come from the collector's
+  age-encrypted credential file. The collector does not write them to disk in
+  clear text, to logs or to observations. The key of the collector's own
+  certificate, and the key that opens the encrypted file, are separate files
+  on the same host that only the collector and root can read. Encryption
+  therefore protects a copied credential file, not a host that is taken over.
 - Probes never authenticate to a target.
 - Adapters read data from systems the customer already runs; they never scan
   networks or connect to arbitrary hosts. Observations carry public
