@@ -207,7 +207,7 @@ func (c *coreSwitch) set(off bool) {
 	case off && !c.off:
 		c.log.Warn("the core has store and file observations switched off (" + submit.LocalStoreDisabled + "): they are kept, not lost, and sent once its switch is on; everything else is sent as usual")
 	case !off && c.off:
-		c.log.Info("the core accepts store and file observations again: the ones kept for it are sent")
+		c.log.Info("the core no longer has store and file observations switched off: the ones kept for it are sent")
 	}
 	c.off = off
 }

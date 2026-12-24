@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -115,7 +116,7 @@ func TestCoreSwitchOffThenOnLosesNothing(t *testing.T) {
 // Log lines of a change of the core's switch.
 const (
 	switchedOff = "the core has store and file observations switched off"
-	switchedOn  = "the core accepts store and file observations again"
+	switchedOn  = "the core no longer has store and file observations switched off"
 )
 
 // batchSizes counts the observations in each batch from the given one on.
@@ -297,5 +298,50 @@ func TestDirectSinkSendsTheOthers(t *testing.T) {
 	core.SetLocalStore(true)
 	if err := d.Enqueue(context.Background(), mixed(3)); err != nil || len(core.Accepted()) != 5 || core.Duplicates() != 0 {
 		t.Fatalf("%v, %d stored, %d duplicates, errors %v", err, len(core.Accepted()), core.Duplicates(), core.Errors())
+	}
+}
+
+// TestDirectSinkRemembersTheSwitch: a result without store and file
+// observations says nothing about the core's switch. The next one that has some
+// still offers the core one of them, not all.
+func TestDirectSinkRemembersTheSwitch(t *testing.T) {
+	core, err := submittest.NewCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	core.SetLocalStore(false)
+	sub, err := submit.New(core.URL, core.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	var files []submit.Observation
+	for _, p := range []string{"/opt/a.jks", "/opt/b.jks", "/opt/c.jks"} {
+		files = append(files, submit.Observation{
+			Target: submit.Target{Kind: submit.KindFile, Host: "app01.example.test", Path: p}, Method: submit.MethodAdapter,
+			ObservedAt: at, Outcome: submit.OutcomeReached,
+			Adapter: &submit.AdapterEvidence{Source: "osquery", File: &submit.FileDigest{SHA256: strings.Repeat("0a", 32)}},
+		})
+	}
+	probe := submit.Observation{
+		Target: submit.Target{Kind: submit.KindHostPortSNI, Host: "web01.example.test", Port: 443}, Method: submit.MethodProbe,
+		ObservedAt: at, Outcome: submit.OutcomeRefused,
+	}
+	var logs bytes.Buffer
+	d := directSink{sub: sub, sw: &coreSwitch{log: slog.New(slog.NewTextHandler(&logs, nil))}, log: quietLog()}
+	ctx := context.Background()
+	if err := d.Enqueue(ctx, files); !errors.Is(err, submit.ErrWithheld) {
+		t.Fatal(err)
+	}
+	if err := d.Enqueue(ctx, []submit.Observation{probe}); err != nil || len(core.Accepted()) != 1 {
+		t.Fatalf("%v, %d stored", err, len(core.Accepted()))
+	}
+	before := len(core.Rejected())
+	if err := d.Enqueue(ctx, files); !errors.Is(err, submit.ErrWithheld) || len(core.Rejected())-before != 1 {
+		t.Fatalf("%v, %d observations offered while the switch is off, want 1", err, len(core.Rejected())-before)
+	}
+	if strings.Count(logs.String(), switchedOff) != 1 || strings.Contains(logs.String(), switchedOn) {
+		t.Fatalf("logged:\n%s", logs.String())
 	}
 }
