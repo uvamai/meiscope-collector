@@ -20,6 +20,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/adapter/fixture"
 	"github.com/uvamai/meiscope-collector/internal/adapter/osquery"
 	"github.com/uvamai/meiscope-collector/internal/buffer"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -391,7 +392,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 
 	// Through the encrypted on-disk buffer to the fake core.
 	bufDir := t.TempDir()
-	key := bytes.Repeat([]byte{9}, buffer.KeySize)
+	key := credential.NewSecret(strings.Repeat("\x09", buffer.KeySize))
 	buf, err := buffer.Open(buffer.Options{Dir: bufDir, Key: key, Clock: env.Clock, Log: env.Log})
 	if err != nil {
 		t.Fatal(err)

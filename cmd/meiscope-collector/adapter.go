@@ -358,7 +358,7 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 	if err != nil || len(key) != buffer.KeySize {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
-	return buffer.Open(buffer.Options{Dir: dir, Key: key, Clock: clk, Log: log})
+	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Clock: clk, Log: log})
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One
