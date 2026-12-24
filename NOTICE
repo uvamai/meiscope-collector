@@ -6,13 +6,18 @@ This product is licensed under the Meiscope Collector Licence, version 1.0
 in this repository before this licence was added, stay available under the
 Apache License, Version 2.0.
 
-The full licence texts of the components linked into the collector are in
-THIRD-PARTY-NOTICES.
+The full licence texts of the components linked into the collector, and the
+further notices in their source files, are in THIRD-PARTY-NOTICES.
 
 Third-party components
 ----------------------
 
 The following third-party components are linked into the collector:
+
+  - Go standard library and runtime (go.dev)
+    Copyright 2009 The Go Authors.
+    Licensed under the BSD 3-Clause License. Some files carry notices of
+    others, for example Sun Microsystems, Inc. and Lucent Technologies Inc.
 
   - certificate-transparency-go (github.com/google/certificate-transparency-go)
     Copyright 2016 Google LLC. All Rights Reserved.

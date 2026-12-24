@@ -30,7 +30,10 @@ task lint
 - Never add a probe that authenticates to a target; the TLS handshake stops
   after the server's Certificate message.
 - Credentials and private keys are never written to disk, logs or observations.
-- Changes to `api/collector.yaml` are additive only within `/v1`.
+- Changes to `api/collector.yaml` are additive only within `/v1`. A new request
+  field goes into the core first. The collector sends it only after that core is
+  live, because the core refuses unknown fields at enrolment and certificate
+  renewal, and a failed renewal lets the collector's certificate run out.
 - New dependencies: licence must be on the allow-list (MIT, BSD-2/3,
   Apache-2.0, MPL-2.0, ISC, Unlicense); justify the dependency in the pull
   request, add it to `NOTICE` where its licence requires, and run
