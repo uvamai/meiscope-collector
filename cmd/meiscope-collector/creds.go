@@ -57,8 +57,8 @@ func httpDebugGuard(getenv func(string) string) error {
 const maxTyped = 1000
 
 // readValue reads one line from standard input, without the line end. On a
-// terminal it asks for the value and what is typed is not shown.
-func readValue(stdin io.Reader, stderr io.Writer, ref string) (string, error) {
+// terminal it asks for what is wanted, and what is typed is not shown.
+func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
 	f, ok := stdin.(*os.File)
 	if !ok {
 		return readLine(stdin)
@@ -77,7 +77,7 @@ func readValue(stdin io.Reader, stderr io.Writer, ref string) (string, error) {
 		signal.Stop(sig)
 		return readLine(f)
 	}
-	fmt.Fprintf(stderr, "value for %s (not shown): ", ref)
+	fmt.Fprintf(stderr, "%s (not shown): ", what)
 	defer fmt.Fprintln(stderr)
 	defer restore()
 	type answer struct {
@@ -92,11 +92,11 @@ func readValue(stdin io.Reader, stderr io.Writer, ref string) (string, error) {
 	select {
 	case a := <-got:
 		if len(a.line) >= maxTyped {
-			return "", errors.New("the value is too long for a terminal, which cuts long lines: pipe it in instead; nothing was stored")
+			return "", errors.New("the value is too long for a terminal, which cuts long lines: pipe it in instead")
 		}
 		return a.line, a.err
 	case <-sig:
-		return "", errors.New("interrupted; nothing was stored")
+		return "", errors.New("interrupted")
 	}
 }
 
@@ -139,9 +139,9 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
-		value, err := readValue(stdin, stderr, fs.Arg(0))
+		value, err := readValue(stdin, stderr, "value for "+fs.Arg(0))
 		if err != nil {
-			return err
+			return fmt.Errorf("%w; nothing was stored", err)
 		}
 		if err := src.Set(fs.Arg(0), value); err != nil {
 			return err

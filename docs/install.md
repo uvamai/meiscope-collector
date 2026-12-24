@@ -26,7 +26,7 @@ The package installs:
 ```sh
 sudoedit /etc/meiscope-collector/collector.env   # set MEISCOPE_CORE_URL and MEISCOPE_COLLECTOR_NAME
 sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
-                                                  # paste the one-time token, then Enter
+                                                  # paste the one-time token (it is not shown), then Enter
 sudo systemctl enable --now meiscope-collector
 ```
 
@@ -145,8 +145,10 @@ note while it is set.
 
 Give the token through `--token-file PATH` or `--token-file -` (standard
 input) rather than `--token`: command-line arguments are visible to other
-users of the host. The token is never printed or logged. The older `--token
-TOKEN` still works but is deprecated and prints a warning to that effect.
+users of the host. The token is never printed or logged, and `--token-file -`
+does not show it when you type or paste it at a terminal. The older
+`--token TOKEN` still works but is deprecated and prints a warning to that
+effect.
 
 If enrolment fails with "invalid, expired or already used", ask your
 Meiscope admin for a new code (a reissue of the request's code in the
@@ -591,12 +593,13 @@ The image runs `meiscope-collector run` as the distroless `nonroot` user;
 keep the state directory on a volume so the identity survives restarts.
 
 ```sh
-# once: enrol into the volume (the token is read from standard input);
-# a release image carries the Meiscope CA bundle (see "The Meiscope CA
+# once: enrol into the volume. -t lets the collector ask for the token
+# without showing it; to pipe the token in, leave -t out.
+# A release image carries the Meiscope CA bundle (see "The Meiscope CA
 # bundle"), so nothing else is mounted.
 # For another core, add -v "$PWD/core-ca.pem:/etc/meiscope/core-ca.pem:ro"
 # and -e MEISCOPE_CA_BUNDLE=/etc/meiscope/core-ca.pem.
-docker run --rm -i \
+docker run --rm -it \
   -v meiscope-collector-state:/var/lib/meiscope-collector \
   -e MEISCOPE_CORE_URL=https://<core> \
   -e MEISCOPE_COLLECTOR_NAME=<name> \

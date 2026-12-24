@@ -5,11 +5,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/uvamai/meiscope-collector/internal/enrol"
+	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
+	"github.com/uvamai/meiscope-collector/internal/identity"
 )
 
 // openPTY returns the two ends of a new pseudo-terminal: what is written to
@@ -44,6 +49,24 @@ func echoes(t *testing.T, f *os.File) bool {
 		t.Fatal(err)
 	}
 	return st.Lflag&syscall.ECHO != 0
+}
+
+// screen returns everything the terminal has shown so far.
+func screen(t *testing.T, keyboard, terminal *os.File) string {
+	t.Helper()
+	if _, err := terminal.WriteString("marker"); err != nil {
+		t.Fatal(err)
+	}
+	var shown []byte
+	for !bytes.Contains(shown, []byte("marker")) {
+		b := make([]byte, 256)
+		n, err := keyboard.Read(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown = append(shown, b[:n]...)
+	}
+	return string(shown)
 }
 
 // waitHidden waits until the command has switched the display off.
@@ -84,20 +107,7 @@ func TestCredentialSetDoesNotShowTheTypedValue(t *testing.T) {
 	if !echoes(t, terminal) {
 		t.Error("the terminal stays without display")
 	}
-	// Everything the terminal has shown so far ends at the marker.
-	if _, err := terminal.WriteString("marker"); err != nil {
-		t.Fatal(err)
-	}
-	var shown []byte
-	for !bytes.Contains(shown, []byte("marker")) {
-		b := make([]byte, 256)
-		n, err := keyboard.Read(b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shown = append(shown, b[:n]...)
-	}
-	for what, s := range map[string]string{"terminal": string(shown), "standard output": out.String(), "standard error": errb.String()} {
+	for what, s := range map[string]string{"terminal": screen(t, keyboard, terminal), "standard output": out.String(), "standard error": errb.String()} {
 		if strings.Contains(s, "typed") {
 			t.Errorf("%s shows the value: %q", what, s)
 		}
@@ -172,5 +182,86 @@ func TestCredentialSetInterruptedGivesTheTerminalBack(t *testing.T) {
 	}
 	if _, err := os.Stat(getenv("MEISCOPE_CREDENTIAL_FILE")); err == nil {
 		t.Error("something was stored")
+	}
+}
+
+// typeAtEnrol runs enrol --token-file - at a real terminal, calls act once
+// the display is off, and returns what the terminal and the command showed.
+func typeAtEnrol(t *testing.T, getenv func(string) string, act func(keyboard *os.File)) (shown, printed string, err error) {
+	t.Helper()
+	keyboard, terminal := openPTY(t)
+	var out, errb bytes.Buffer
+	deps := defaultEnrolDeps()
+	deps.stdin = terminal
+	deps.platform = func() enrol.Platform { return enroltest.Platform }
+	done := make(chan error, 1)
+	go func() {
+		done <- enrolCmd(context.Background(), []string{"--token-file", "-"}, &out, &errb, getenv, deps)
+	}()
+	waitHidden(t, terminal)
+	act(keyboard)
+	select {
+	case err = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("enrol did not end")
+	}
+	if !echoes(t, terminal) {
+		t.Error("the terminal stays without display")
+	}
+	return screen(t, keyboard, terminal), out.String() + errb.String(), err
+}
+
+// TestEnrolDoesNotShowTheTypedCode types the one-time code at a real terminal.
+func TestEnrolDoesNotShowTheTypedCode(t *testing.T) {
+	const code = "mse1_synthetic_typed_code" //nolint:gosec // a fake code for the fake core
+	core, dir := enroltest.NewCore(t), t.TempDir()
+	shown, printed, err := typeAtEnrol(t, enrolEnv(core, dir), func(keyboard *os.File) {
+		if _, err := keyboard.WriteString(code + "\n"); err != nil {
+			t.Error(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("enrol: %v", err)
+	}
+	if strings.Contains(shown, "synthetic") || strings.Contains(printed, "synthetic") {
+		t.Errorf("the code is shown: terminal %q, output %q", shown, printed)
+	}
+	if !strings.Contains(printed, "enrolment code (not shown): ") {
+		t.Errorf("no prompt: %q", printed)
+	}
+	if ok, err := identity.Exists(filepath.Join(dir, "state")); err != nil || !ok {
+		t.Errorf("not enrolled: %v", err)
+	}
+}
+
+// TestEnrolRefusesACodeATerminalMayCut: nothing is sent to the core.
+func TestEnrolRefusesACodeATerminalMayCut(t *testing.T) {
+	core, dir := enroltest.NewCore(t), t.TempDir()
+	_, _, err := typeAtEnrol(t, enrolEnv(core, dir), func(keyboard *os.File) {
+		if _, err := keyboard.WriteString(strings.Repeat("x", 1000) + "\n"); err != nil {
+			t.Error(err)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "too long for a terminal") || !strings.Contains(err.Error(), "the enrolment code was not used") {
+		t.Errorf("long line: %v", err)
+	}
+}
+
+// TestEnrolInterruptedGivesTheTerminalBack: Ctrl-C at the prompt ends enrol.
+func TestEnrolInterruptedGivesTheTerminalBack(t *testing.T) {
+	core, dir := enroltest.NewCore(t), t.TempDir()
+	_, _, err := typeAtEnrol(t, enrolEnv(core, dir), func(*os.File) {
+		if t.Failed() {
+			t.FailNow() // no prompt: the signal would end the test process
+		}
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Error(err)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "interrupted") || !strings.Contains(err.Error(), "the enrolment code was not used") {
+		t.Errorf("interrupted: %v", err)
+	}
+	if ok, err := identity.Exists(filepath.Join(dir, "state")); err != nil || ok {
+		t.Errorf("an identity exists: %v, %v", ok, err)
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -46,20 +45,20 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 
 // readToken returns the token from --token, or from --token-file (a path,
 // or "-" for standard input), trimmed. The token is a credential: it is
-// never printed or logged. For a file it also returns the checked, still
+// never printed or logged, nor shown when it is typed at a terminal. For a file it also returns the checked, still
 // open tokenFile, so the caller can wipe that same file after a successful
 // enrolment (AC-G3-13) and must Close it. A file that group or others can
 // read, that another user owns, or that is a symbolic link is refused.
-func readToken(flagToken, file string, stdin io.Reader) (token string, tf *tokenFile, err error) {
+func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
 		return "", nil, errors.New("give the token with --token or --token-file, not both")
 	case flagToken != "":
 		return strings.TrimSpace(flagToken), nil, nil
 	case file == "-":
-		line, err := bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", nil, fmt.Errorf("read token from standard input: %w", err)
+		line, err := readValue(stdin, stderr, "enrolment code")
+		if err != nil {
+			return "", nil, fmt.Errorf("read the token from standard input: %w; the enrolment code was not used", err)
 		}
 		return strings.TrimSpace(line), nil, nil
 	case file != "":
@@ -109,7 +108,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin)
+	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin, stderr)
 	if err != nil {
 		return err
 	}
