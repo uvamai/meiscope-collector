@@ -32,7 +32,7 @@ RUN mkdir -p /out/state
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 LABEL org.opencontainers.image.source="https://github.com/uvamai/meiscope-collector" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="LicenseRef-Meiscope-Collector-1.0" \
       org.opencontainers.image.url="https://meiscope.cloud" \
       org.opencontainers.image.authors="hello@meiscope.cloud" \
       org.opencontainers.image.title="meiscope-collector"
@@ -40,6 +40,7 @@ COPY --from=build /out/meiscope-collector /usr/bin/meiscope-collector
 # The Meiscope CA bundle, as in the deb and rpm: the binary carries the same
 # bytes built in; this copy is for checks (docs/install.md).
 COPY internal/cabundle/meiscope-collector-ca.pem /usr/share/meiscope-collector/meiscope-collector-ca.pem
+COPY LICENSE NOTICE THIRD-PARTY-NOTICES /usr/share/doc/meiscope-collector/
 # The enrolled identity (MEISCOPE_STATE_DIR); mount a volume here.
 COPY --from=build --chown=65532:65532 /out/state /var/lib/meiscope-collector
 # Inside a container the health endpoint listens on all interfaces so the
