@@ -70,6 +70,9 @@ func (OS) Rename(from, to string) error { return os.Rename(from, to) }
 // Remove implements FS.
 func (OS) Remove(name string) error { return os.Remove(name) }
 
+// Link gives the file from the second name to, if to is free.
+func (OS) Link(from, to string) error { return os.Link(from, to) }
+
 // SyncDir implements FS.
 func (OS) SyncDir(dir string) error { return syncDir(dir) }
 
@@ -82,22 +85,59 @@ func (OS) SyncDir(dir string) error { return syncDir(dir) }
 //
 // When only the last step fails, path already has the new content.
 func Replace(fsys FS, path string, b []byte) error {
-	dir := filepath.Dir(path)
-	tmp, name, err := fsys.CreateTemp(dir, "."+filepath.Base(path)+"-*")
+	name, err := writeTemp(fsys, path, b)
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
-	_, werr := tmp.WriteAt(b, 0)
-	serr := tmp.Sync()
-	cerr := tmp.Close()
-	err = errors.Join(werr, serr, cerr)
-	if err == nil {
-		err = fsys.Rename(name, path)
-	}
-	if err != nil {
+	if err := fsys.Rename(name, path); err != nil {
 		_ = fsys.Remove(name)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
+	return syncParent(fsys, path)
+}
+
+// LinkFS is an FS that can give a file a second name.
+type LinkFS interface {
+	FS
+	// Link gives the file from the second name to, and fails with
+	// fs.ErrExist if to exists.
+	Link(from, to string) error
+}
+
+// CreateNew writes b durably to path if nothing has that name yet; otherwise
+// the error is fs.ErrExist and path is not touched. The file is there with its
+// whole content or not at all. A crash can leave the temporary name behind, on
+// its own or as a second name of the file.
+func CreateNew(fsys LinkFS, path string, b []byte) error {
+	name, err := writeTemp(fsys, path, b)
+	if err != nil {
+		return err
+	}
+	err = fsys.Link(name, path)
+	_ = fsys.Remove(name)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	return syncParent(fsys, path)
+}
+
+// writeTemp writes b to a new synced file beside path and returns its name.
+func writeTemp(fsys FS, path string, b []byte) (string, error) {
+	tmp, name, err := fsys.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	_, werr := tmp.WriteAt(b, 0)
+	serr := tmp.Sync()
+	if err := errors.Join(werr, serr, tmp.Close()); err != nil {
+		_ = fsys.Remove(name)
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	return name, nil
+}
+
+func syncParent(fsys FS, path string) error {
+	dir := filepath.Dir(path)
 	if err := fsys.SyncDir(dir); err != nil {
 		return fmt.Errorf("sync %s: %w", dir, err)
 	}
