@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -41,10 +42,12 @@ func TestContractCurrentObservationShapes(t *testing.T) {
 	}
 	// Probe-style observations of every outcome, with and without a chain, TLS parameters and SNI.
 	ocsp := true
-	for _, oc := range []string{submit.OutcomeReached, submit.OutcomeRefused, submit.OutcomeTimeout, submit.OutcomeTLSFailed} {
+	// Each at its own time: with the same target, method and observed_at they
+	// would be one observation and its duplicates (contract, POST /observations).
+	for i, oc := range []string{submit.OutcomeReached, submit.OutcomeRefused, submit.OutcomeTimeout, submit.OutcomeTLSFailed} {
 		obs = append(obs, submit.Observation{
 			Target: submit.Target{Kind: submit.KindHostPortSNI, Host: "10.0.0.5", Port: 443, SNI: "a.example.test"},
-			Method: submit.MethodProbe, ObservedAt: t0, Outcome: oc,
+			Method: submit.MethodProbe, ObservedAt: t0.Add(time.Duration(i) * time.Second), Outcome: oc,
 		})
 	}
 	seen := submit.Observation{
