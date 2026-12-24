@@ -45,10 +45,11 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 
 // readToken returns the token from --token, or from --token-file (a path,
 // or "-" for standard input), trimmed. The token is a credential: it is
-// never printed or logged, nor shown when it is typed at a terminal. For a file it also returns the checked, still
-// open tokenFile, so the caller can wipe that same file after a successful
-// enrolment (AC-G3-13) and must Close it. A file that group or others can
-// read, that another user owns, or that is a symbolic link is refused.
+// never printed or logged, nor shown when it is typed at a terminal. For a
+// file it also returns the checked, still open tokenFile, so the caller can
+// wipe that same file after a successful enrolment (AC-G3-13) and must Close
+// it. A file that group or others can read, that another user owns, or that
+// is a symbolic link is refused.
 func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
