@@ -302,20 +302,24 @@ func TestCredentialSetReadsPipesAndFiles(t *testing.T) {
 
 // TestHTTPDebugLogIsRefused: Go's HTTP/2 debug log contains request headers.
 func TestHTTPDebugLogIsRefused(t *testing.T) {
+	// A context that has ended: a command that starts anyway stops at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	state := filepath.Join(t.TempDir(), "state")
 	for _, v := range []string{"http2debug=1", "http2debug=2", "madvdontneed=1,http2debug=2", "xhttp2debug=1"} {
 		for _, args := range [][]string{{"run"}, {"enrol"}, {"ct-poll"}, {"ct-baseline"}, {"adapter", "list"}, {"receiver", "run"}, {"credential", "list"}} {
 			var out, errb bytes.Buffer
-			if code := run(context.Background(), args, &out, &errb, envOf(map[string]string{"GODEBUG": v})); code != 1 || !strings.Contains(errb.String(), "http2debug") {
+			if code := run(ctx, args, &out, &errb, envOf(map[string]string{"GODEBUG": v, "MEISCOPE_STATE_DIR": state})); code != 1 || !strings.Contains(errb.String(), "http2debug") {
 				t.Errorf("GODEBUG=%s %v: exit %d, %s", v, args, code, errb.String())
 			}
 		}
 		var out, errb bytes.Buffer
-		if code := run(context.Background(), []string{"version"}, &out, &errb, envOf(map[string]string{"GODEBUG": v})); code != 0 {
+		if code := run(ctx, []string{"version"}, &out, &errb, envOf(map[string]string{"GODEBUG": v, "MEISCOPE_STATE_DIR": state})); code != 0 {
 			t.Errorf("GODEBUG=%s version: exit %d, %s", v, code, errb.String())
 		}
 	}
 	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"adapter", "list"}, &out, &errb, envOf(map[string]string{"GODEBUG": "madvdontneed=1"})); code != 0 {
+	if code := run(ctx, []string{"adapter", "list"}, &out, &errb, envOf(map[string]string{"GODEBUG": "madvdontneed=1"})); code != 0 {
 		t.Errorf("another GODEBUG setting: exit %d, %s", code, errb.String())
 	}
 }
