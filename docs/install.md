@@ -681,10 +681,21 @@ meiscope-collector credential init                    # creates the age identity
 meiscope-collector credential set fleet_api_token     # asks for the value
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
 meiscope-collector credential list                    # names only, never values
-# after every init and set: give the files to the service's user
-cd /var/lib/meiscope-collector/ && chown -h --reference=. credentials.age credentials-key.txt
 systemctl restart meiscope-collector                  # after a change in collector.env
 ```
+
+Run as root, `credential init`, `credential set` and `enrol` give each file
+they write to the user that owns the directory, so the service can read it. In
+a directory that another user owns they refuse a link, a pipe, a file with a
+second name (hard link) or a file of a third user, and a link on the way to
+it: the message names the file. A credential file that an older version left
+as root's is put right by the next `credential set`; for such a key file run
+`chown -h --reference=. credentials-key.txt` in that directory once.
+
+Two commands that store a value at the same time wait for each other, for up
+to 10 seconds; then the second one stops with "in use by another process" and
+stores nothing. They use the file `credentials.lock` beside the credential
+file. It is empty and stays there: do not delete it while the collector runs.
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is
