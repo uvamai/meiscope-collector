@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -134,12 +135,32 @@ func (s *Set) Refresh(ctx context.Context) error {
 // errorClass tells one kind of fetch failure from another: the text of the
 // innermost wrapped error. The outer text can change on every attempt
 // without the failure changing, e.g. with the local port of the connection
-// (Sentinel P43-5).
+// (Sentinel P43-5). Two kinds need more than that text (C44-7):
+//   - a failed name lookup carries the local port of its own query as plain
+//     text, so its class is the name and how the lookup failed;
+//   - a connection to the proxy fails with the same innermost text as one to
+//     the core. net/http marks it with the operation "proxyconnect".
 func errorClass(err error) string {
+	via := ""
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "proxyconnect" {
+		via = "proxy: "
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		how := "failed"
+		switch {
+		case dns.IsNotFound:
+			how = "not found"
+		case dns.IsTimeout:
+			how = "timed out"
+		}
+		return via + "lookup of " + dns.Name + " " + how
+	}
 	for {
 		inner := errors.Unwrap(err)
 		if inner == nil {
-			return err.Error()
+			return via + err.Error()
 		}
 		err = inner
 	}

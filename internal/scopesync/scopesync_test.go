@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -310,5 +311,75 @@ func TestDroppedWarnsOncePerKindOfFailure(t *testing.T) {
 	}
 	if got := strings.Join(levels(t, &buf), " "); got != "WARN DEBUG DEBUG WARN WARN" {
 		t.Fatalf("while dropped: %s, want WARN DEBUG DEBUG WARN WARN", got)
+	}
+}
+
+// TestDroppedWarnsOncePerKindOfNameLookupFailure: a lookup that times out
+// names the local port of its own query in its text; it is one kind of
+// failure all the same. Another outcome of the lookup is another kind
+// (Sentinel C44-7).
+func TestDroppedWarnsOncePerKindOfNameLookupFailure(t *testing.T) {
+	f := newFixture(t)
+	var buf bytes.Buffer
+	f.set.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := context.Background()
+	f.set.Drop(ctx, "test")
+	lookup := func(e *net.DNSError) error {
+		e.Name, e.Server = "core.example", "192.0.2.53:53"
+		return fmt.Errorf("scopes: %w", &url.Error{Op: "Get", URL: "https://core.example/collector/v1/scopes", Err: &net.OpError{Op: "dial", Net: "tcp", Err: e}})
+	}
+	timeout := func(port int) error {
+		return lookup(&net.DNSError{Err: fmt.Sprintf("read udp 10.0.0.5:%d->192.0.2.53:53: i/o timeout", port), IsTimeout: true, IsTemporary: true})
+	}
+	refused := func(port int) error {
+		return lookup(&net.DNSError{Err: fmt.Sprintf("read udp 10.0.0.5:%d->192.0.2.53:53: read: connection refused", port), IsTemporary: true})
+	}
+	notFound := lookup(&net.DNSError{Err: "no such host", IsNotFound: true})
+	for _, e := range []error{timeout(54321), timeout(54322), timeout(54323), notFound, notFound, refused(54324), refused(54325), timeout(54326)} {
+		f.err = e
+		_ = f.set.Refresh(ctx)
+	}
+	if got, want := strings.Join(levels(t, &buf), " "), "WARN DEBUG DEBUG WARN DEBUG WARN DEBUG WARN"; got != want {
+		t.Fatalf("while dropped: %s, want %s", got, want)
+	}
+}
+
+// TestDroppedTellsARefusedProxyFromARefusedCore: both end in "connection
+// refused"; the errors are the ones net/http really returns for a loopback
+// port nobody listens on (Sentinel C44-7).
+func TestDroppedTellsARefusedProxyFromARefusedCore(t *testing.T) {
+	f := newFixture(t)
+	var buf bytes.Buffer
+	f.set.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := context.Background()
+	f.set.Drop(ctx, "test")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(proxy func(*http.Request) (*url.URL, error)) error {
+		hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: proxy, DisableKeepAlives: true}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+closed+"/collector/v1/scopes", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := hc.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatal("somebody listens on the closed port")
+		}
+		return fmt.Errorf("scopes: %w", err)
+	}
+	viaProxy := http.ProxyURL(&url.URL{Scheme: "http", Host: closed})
+	for _, p := range []func(*http.Request) (*url.URL, error){nil, nil, viaProxy, viaProxy, nil} {
+		f.err = fetch(p)
+		_ = f.set.Refresh(ctx)
+	}
+	if got, want := strings.Join(levels(t, &buf), " "), "WARN DEBUG WARN DEBUG WARN"; got != want {
+		t.Fatalf("while dropped: %s, want %s", got, want)
 	}
 }
