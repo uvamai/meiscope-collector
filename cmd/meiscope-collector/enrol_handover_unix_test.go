@@ -146,35 +146,49 @@ func TestEnrolWithoutRootKeepsTheCode(t *testing.T) {
 	})
 }
 
+// envTestFileLimit is set for the copy of the test binary that runs with a
+// limit on the size of its files.
+const envTestFileLimit = "MEISCOPE_TEST_FILE_LIMIT"
+
 // TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten: files in the state
 // directory can be created but not filled, as on a full file system; a limit
-// on the size of the files this process writes brings it about for real. The
+// on the size of the files a process writes brings it about for real. The
 // core is not asked, and the same code works once there is room (Sentinel
 // C44-D1 on collector #44).
+//
+// The test runs itself again in a child process: the limit holds for a whole
+// process, and SIGXFSZ, once ignored, stays ignored in it even after
+// signal.Reset (Sentinel C44-E6).
 func TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten(t *testing.T) {
+	if os.Getenv(envTestFileLimit) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v") //nolint:gosec // the test binary itself
+		cmd.Env = append(os.Environ(), envTestFileLimit+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+			t.Fatalf("with a limit on the file size: %v\n%s", err, out)
+		}
+		return
+	}
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
 	getenv := enrolEnv(core, base)
-	var before syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
 	signal.Ignore(syscall.SIGXFSZ) // the write then fails with EFBIG instead
-	defer signal.Reset(syscall.SIGXFSZ)
-	small := before
-	small.Cur = 512 // less than any identity file with a certificate in it
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &small); err != nil {
+	before := limit.Cur
+	limit.Cur = 512 // less than any identity file with a certificate in it
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
-	restore := func() {
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
-			t.Fatal(err)
-		}
+	if err := enrolKeepsTheCode(t, core, getenv); !errors.Is(err, syscall.EFBIG) {
+		t.Fatalf("enrol: %v, want EFBIG from the limit", err)
 	}
-	func() {
-		defer restore()
-		_ = enrolKeepsTheCode(t, core, getenv)
-	}()
+	limit.Cur = before
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
 	if ents, err := os.ReadDir(filepath.Join(base, "state")); err != nil || len(ents) != 0 {
 		t.Fatalf("enrol left %v in the state directory (%v)", ents, err)
 	}
