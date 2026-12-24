@@ -324,3 +324,12 @@ func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
 		}
 	})
 }
+
+// TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay: as root or not, enrol does
+// not ask the core when one of the identity's names is a directory.
+func TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay(t *testing.T) {
+	core := enroltest.NewCore(t)
+	base := t.TempDir()
+	stateLayout(t, base, 0o700, "ca.pem/")
+	_ = enrolKeepsTheCode(t, core, enrolEnv(core, base))
+}

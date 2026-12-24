@@ -271,6 +271,12 @@ func CheckHandOver(dir string, ours ...string) error {
 		return cannotKeep(dir, err)
 	}
 	defer func() { _ = root.Close() }()
+	// A file cannot be renamed over a directory; it replaces anything else.
+	for _, n := range identityNames {
+		if st, err := root.Lstat(n); err == nil && st.IsDir() {
+			return fmt.Errorf("the state directory %s holds a directory named %s, where enrol writes a file: move it away. The enrolment code was not used", dir, n)
+		}
+	}
 	name := probePrefix + rand.Text()
 	if err := writeAtomic(root, name, make([]byte, probeSize), 0o600, own); err != nil {
 		if errors.Is(err, errHandOver) {

@@ -192,3 +192,38 @@ func TestCheckHandOverRestoresTheCallersOwnDirectory(t *testing.T) {
 		t.Fatalf("mode %v, want 0700", st.Mode().Perm())
 	}
 }
+
+// TestCheckHandOverRefusesADirectoryInPlaceOfAFile: Save cannot replace a
+// directory by one of its files, whichever it is, so the check says so
+// before the code is spent. A link of that name is replaced, not followed
+// (Sentinel C44-D5 on collector #44). The names are those of a saved
+// identity.
+func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
+	_, saved := enrolled(t, enroltest.NewCore(t))
+	ents, err := os.ReadDir(saved)
+	if err != nil || len(ents) != len(identityFiles) {
+		t.Fatalf("the saved identity: %v (%v)", ents, err)
+	}
+	for _, e := range ents {
+		t.Run(e.Name(), func(t *testing.T) {
+			dir := t.TempDir()
+			name := filepath.Join(dir, e.Name())
+			if err := os.Mkdir(name, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := identity.CheckHandOver(dir)
+			if err == nil || !strings.Contains(err.Error(), "a directory named "+e.Name()) || !strings.Contains(err.Error(), "The enrolment code was not used") {
+				t.Fatalf("check: %v, want an error that names %s", err, e.Name())
+			}
+			if ents, err := os.ReadDir(dir); err != nil || len(ents) != 1 {
+				t.Fatalf("the check left %v (%v)", ents, err)
+			}
+			if err := errors.Join(os.Remove(name), os.Symlink(t.TempDir(), name)); err != nil {
+				t.Fatal(err)
+			}
+			if err := identity.CheckHandOver(dir); err != nil {
+				t.Fatalf("a link to a directory: %v", err)
+			}
+		})
+	}
+}
