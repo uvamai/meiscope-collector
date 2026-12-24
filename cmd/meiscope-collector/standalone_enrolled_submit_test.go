@@ -590,3 +590,72 @@ func TestEnrolledCTPollEveryTakesTheServicesRenewal(t *testing.T) {
 		t.Fatalf("certificate serials of the owned-domain requests %q: want old, old (401), renewed", serials)
 	}
 }
+
+// firstWaitClock is a fake clock that calls hook in its first wait.
+type firstWaitClock struct {
+	*clock.Fake
+	hook func()
+	done bool
+}
+
+func (c *firstWaitClock) Sleep(ctx context.Context, d time.Duration) error {
+	if !c.done {
+		c.done = true
+		c.hook()
+	}
+	return c.Fake.Sleep(ctx, d)
+}
+
+// refusedAfterARenewal makes the core answer the calls on path with 503 and
+// then 401. The service renews while the command waits to try again after
+// the 503, so at the 401 a newer certificate is on disk.
+func (f *enrolledFixture) refusedAfterARenewal(t *testing.T, path string) *firstWaitClock {
+	t.Helper()
+	f.core.FailNext(path, http.StatusServiceUnavailable, http.StatusUnauthorized)
+	return &firstWaitClock{Fake: f.clk.(*clock.Fake), hook: func() { f.renewOnDisk(t) }}
+}
+
+// wantNoReload fails unless a command run once stopped at the 401 of
+// refusedAfterARenewal, with the certificate it started with.
+func (f *enrolledFixture) wantNoReload(t *testing.T, clk *firstWaitClock, path, stderr string, err error) {
+	t.Helper()
+	if !clk.done {
+		t.Fatal("the service did not renew: the test proves nothing")
+	}
+	if err == nil || !strings.Contains(err.Error(), "the core refused this collector's certificate (HTTP 401)") {
+		t.Fatalf("error %v, want the refusal", err)
+	}
+	if strings.Contains(stderr, renewedSinceMessage) {
+		t.Error("a command run once read the identity again")
+	}
+	if s := f.core.SerialsFor(path); len(s) != 2 || s[0] != s[1] {
+		t.Errorf("certificate serials on %s %q: want two calls (503, 401) with the first certificate", path, s)
+	}
+}
+
+// TestEnrolledAdapterRunOnceDoesNotReload: without --every, adapter run
+// stops at a 401 even when the service has renewed the certificate since it
+// started: the next run reads the renewed one (Sentinel C44-10).
+func TestEnrolledAdapterRunOnceDoesNotReload(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	clk := f.refusedAfterARenewal(t, submit.ObservationsPath)
+	deps := adapterTestDeps(nil)
+	deps.clk = clk
+	var out, errb bytes.Buffer
+	err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, env, deps)
+	f.wantNoReload(t, clk, submit.ObservationsPath, errb.String(), err)
+}
+
+// TestEnrolledCTPollOnceDoesNotReload: as for adapter run.
+func TestEnrolledCTPollOnceDoesNotReload(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	getenv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": filepath.Join(t.TempDir(), "ct-state.json")})
+	clk := f.refusedAfterARenewal(t, submit.OwnedDomainsPath)
+	deps := testDeps(nil)
+	deps.clk = clk
+	var out, errb bytes.Buffer
+	err := ctPollCmd(context.Background(), nil, &out, &errb, getenv, deps)
+	f.wantNoReload(t, clk, submit.OwnedDomainsPath, errb.String(), err)
+}
