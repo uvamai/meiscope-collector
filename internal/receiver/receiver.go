@@ -15,7 +15,9 @@
 //   - It speaks plain HTTP and expects a customer-controlled TLS terminator in
 //     front of it on any non-loopback path (docs/install.md).
 //   - Every request needs a bearer token whose value comes from
-//     credential.Source, compared in constant time and never logged.
+//     credential.Source, compared in constant time and never logged. The
+//     value is held in memory for one minute, so callers cannot make the
+//     receiver read the source more often.
 //   - Request bodies are limited to 1 MiB and authenticated requests are
 //     rate limited (authentication comes first, so unauthenticated callers
 //     cannot use up the limit). The spool is capped (MaxSpoolBytes, 1 GiB
@@ -62,6 +64,13 @@ const (
 	// DefaultMaxSpoolBytes caps the spool files (push-*.jsonl) together;
 	// pushes beyond it are refused with 507 until files are removed.
 	DefaultMaxSpoolBytes int64 = 1 << 30
+
+	// tokenHold is how long the bearer token read from the credential source
+	// is used before it is read again, tokenPause how long the source is left
+	// alone after a failed read, and tokenReadTimeout the limit of one read.
+	tokenHold        = time.Minute
+	tokenPause       = 15 * time.Second
+	tokenReadTimeout = 30 * time.Second
 )
 
 var tokenRefPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -178,6 +187,7 @@ type Receiver struct {
 	creds    credential.Source
 	clk      clock.Clock
 	validate func(event []byte) error
+	want     heldToken
 
 	mu     sync.Mutex // guards the spool file and the bucket
 	tokens float64
@@ -208,6 +218,46 @@ func New(cfg Config, creds credential.Source, clk clock.Clock, validate func(eve
 	return &Receiver{cfg: cfg, creds: creds, clk: clk, validate: validate, tokens: float64(cfg.Burst), last: clk.Now()}, nil
 }
 
+// errNoToken means that the credential source holds an empty bearer token.
+var errNoToken = errors.New("the bearer token is empty")
+
+// heldToken is the answer of the last read of the credential source: the
+// token, or the error of a read that failed. A failed read replaces the
+// token, so an old one is never used past its time.
+type heldToken struct {
+	mu        sync.Mutex // held during a read: concurrent requests share it
+	token     credential.Secret
+	err       error
+	readAt    time.Time
+	holdUntil time.Time
+}
+
+// bearerToken returns the token callers must present, read from the source
+// at most once in tokenHold, or in tokenPause after a failure.
+func (r *Receiver) bearerToken(ctx context.Context) (credential.Secret, error) {
+	h := &r.want
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := r.clk.Now()
+	if now.Before(h.holdUntil) && !now.Before(h.readAt) { // not after the clock was set back
+		return h.token, h.err
+	}
+	// The answer is for every caller, so a caller that leaves does not end
+	// the read.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenReadTimeout)
+	defer cancel()
+	s, err := r.creds.Get(ctx, r.cfg.TokenRef)
+	if err == nil && s.Empty() {
+		err = errNoToken
+	}
+	hold := tokenHold
+	if err != nil {
+		s, hold = credential.Secret{}, tokenPause
+	}
+	h.token, h.err, h.readAt, h.holdUntil = s, err, now, now.Add(hold)
+	return s, err
+}
+
 // allow takes one token from the bucket.
 func (r *Receiver) allow() bool {
 	r.mu.Lock()
@@ -233,14 +283,19 @@ func (r *Receiver) serve(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// Authenticate first: an unauthenticated caller must not be able to use
-	// up the rate limit and lock the real log pipeline out.
-	want, err := r.creds.Get(req.Context(), r.cfg.TokenRef)
-	if err != nil || want.Empty() {
+	// up the rate limit and lock the real log pipeline out. A request without
+	// a bearer token is refused before the credential source is asked.
+	got, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !ok || strings.TrimSpace(got) == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	want, err := r.bearerToken(req.Context())
+	if err != nil {
 		http.Error(w, "push is not configured", http.StatusServiceUnavailable)
 		return
 	}
-	got, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
-	if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(want.Reveal())) != 1 {
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want.Reveal())) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

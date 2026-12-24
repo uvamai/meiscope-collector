@@ -671,8 +671,13 @@ meiscope-collector credential list                              # names only, ne
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. A release build refuses to start
 when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds
-(`task build:dev`, tag `devcredentials`) accept them. Vault-backed sources
-(HashiCorp Vault, Azure Key Vault, CyberArk) arrive with WP3.4.
+(`task build:dev`, tag `devcredentials`) accept them. There is no
+other credential source in this release: credentials cannot be read from a
+vault yet.
+
+Set both variables or neither: with only one of them every command that
+needs credentials stops with an error. A credential file that does not exist
+is an error too, not an empty one: only `credential set` creates it.
 
 ## Local buffer
 
@@ -708,7 +713,10 @@ liveness), so it is locked down:
 The receiver speaks plain HTTP. Put a customer-controlled TLS terminator
 (nginx, HAProxy, a service mesh sidecar) in front of it whenever the pipeline
 is not on the same host, and restrict who can reach it with the network
-firewall. Mutual TLS, if wanted, is enforced by that terminator; the
+firewall. The receiver keeps the bearer token in memory for one minute: a
+token changed with `credential set` takes over within that time, without a
+restart. If the token cannot be read, pushes are refused with 503 and the
+credential is read again after 15 seconds. Mutual TLS, if wanted, is enforced by that terminator; the
 receiver itself always requires the bearer token. Requests above 1 MiB are
 refused (413), more than 1000 events per request or events above 512 KiB are
 refused, and pushed content is parsed only as data: events must be osquery

@@ -110,7 +110,7 @@ it is read only through the collector's credential source (reference
 written to disk, logs, state or observations. Do not put it in
 `collector.env`.
 
-Vault-backed credential sources arrive with the adapter framework (WP1.1).
+Credentials cannot be read from a vault yet.
 Until then, **for development only**, the environment variable
 `MEISCOPE_DEV_CREDENTIAL_CERTSPOTTER_API_KEY` is read as a fallback.
 Environment variables are visible to other processes of the same user, so do
