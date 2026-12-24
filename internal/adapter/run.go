@@ -71,12 +71,17 @@ type Sink interface {
 // RunResult summarises one RunOnce.
 type RunResult struct {
 	Observations int
-	Stats        map[string]int
+	// Withheld counts the observations the sink did not take because the core
+	// has them switched off (submit.ErrWithheld); the cursor was not advanced.
+	Withheld int
+	Stats    map[string]int
 }
 
 // RunOnce syncs one adapter instance from its stored cursor, hands the
 // observations to the sink and only then advances the cursor, so a failure
 // anywhere before that repeats the same delta next time instead of losing it.
+// The same holds, without an error, for a sink that answers
+// submit.ErrWithheld: the delta is read again each run until the core takes it.
 func RunOnce(ctx context.Context, env Env, cfg Config, cursors *CursorStore, sink Sink) (RunResult, error) {
 	f, ok := Lookup(cfg.Adapter)
 	if !ok {
@@ -94,7 +99,12 @@ func RunOnce(ctx context.Context, env Env, cfg Config, cursors *CursorStore, sin
 		return RunResult{}, fmt.Errorf("adapter %s: %w", cfg.Name, err)
 	}
 	if len(res.Observations) > 0 {
-		if err := sink.Enqueue(ctx, res.Observations); err != nil {
+		err := sink.Enqueue(ctx, res.Observations)
+		if errors.Is(err, submit.ErrWithheld) {
+			local, _ := submit.SplitLocalStore(res.Observations)
+			return RunResult{Observations: len(res.Observations), Withheld: len(local), Stats: res.Stats}, nil
+		}
+		if err != nil {
 			return RunResult{}, fmt.Errorf("adapter %s: %w", cfg.Name, err)
 		}
 	}

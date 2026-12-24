@@ -3,6 +3,7 @@ package adapter_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -247,6 +248,26 @@ func TestRunOnceAdvancesCursorOnlyAfterSink(t *testing.T) {
 	}
 	if !reflect.DeepEqual(adapter.Names()[:1], []string{"counter"}) {
 		t.Fatalf("names %v", adapter.Names())
+	}
+}
+
+// TestRunOnceKeepsTheCursorWhileWithheld: a sink that does not take the
+// observations because the core has them switched off is no error, and the
+// same delta is offered again until the core takes it (CUR-1).
+func TestRunOnceKeepsTheCursorWhileWithheld(t *testing.T) {
+	cur, _ := adapter.LoadCursors("")
+	cfg := adapter.Config{Name: "c1", Adapter: "counter"}
+	withheld := &sink{err: fmt.Errorf("sink: %w", submit.ErrWithheld)}
+	for range 2 {
+		r, err := adapter.RunOnce(context.Background(), adapter.Env{}, cfg, cur, withheld)
+		if err != nil || r.Observations != 1 || r.Withheld != 1 || cur.Get("c1") != "" {
+			t.Fatalf("%+v, %v, cursor %q", r, err, cur.Get("c1"))
+		}
+	}
+	on := &sink{}
+	r, err := adapter.RunOnce(context.Background(), adapter.Env{}, cfg, cur, on)
+	if err != nil || r.Withheld != 0 || cur.Get("c1") != "1" || len(on.obs) != 1 || on.obs[0].Target.Path != "/f0" {
+		t.Fatalf("%+v, %v, cursor %q, observations %+v", r, err, cur.Get("c1"), on.obs)
 	}
 }
 

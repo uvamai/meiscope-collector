@@ -28,18 +28,25 @@ func TestAdapterRunFlagOffSendsNothingAndSaysSo(t *testing.T) {
 		}
 	}
 	// Both messages, the command's and the adapter's, tell the operator that
-	// the core's own switch comes first and what happens otherwise (Sentinel
-	// C44-E3 on collector #44).
+	// the core's own switch comes first and what happens otherwise: rejected
+	// observations are kept in the buffer or read again, and sent later.
 	told := 0
 	for _, line := range strings.Split(log, "\n") {
 		if !strings.Contains(line, "MEISCOPE_FEATURE_LOCAL_STORE_V1 is off") {
 			continue
 		}
 		told++
-		for _, want := range []string{"only after the core's own switch, also named MEISCOPE_FEATURE_LOCAL_STORE_V1, is on", "the core rejects every store and file observation", "does not send it again"} {
+		for _, want := range []string{
+			"only after the core's own switch, also named MEISCOPE_FEATURE_LOCAL_STORE_V1, is on", "the core rejects every store and file observation",
+			"With MEISCOPE_BUFFER_DIR the collector keeps the rejected ones without a time limit; without it, it keeps none",
+			"reads again from the source, as long as the source still has it", "sends them once the core's switch is on",
+		} {
 			if !strings.Contains(line, want) {
 				t.Errorf("message lacks %q:\n%s", want, line)
 			}
+		}
+		if strings.Contains(line, "not send it again") {
+			t.Errorf("message says that nothing is sent later:\n%s", line)
 		}
 	}
 	if told != 2 {

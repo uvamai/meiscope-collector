@@ -216,6 +216,9 @@ func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
 	return writeDryRun(f, obs, "  ")
 }
 
+// maxSkippedDomainLogs is how many skipped owned domains one poll logs by name.
+const maxSkippedDomainLogs = 20
+
 // ownedDomains reads the tenant's owned domains from the core. A domain the
 // poller cannot query (for example a single label) is skipped with a
 // warning rather than stopping the poll for the others.
@@ -225,12 +228,18 @@ func ownedDomains(ctx context.Context, sub *submit.Client, log *slog.Logger) (ct
 		return nil, err
 	}
 	var ok []string
+	skipped := 0
 	for _, n := range names {
 		if _, err := ct.ParseDomains([]string{n}); err != nil {
-			log.Warn("owned domain skipped", "domain", n, "error", err)
+			if skipped++; skipped <= maxSkippedDomainLogs {
+				log.Warn("owned domain skipped", "domain", platform.Clip(n, 253), "error", platform.Clip(err.Error(), 300))
+			}
 			continue
 		}
 		ok = append(ok, n)
+	}
+	if skipped > maxSkippedDomainLogs {
+		log.Warn("more owned domains skipped than are logged one by one", "skipped", skipped, "logged", maxSkippedDomainLogs)
 	}
 	return ct.ParseDomains(ok)
 }

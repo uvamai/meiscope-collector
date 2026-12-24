@@ -23,6 +23,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 )
@@ -166,6 +167,9 @@ func errorClass(err error) string {
 	}
 }
 
+// maxRefusedLogs is how many refused scopes one refresh logs one by one.
+const maxRefusedLogs = 20
+
 func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyring, now time.Time) {
 	next := map[string]entry{}
 	refused := 0
@@ -180,8 +184,10 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 			err = s.tracker.Accept(sc, sg.Payload)
 		}
 		if err != nil {
-			refused++
-			attrs := []any{"key_id", sg.KeyID, "error", err}
+			if refused++; refused > maxRefusedLogs {
+				continue
+			}
+			attrs := []any{"key_id", platform.Clip(sg.KeyID, 100), "error", err}
 			if sc != nil {
 				attrs = append(attrs, "scope", sc.ID, "version", sc.Version)
 			}
@@ -189,6 +195,9 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 			continue
 		}
 		next[sc.ID] = entry{signed: sg, sc: sc}
+	}
+	if refused > maxRefusedLogs {
+		s.log.ErrorContext(ctx, "more scopes refused than are logged one by one", "refused", refused, "logged", maxRefusedLogs)
 	}
 	s.mu.Lock()
 	prev := s.held
