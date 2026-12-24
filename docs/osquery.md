@@ -100,7 +100,10 @@ submission, so the osquery adapter keeps all of it behind
 `MEISCOPE_FEATURE_LOCAL_STORE_V1`, which is **off by default**. With it off the adapter emits nothing, logs and counts
 what it skipped (`skipped_feature_disabled`) and does not advance its cursor,
 so nothing is lost when the flag is turned on. Turn it on only when the
-core has contract 0.9.0 or later.
+core has contract 0.9.0 or later and accepts these observations: the core has
+a switch of its own for them, and with that off it rejects each one with
+`invalid_target` and a message that starts with `local_store_disabled:`
+(`api/collector.yaml`).
 
 ## Deployment
 
