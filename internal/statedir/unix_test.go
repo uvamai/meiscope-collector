@@ -39,7 +39,7 @@ func TestStrictRefusals(t *testing.T) {
 		plant func(d *Dir, dir, at string) error
 		lock  bool // refused as a lock too
 	}{
-		"link in the directory": {func(_ *Dir, dir, at string) error { return os.Symlink("good", at) }, true},
+		"link in the directory": {func(_ *Dir, _, at string) error { return os.Symlink("good", at) }, true},
 		"link to elsewhere":     {func(_ *Dir, _, at string) error { return os.Symlink("/etc/hosts", at) }, true},
 		"link to nowhere":       {func(_ *Dir, _, at string) error { return os.Symlink("nothing", at) }, true},
 		"pipe":                  {func(_ *Dir, _, at string) error { return syscall.Mkfifo(at, 0o600) }, true},

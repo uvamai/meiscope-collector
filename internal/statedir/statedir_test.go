@@ -162,7 +162,7 @@ func TestACrashLeavesNoLock(t *testing.T) {
 		d, err := Open(dir)
 		must(t, err)
 		l, err := d.Lock(context.Background(), "x.lock", Exclusive, 0)
-		must(t, err, os.WriteFile(filepath.Join(dir, "held"), nil, 0o600))
+		must(t, err, fsutil.CreateNew(d, "held", nil))
 		time.Sleep(time.Minute)
 		_ = l.Unlock()
 		return
