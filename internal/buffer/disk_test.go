@@ -3,6 +3,7 @@ package buffer
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -894,8 +895,15 @@ func deliverAll(t *testing.T, d *powerloss.Disk) ([]int, *Buffer, *bytes.Buffer)
 
 // TestLeftoverOfAFailedSync: a call fills a segment and fails in the directory
 // sync of the next one, when that file already has its name. It must go: later
-// calls use lower numbers and grow past it.
+// calls use lower numbers and grow past it. When it cannot go, the numbers go
+// on after the segments before it, and it is replaced.
 func TestLeftoverOfAFailedSync(t *testing.T) {
+	for _, stays := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stays %t", stays), func(t *testing.T) { leftoverOfAFailedSync(t, stays) })
+	}
+}
+
+func leftoverOfAFailedSync(t *testing.T, stays bool) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
 	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
@@ -905,6 +913,10 @@ func TestLeftoverOfAFailedSync(t *testing.T) {
 		if op == "syncdir" {
 			return syscall.EMFILE
 		}
+		if op == "remove" && stays {
+			stays = false // only the first time
+			return syscall.EIO
+		}
 		return nil
 	}
 	if err := b.Enqueue(ctx, numbered(100, 14)); !errors.Is(err, syscall.EMFILE) {
@@ -912,6 +924,9 @@ func TestLeftoverOfAFailedSync(t *testing.T) {
 	}
 	d.Hook = nil
 	want := []int{0}
+	for i := 100; i < 100+b.Depth()-1; i++ { // what could not be taken back
+		want = append(want, i)
+	}
 	for i := 1; i <= 20; i++ {
 		if err := b.Enqueue(ctx, numbered(i, 1)); err != nil {
 			t.Fatal(err)
@@ -1123,7 +1138,7 @@ func TestNoncesDiffer(t *testing.T) {
 	}
 }
 
-// TestSetAsideIsDurable: after a power loss the file is in one of its places.
+// TestSetAsideIsDurable: after a power loss the file is there, and only there.
 func TestSetAsideIsDurable(t *testing.T) {
 	d, names := segments(t)
 	raw := d.Files()[names[1]]
@@ -1133,8 +1148,11 @@ func TestSetAsideIsDurable(t *testing.T) {
 	for seed := range uint64(50) {
 		n := 0
 		for name, content := range d.After(rand.New(rand.NewPCG(1, seed))).Files() { //nolint:gosec // reproducible on purpose
-			if bytes.Equal(content, raw) && strings.Contains(name, unreadableDir) {
+			if bytes.Equal(content, raw) {
 				n++
+				if !strings.Contains(name, unreadableDir) {
+					t.Fatalf("seed %d: still at %s", seed, name)
+				}
 			}
 		}
 		if n != 1 {
@@ -1162,9 +1180,9 @@ func TestDirectoriesOnDisk(t *testing.T) {
 			t.Fatalf("%s: %v, %v", dir, fi, err)
 		}
 	}
-	refused := func(name string) {
+	refused := func(name, why string) {
 		t.Helper()
-		if _, err := Open(o); err == nil || !strings.Contains(err.Error(), name) {
+		if _, err := Open(o); err == nil || !strings.Contains(err.Error(), name+" is "+why) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
@@ -1182,7 +1200,7 @@ func TestDirectoriesOnDisk(t *testing.T) {
 		if err := os.Symlink(elsewhere, p); err != nil {
 			t.Skip("no links here: ", err)
 		}
-		refused(p)
+		refused(p, "a link")
 		if err := os.Remove(p); err != nil {
 			t.Fatal(err)
 		}
@@ -1197,7 +1215,7 @@ func TestDirectoriesOnDisk(t *testing.T) {
 		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		refused(p)
+		refused(p, "not a regular file")
 		if err := os.Remove(p); err != nil {
 			t.Fatal(err)
 		}
@@ -1228,6 +1246,60 @@ func TestLossCountsOnce(t *testing.T) {
 		}
 		if b, _ = mustOpen(t, d); b.Corrupt() != 0 {
 			t.Fatalf("%v: %d counted again", damaged, b.Corrupt())
+		}
+	}
+}
+
+// TestLossBeforeALostEnd: the numbers go on after a segment that was set aside,
+// so the one missing before it is counted too.
+func TestLossBeforeALostEnd(t *testing.T) {
+	d, names := segments(t)
+	n := len(names)
+	missing, _ := segmentNumber(path.Base(names[n-2]))
+	last, _ := segmentNumber(path.Base(names[n-1]))
+	if err := d.Remove(names[n-2]); err != nil {
+		t.Fatal(err)
+	}
+	d.Put(names[n-1], []byte("x"))
+	b, _ := mustOpen(t, d)
+	if want := int(last - missing + 1); b.Corrupt() != want { //nolint:gosec // small
+		t.Fatalf("corrupt %d, want %d", b.Corrupt(), want)
+	}
+}
+
+// TestSpaceAfterAFailedCall: a call that filled a segment and failed in the
+// next one leaves nothing that is counted after everything is delivered.
+func TestSpaceAfterAFailedCall(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	d.Hook = func(op, _ string) error {
+		if op == "create" {
+			return syscall.ENOSPC
+		}
+		return nil
+	}
+	if err := b.Enqueue(ctx, numbered(100, 14)); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatal(err)
+	}
+	d.Hook = nil
+	c := &core{}
+	if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0}) || b.used != [2]int64{} {
+		t.Fatalf("%v, delivered %v, %v bytes", err, c.got, b.used)
+	}
+}
+
+// TestLengthOfARecord: one no record can have is damage, also when its checksum
+// is right and the file ends before.
+func TestLengthOfARecord(t *testing.T) {
+	const smallest = nonceSize + tagSize
+	for length, broken := range map[uint32]bool{0: true, smallest - 1: true, smallest: false, maxRecord: false, maxRecord + 1: true, 1<<32 - 1: true} {
+		raw := append(addCRC(binary.BigEndian.AppendUint32(nil, length)), bytes.Repeat([]byte{1}, 2*smallest)...)
+		n, _, bad, err := frame(bytes.NewReader(raw), 0, int64(len(raw)))
+		if err != nil || bad != broken || !broken && n != int64(length) {
+			t.Errorf("%d: %d, broken %t, %v", length, n, bad, err)
 		}
 	}
 }

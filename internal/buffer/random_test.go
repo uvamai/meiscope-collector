@@ -30,7 +30,7 @@ type model struct {
 
 // randomRun does random calls with faults of one kind and compares what the
 // core got with the model: "none", the name of an operation that fails now and
-// then, "loss" for power losses, or "damage" for changed and cut files.
+// then, "any" for all of them, "loss" for power losses, or "damage" for changed and cut files.
 func randomRun(kind string, seed uint64) error {
 	r := rand.New(rand.NewPCG(seed, uint64(len(kind)))) //nolint:gosec // reproducible on purpose
 	d, c := powerloss.New(), &core{}
@@ -38,7 +38,7 @@ func randomRun(kind string, seed uint64) error {
 	var log bytes.Buffer
 	faulty := false
 	hook := func(op, _ string) error {
-		if faulty && op == kind && r.IntN(4) == 0 {
+		if faulty && (op == kind || kind == "any") && r.IntN(4) == 0 {
 			return syscall.EIO
 		}
 		return nil
@@ -154,7 +154,7 @@ func randomRun(kind string, seed uint64) error {
 //
 //	go test ./internal/buffer -run Random -buffer.random 20000 -buffer.seed 1000
 func TestRandomSequences(t *testing.T) {
-	for _, kind := range []string{"none", "mkdir", "create", "write", "sync", "rename", "remove", "truncate", "syncdir", "open", "read", "readdir", "loss", "damage"} {
+	for _, kind := range []string{"none", "mkdir", "create", "write", "sync", "rename", "remove", "truncate", "syncdir", "open", "read", "readdir", "any", "loss", "damage"} {
 		t.Run(kind, func(t *testing.T) {
 			var errs []error
 			for seed := *randomFrom; seed < *randomFrom+*randomRuns; seed++ {
