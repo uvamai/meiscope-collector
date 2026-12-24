@@ -1,11 +1,12 @@
 # meiscope-collector
 
-The open-source collector for Meiscope, a certificate lifecycle management
+The collector for Meiscope, a certificate lifecycle management
 product. The collector runs inside your network, finds TLS certificates and
 reports them to the Meiscope core. It connects **outbound only**: nothing
 needs to reach into your network.
 
-Licence: Apache-2.0. The collector is public so that you can read and verify
+Licence: [Meiscope Collector Licence](LICENSE); versions up to 0.4.0 are under
+Apache-2.0. The source code is public so that you can read and verify
 exactly what runs in your network; release binaries are built by the public
 pipeline in `.github/workflows` and signed (cosign keyless, SBOM, provenance).
 

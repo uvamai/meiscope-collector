@@ -132,6 +132,11 @@ tasks:
       - GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "{{.LDFLAGS}} -X {{.PKG}}/internal/platform.Package={{.PACKAGER}}" -o dist/.stage/{{.BINARY}} ./cmd/{{.BINARY}}
       - nfpm package --config packaging/nfpm.yaml --packager {{.PACKAGER}} --target dist/
 
+  notices:
+    desc: Regenerate THIRD-PARTY-NOTICES (licence texts of the linked modules)
+    cmds:
+      - sh scripts/gen-notices.sh
+
   contract:diff:
     desc: "Compare the vendored contract with a core's collector.yaml and validate collector output against it: task contract:diff CORE=<path>"
     requires:

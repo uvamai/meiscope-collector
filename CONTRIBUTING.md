@@ -1,7 +1,9 @@
 # Contributing to meiscope-collector
 
-Thank you for helping. This repository is the open-source collector of
-Meiscope, licensed under Apache-2.0.
+Thank you for helping. This repository holds the collector of
+Meiscope. Its source code is public so that you can read and check it; the
+[licence](LICENSE) does not allow redistribution or changed versions. You may
+prepare changes and send them to us as a pull request.
 
 ## Before you start
 
@@ -31,7 +33,8 @@ task lint
 - Changes to `api/collector.yaml` are additive only within `/v1`.
 - New dependencies: licence must be on the allow-list (MIT, BSD-2/3,
   Apache-2.0, MPL-2.0, ISC, Unlicense); justify the dependency in the pull
-  request and add it to `NOTICE` where its licence requires.
+  request, add it to `NOTICE` where its licence requires, and run
+  `task notices`.
 - Every adapter ships with redacted recorded fixtures; every probe plugin ships
   with a TLS zoo target.
 

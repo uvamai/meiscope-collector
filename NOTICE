@@ -1,7 +1,13 @@
 Meiscope collector (meiscope-collector)
 Copyright 2026 UVAMAI
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is licensed under the Meiscope Collector Licence, version 1.0
+(see LICENSE). Versions up to and including 0.4.0, and source code published
+in this repository before this licence was added, stay available under the
+Apache License, Version 2.0.
+
+The full licence texts of the components linked into the collector are in
+THIRD-PARTY-NOTICES.
 
 Third-party components
 ----------------------
