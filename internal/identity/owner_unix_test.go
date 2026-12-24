@@ -331,8 +331,14 @@ func TestStateDirectoryStepsReportAFailure(t *testing.T) {
 	if err := identity.UsedByOthers(brokenDir{File: d, read: syscall.EIO}, nil); !errors.Is(err, syscall.EIO) {
 		t.Errorf("its entries cannot be read: %v, want EIO", err)
 	}
+	if err := identity.Narrow(brokenDir{File: d, stat: syscall.EIO}); !errors.Is(err, syscall.EIO) {
+		t.Errorf("its mode cannot be read before it is set: %v, want EIO", err)
+	}
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if err := identity.HandOverError(root); os.Geteuid() == 0 && !errors.Is(err, os.ErrClosed) {
+		t.Errorf("root cannot read its owner: %v, want ErrClosed", err)
 	}
 	if err := identity.NotShared(root, nil); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("it cannot be opened: %v, want ErrClosed", err)
@@ -342,6 +348,21 @@ func TestStateDirectoryStepsReportAFailure(t *testing.T) {
 	}
 	if err := identity.OwnerOnly(root); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("its mode cannot be set: %v, want ErrClosed", err)
+	}
+}
+
+// TestCheckHandOverNeedsTheOwner: with the owner of the directory unknown,
+// the files would stay with root and the service could not read them. The
+// check stops before the code is used.
+func TestCheckHandOverNeedsTheOwner(t *testing.T) {
+	restore := identity.FailHandOver(syscall.EIO)
+	defer restore()
+	dir := t.TempDir()
+	if err := identity.CheckHandOver(dir); !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "The enrolment code was not used") {
+		t.Fatalf("check: %v, want EIO and that the code was not used", err)
+	}
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+		t.Fatalf("the check left %v behind (%v)", ents, err)
 	}
 }
 

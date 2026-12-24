@@ -32,6 +32,21 @@ func FailRename(fail func(root *os.Root, tmp string) error) (restore func()) {
 	return func() { renameIn = prev }
 }
 
+// FailHandOver has the look for the owner of the state directory fail with
+// err, until the returned function is called. Tests that use it must not run
+// in parallel.
+func FailHandOver(err error) (restore func()) {
+	prev := handOver
+	handOver = func(*os.Root) (*owner, error) { return nil, err }
+	return func() { handOver = prev }
+}
+
+// HandOverError is the error of the look for the owner of root's directory.
+func HandOverError(root *os.Root) error {
+	_, err := handOverTo(root)
+	return err
+}
+
 // OnOpen has Save call f with the directory handle right after it opened the
 // state directory, until the returned function is called. Tests that use it
 // must not run in parallel.

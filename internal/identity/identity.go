@@ -240,7 +240,7 @@ func openStateDir(dir string, vet func(*os.Root) error) (*os.Root, *owner, error
 	}
 	// Root enrolling into a directory another user owns (the packaged
 	// service's user) gives the files to that user as it writes them.
-	own, err := handOverTo(root)
+	own, err := handOver(root)
 	if err != nil {
 		_ = root.Close()
 		return nil, nil, err
@@ -488,6 +488,9 @@ func writeAtomic(root *os.Root, name string, data []byte, perm fs.FileMode, own 
 // renameIn gives a finished temporary file its final name. It is a variable
 // so that a test can look at the file at the moment it gets that name.
 var renameIn = (*os.Root).Rename
+
+// handOver is handOverTo. It is a variable so that a test can have it fail.
+var handOver = handOverTo
 
 // opened is called by Save with the directory handle right after it is
 // opened, before anything is read from or written through it. It does
