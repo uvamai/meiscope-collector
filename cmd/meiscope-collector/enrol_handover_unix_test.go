@@ -4,13 +4,17 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"unicode"
 
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
@@ -208,18 +212,32 @@ func stateLayout(t *testing.T, base string, mode os.FileMode, entries ...string)
 // to a directory that other programs use. enrol would make it 0700, which as
 // root breaks the host, so it stops before that and keeps the code (Sentinel
 // C44-D2 on collector #44).
+//
+// The error shows an entry of that directory, whose name anybody may have
+// chosen, on the terminal of the person who enrols, often root: a name with
+// control characters is escaped (Sentinel C44-E2).
 func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
-	for name, c := range map[string]struct {
+	const hostile = "a\x1b]0;x\a\x1b[2J\n2026 forged \u202ez"
+	type layout struct {
 		mode    os.FileMode
 		entries []string
-	}{
+	}
+	cases := map[string]layout{
 		"like /tmp":                     {0o777 | os.ModeSticky, []string{"systemd-private-1/", "x.sock"}},
 		"like an empty /tmp":            {0o777 | os.ModeSticky, nil},
 		"like /var/lib":                 {0o755, []string{"dpkg/", "systemd/", "meiscope-collector/"}},
 		"one foreign entry among ours":  {0o755, []string{"ct-state.json", "lost+found/", "postgresql/"}},
 		"owner-only but sticky":         {0o700 | os.ModeSticky, nil},
 		"a name that only starts alike": {0o755, []string{"ca.pem.d/"}},
-	} {
+		"a group's setgid directory":    {0o770 | os.ModeSetgid, []string{"project/"}},
+		"a Kubernetes volume, shared":   {0o775 | os.ModeSetgid, []string{"lost+found/", "ct-state.json", "other-app/"}},
+		"a hostile entry name":          {0o755, []string{hostile}},
+	}
+	// One right of the group or of others is enough to be shared.
+	for _, bit := range []os.FileMode{0o040, 0o020, 0o010, 0o004, 0o002, 0o001, 0o070, 0o050, 0o007, 0o077} {
+		cases[fmt.Sprintf("mode %#o", 0o700|bit)] = layout{0o700 | bit, []string{"project/"}}
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			core := enroltest.NewCore(t)
 			base := t.TempDir()
@@ -234,17 +252,68 @@ func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 					t.Errorf("error %q does not say %q", err, want)
 				}
 			}
+			if i := strings.IndexFunc(err.Error(), func(r rune) bool { return !unicode.IsPrint(r) }); i >= 0 {
+				t.Errorf("error %q holds a character that is not printable, at %d", err, i)
+			}
+			if slices.Contains(c.entries, hostile) && !strings.Contains(err.Error(), strconv.Quote(hostile)) {
+				t.Errorf("error %q does not name the entry %q", err, hostile)
+			}
 			after, err := os.Stat(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if after.Mode() != before.Mode() || after.Mode()&(os.ModePerm|os.ModeSticky) != c.mode {
+			if after.Mode() != before.Mode() || after.Mode()&(os.ModePerm|os.ModeSticky|os.ModeSetgid) != c.mode {
 				t.Errorf("mode %v, was %v", after.Mode(), before.Mode())
 			}
 			if ents, err := os.ReadDir(dir); err != nil || len(ents) != len(c.entries) {
 				t.Errorf("the directory now holds %v (%v)", ents, err)
 			}
 		})
+	}
+}
+
+// TestEnrolLooksAtEveryEntryOfTheStateDirectory: one foreign entry among
+// many of the collector's own is found wherever the file system lists it. The
+// order differs between systems, so the test reads it and picks a name that
+// is neither the first nor the last (Sentinel C44-E2).
+func TestEnrolLooksAtEveryEntryOfTheStateDirectory(t *testing.T) {
+	core := enroltest.NewCore(t)
+	base := t.TempDir()
+	dir := stateLayout(t, base, 0o755, "ca.pem", "scope-keys.json", "identity.json", "ct-state.json", "scope-versions.json",
+		"buffer.log", "acked.json", "lost+found/", ".ca.pem.A", ".enrol-check-A")
+	foreign := ""
+	for i := 0; foreign == ""; i++ {
+		if i == 200 {
+			t.Fatal("no name that is listed between two others")
+		}
+		name := fmt.Sprintf("other-%d", i)
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d, err := os.Open(filepath.Clean(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := d.Readdirnames(-1)
+		if err := errors.Join(err, d.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if at := slices.Index(names, name); at > 0 && at < len(names)-1 {
+			foreign = name
+		} else if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := enrolKeepsTheCode(t, core, enrolEnv(core, base))
+	if !strings.Contains(err.Error(), strconv.Quote(foreign)) {
+		t.Fatalf("error %q does not name %s", err, foreign)
+	}
+	// Without it the same directory is the collector's own.
+	if err := os.Remove(filepath.Join(dir, foreign)); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, err := runEnrol(t, enrolEnv(core, base), "", "--token", "mse1_handover_check"); err != nil {
+		t.Fatalf("control, without the foreign entry: %v (%s)", err, errOut)
 	}
 }
 
