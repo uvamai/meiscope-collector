@@ -239,3 +239,22 @@ func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
 		}
 	}
 }
+
+// TestRefusalTextIsCut: the core does not decide how long an error is.
+func TestRefusalTextIsCut(t *testing.T) {
+	long := strings.Repeat("d", 20_000)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"title":"` + long + `","detail":"` + long + `"}`))
+	}))
+	defer srv.Close()
+	cl, err := enrol.New(srv.URL, srv.Client(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cl.Enrol(context.Background(), "t", enroltest.Name, enroltest.Platform, "csr")
+	if err == nil || len(err.Error()) > 3000 || !strings.Contains(err.Error(), "ddd") {
+		t.Fatalf("%v", err)
+	}
+}

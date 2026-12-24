@@ -65,3 +65,10 @@ func TestClientCopies(t *testing.T) {
 		t.Fatal("CheckRedirect does not hand back the 3xx answer")
 	}
 }
+
+func TestLongTargetIsCut(t *testing.T) {
+	err := check(302, "https://"+strings.Repeat("a", 100_000)+".example.test/")
+	if !errors.Is(err, redirect.ErrRefused) || len(err.Error()) > 500 {
+		t.Fatalf("error of %d bytes", len(err.Error()))
+	}
+}
