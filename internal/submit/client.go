@@ -117,6 +117,17 @@ type Result struct {
 	Reasons map[string]int
 }
 
+// Withheld counts the rejections that are Rejection.Withheld.
+func (r Result) Withheld() int {
+	n := 0
+	for _, rj := range r.Rejected {
+		if rj.Withheld() {
+			n++
+		}
+	}
+	return n
+}
+
 // PermanentError is a 4xx answer that retrying cannot fix.
 type PermanentError struct {
 	Status  int
@@ -168,6 +179,9 @@ func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, r
 	for _, r := range br.Rejected {
 		r.Index += offset
 		r.Reason = RejectionReason(r.Code)
+		if r.Withheld() {
+			r.Reason = LocalStoreDisabled
+		}
 		if !r.Known() {
 			c.logUnknown(r)
 		}

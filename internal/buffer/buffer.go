@@ -9,11 +9,22 @@
 //	            record; the seq is the additional data, so records cannot be
 //	            reordered or swapped undetected
 //	acked.json  the highest seq the core has accepted, written atomically
+//	held.log, held-acked.json
+//	            the same two files for held observations (below)
 //
 // Delivery is at least once and in order: a batch is acknowledged on disk
 // right after the core accepts it, so a restart replays only what the core
 // has not accepted. Only a crash between the core's answer and that write
 // resends one batch, which the core counts as duplicates.
+//
+// Held observations: a core whose switch for local-store observations is off
+// rejects each of them although nothing is wrong with it
+// (submit.Rejection.Withheld). Flush moves those to held.log, so that they
+// neither block what is behind them nor get lost, and Release sends them once
+// the core takes them. They do not expire with MaxAge. While any are held,
+// Enqueue takes no further local-store observations (submit.ErrWithheld; the
+// adapter keeps its cursor), so held.log holds at most what was in the
+// buffer when the core first refused.
 package buffer
 
 import (
@@ -47,6 +58,8 @@ const (
 	maxRecord       = 16 << 20
 	logName         = "buffer.log"
 	ackName         = "acked.json"
+	heldLogName     = "held.log"
+	heldAckName     = "held-acked.json"
 )
 
 // ErrFull is returned by Enqueue when the buffer is at its size bound; the
@@ -88,6 +101,12 @@ type record struct {
 type Buffer struct {
 	opts Options
 	aead cipher.AEAD
+	// logName, ackName and label (additional data of the records) tell the
+	// two parts of a buffer apart.
+	logName, ackName, label string
+	// held keeps the observations the core has switched off; nil in the held
+	// part itself.
+	held *Buffer
 
 	mu      sync.Mutex
 	f       *os.File
@@ -128,30 +147,55 @@ func Open(opts Options) (*Buffer, error) {
 	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("buffer dir: %w", err)
 	}
-	b := &Buffer{opts: opts, aead: aead}
-	if err := b.loadAck(); err != nil {
+	b := &Buffer{opts: opts, aead: aead, logName: logName, ackName: ackName, label: "meiscope-buffer-v1"}
+	if err := b.load(); err != nil {
 		return nil, err
 	}
-	if err := b.scan(); err != nil {
-		if b.f != nil {
-			_ = b.f.Close()
-		}
-		return nil, err
+	// Room for twice the bound: a whole buffer moved to held.log always fits
+	// (its records differ by a few bytes), and nothing is added after that.
+	opts.MaxBytes *= 2
+	b.held = &Buffer{opts: opts, aead: aead, logName: heldLogName, ackName: heldAckName, label: "meiscope-held-v1"}
+	if err := b.held.load(); err != nil {
+		_ = b.Close()
+		return nil, fmt.Errorf("held observations: %w", err)
 	}
 	return b, nil
 }
 
-// Close closes the buffer file.
+// load reads the part's files.
+func (b *Buffer) load() error {
+	if err := b.loadAck(); err != nil {
+		return err
+	}
+	if err := b.scan(); err != nil {
+		if b.f != nil {
+			_ = b.f.Close()
+			b.f = nil
+		}
+		return err
+	}
+	return nil
+}
+
+// Close closes the buffer files.
 func (b *Buffer) Close() error {
+	var heldErr error
+	if b.held != nil {
+		heldErr = b.held.Close()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.f == nil {
-		return nil
+		return heldErr
 	}
 	err := b.f.Close()
 	b.f = nil
-	return err
+	return errors.Join(err, heldErr)
 }
+
+// Held returns the number of observations kept because the core has them
+// switched off; they are not part of Depth.
+func (b *Buffer) Held() int { return b.held.Depth() }
 
 // Depth returns the number of observations waiting for the core.
 func (b *Buffer) Depth() int {
@@ -170,18 +214,22 @@ func (b *Buffer) Expired() int {
 // Corrupt returns how many records Open skipped because they did not
 // authenticate (each was one lost observation).
 func (b *Buffer) Corrupt() int {
+	n := 0
+	if b.held != nil {
+		n = b.held.Corrupt()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.corrupt
+	return b.corrupt + n
 }
 
 // Files are the names of the files a buffer keeps in its directory.
-func Files() []string { return []string{logName, ackName} }
+func Files() []string { return []string{logName, ackName, heldLogName, heldAckName} }
 
 func (b *Buffer) path(name string) string { return filepath.Join(b.opts.Dir, name) }
 
 func (b *Buffer) loadAck() error {
-	raw, err := os.ReadFile(b.path(ackName))
+	raw, err := os.ReadFile(b.path(b.ackName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -192,7 +240,7 @@ func (b *Buffer) loadAck() error {
 		Acked uint64 `json:"acked"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return fmt.Errorf("buffer %s: %w", ackName, err)
+		return fmt.Errorf("buffer %s: %w", b.ackName, err)
 	}
 	b.acked = a.Acked
 	return nil
@@ -213,7 +261,7 @@ func (b *Buffer) loadAck() error {
 //   - When no record authenticates at all, the key is wrong: Open fails
 //     rather than discard data.
 func (b *Buffer) scan() error {
-	f, err := os.OpenFile(b.path(logName), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(b.path(b.logName), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
@@ -286,10 +334,10 @@ func (b *Buffer) scan() error {
 	return nil
 }
 
-func aad(seq uint64) []byte {
-	a := make([]byte, 8, 8+18)
+func (b *Buffer) aad(seq uint64) []byte {
+	a := make([]byte, 8, 8+len(b.label))
 	binary.BigEndian.PutUint64(a, seq)
-	return append(a, "meiscope-buffer-v1"...)
+	return append(a, b.label...)
 }
 
 func (b *Buffer) seal(rec record) ([]byte, error) {
@@ -301,7 +349,7 @@ func (b *Buffer) seal(rec record) ([]byte, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	ct := b.aead.Seal(nonce, nonce, pt, aad(rec.Seq))
+	ct := b.aead.Seal(nonce, nonce, pt, b.aad(rec.Seq))
 	if len(ct) > maxRecord {
 		return nil, fmt.Errorf("observation too large to buffer (%d bytes)", len(ct))
 	}
@@ -316,7 +364,7 @@ func (b *Buffer) open(seq uint64, body []byte) (record, error) {
 	if len(body) < ns {
 		return record{}, errors.New("short record")
 	}
-	pt, err := b.aead.Open(nil, body[:ns], body[ns:], aad(seq))
+	pt, err := b.aead.Open(nil, body[:ns], body[ns:], b.aad(seq))
 	if err != nil {
 		return record{}, err
 	}
@@ -334,10 +382,28 @@ func (b *Buffer) open(seq uint64, body []byte) (record, error) {
 // refuses the whole call, writing nothing, when any observation carries
 // private-key armour (submit.ErrPrivateKeyMaterial): a key must not reach
 // the disk either.
+//
+// While observations are held, it takes the others in obs and returns
+// submit.ErrWithheld for the local-store ones: the caller keeps its data.
 func (b *Buffer) Enqueue(_ context.Context, obs []submit.Observation) error {
 	if err := submit.CheckObservations(obs); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
+	if b.Held() > 0 {
+		if local, others := submit.SplitLocalStore(obs); len(local) > 0 {
+			if len(others) > 0 {
+				if err := b.append(others); err != nil {
+					return err
+				}
+			}
+			return submit.ErrWithheld
+		}
+	}
+	return b.append(obs)
+}
+
+// append writes checked observations at the end of the log.
+func (b *Buffer) append(obs []submit.Observation) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.f == nil {
@@ -386,8 +452,12 @@ func (b *Buffer) Enqueue(_ context.Context, obs []submit.Observation) error {
 }
 
 // expireLocked drops observations buffered longer than MaxAge (a prefix,
-// as records are in time order).
+// as records are in time order). Held observations do not expire: they wait
+// for a decision at the core, not for its return.
 func (b *Buffer) expireLocked() {
+	if b.held == nil {
+		return
+	}
 	cut := b.opts.Clock.Now().Add(-b.opts.MaxAge)
 	i := 0
 	for i < len(b.pending) && b.pending[i].at.Before(cut) {
@@ -410,7 +480,7 @@ func (b *Buffer) ackLocked(seq uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteFileAtomic(b.path(ackName), raw); err != nil {
+	if err := fsutil.WriteFileAtomic(b.path(b.ackName), raw); err != nil {
 		return err
 	}
 	b.acked = seq
@@ -439,10 +509,10 @@ func (b *Buffer) compactLocked() error {
 		return err
 	}
 	b.f = nil
-	if err := fsutil.WriteFileAtomic(b.path(logName), rest); err != nil {
+	if err := fsutil.WriteFileAtomic(b.path(b.logName), rest); err != nil {
 		return fmt.Errorf("buffer compact: %w", err)
 	}
-	f, err := os.OpenFile(b.path(logName), os.O_RDWR, 0o600)
+	f, err := os.OpenFile(b.path(b.logName), os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("buffer compact: %w", err)
 	}
@@ -459,10 +529,36 @@ type FlushResult struct {
 	Sent       int
 	Accepted   int
 	Duplicates int
-	Rejected   int
-	// Reasons counts the rejections by reason (submit.Rejection.Reason).
-	Reasons   map[string]int
+	// Rejected counts the final rejections, Reasons the same by reason
+	// (submit.Rejection.Reason).
+	Rejected int
+	Reasons  map[string]int
+	// Held counts the observations moved to the held ones.
+	Held      int
 	Remaining int
+}
+
+// Add adds the counts of o, except Remaining.
+func (f *FlushResult) Add(o FlushResult) {
+	f.Sent += o.Sent
+	f.Accepted += o.Accepted
+	f.Duplicates += o.Duplicates
+	f.Rejected += o.Rejected
+	f.Held += o.Held
+	for reason, k := range o.Reasons {
+		if f.Reasons == nil {
+			f.Reasons = map[string]int{}
+		}
+		f.Reasons[reason] += k
+	}
+}
+
+// Release offers the held observations to the core again: the oldest one
+// alone, then, once the core has taken it, the rest like Flush. It stops
+// without an error, keeping them, when the core still has them switched off.
+// It makes no request when none are held.
+func (b *Buffer) Release(ctx context.Context, sub Submitter, batch int) (FlushResult, error) {
+	return b.held.flush(ctx, sub, batch)
 }
 
 // Flush replays the buffered observations in order, at most batch (1..1000)
@@ -470,15 +566,27 @@ type FlushResult struct {
 // it. It stops at the first failure (after the submitter's own retries),
 // keeping that batch and everything after it. Observations the core
 // rejects individually are acknowledged too: resending them cannot succeed.
+// The exception is submit.Rejection.Withheld: those are written to the held
+// observations before the batch is acknowledged. A crash between the two
+// sends them twice, which the core counts as duplicates.
 func (b *Buffer) Flush(ctx context.Context, sub Submitter, batch int) (FlushResult, error) {
+	return b.flush(ctx, sub, batch)
+}
+
+// flush is Flush for the buffer and Release for its held part.
+func (b *Buffer) flush(ctx context.Context, sub Submitter, batch int) (FlushResult, error) {
 	if batch <= 0 || batch > submit.MaxBatch {
 		batch = submit.MaxBatch
+	}
+	size := batch
+	if b.held == nil {
+		size = 1
 	}
 	var res FlushResult
 	for {
 		b.mu.Lock()
 		b.expireLocked()
-		n := min(batch, len(b.pending))
+		n := min(size, len(b.pending))
 		ents := append([]entry(nil), b.pending[:n]...)
 		obs, err := b.readLocked(ents)
 		b.mu.Unlock()
@@ -493,10 +601,27 @@ func (b *Buffer) Flush(ctx context.Context, sub Submitter, batch int) (FlushResu
 			res.Remaining = b.Depth()
 			return res, fmt.Errorf("buffer flush: %w", err)
 		}
+		var hold []submit.Observation
 		for _, rj := range r.Rejected {
-			// An unknown code is logged once by the submitter, not per observation.
-			if rj.Known() {
+			switch {
+			case rj.Withheld():
+				if rj.Index < 0 || rj.Index >= n {
+					res.Remaining = b.Depth()
+					return res, fmt.Errorf("buffer flush: the core rejected observation %d of a batch of %d", rj.Index, n)
+				}
+				hold = append(hold, obs[rj.Index])
+			case rj.Known():
+				// An unknown code is logged once by the submitter, not per observation.
 				b.opts.Log.Warn("observation rejected by the core", "code", rj.Code, "message", rj.Message)
+			}
+		}
+		if len(hold) > 0 {
+			if b.held == nil {
+				break // still switched off: they stay where they are
+			}
+			if err := b.held.append(hold); err != nil {
+				res.Remaining = b.Depth()
+				return res, fmt.Errorf("keep observations the core has switched off: %w", err)
 			}
 		}
 		b.mu.Lock()
@@ -508,16 +633,12 @@ func (b *Buffer) Flush(ctx context.Context, sub Submitter, batch int) (FlushResu
 		if err != nil {
 			return res, fmt.Errorf("buffer ack: %w", err)
 		}
-		res.Sent += n
-		res.Accepted += r.Accepted
-		res.Duplicates += r.Duplicates
-		res.Rejected += len(r.Rejected)
-		for reason, k := range r.Reasons {
-			if res.Reasons == nil {
-				res.Reasons = map[string]int{}
-			}
-			res.Reasons[reason] += k
-		}
+		delete(r.Reasons, submit.LocalStoreDisabled) // counted as Held
+		res.Add(FlushResult{
+			Sent: n, Accepted: r.Accepted, Duplicates: r.Duplicates,
+			Rejected: len(r.Rejected) - len(hold), Held: len(hold), Reasons: r.Reasons,
+		})
+		size = batch
 	}
 	res.Remaining = b.Depth()
 	return res, nil
