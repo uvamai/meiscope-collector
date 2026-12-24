@@ -37,6 +37,17 @@ func fileSource(getenv func(string) string) (credential.FileSource, bool, error)
 	return credential.FileSource{Path: f, IdentityPath: k}, true, nil
 }
 
+// httpDebugGuard refuses to run with Go's HTTP/2 debug log switched on: it
+// writes request headers and bodies, and so tokens and passwords, to standard
+// error. Go reads the setting before main starts, so it cannot be switched
+// off here.
+func httpDebugGuard(getenv func(string) string) error {
+	if strings.Contains(getenv("GODEBUG"), "http2debug") {
+		return errors.New("GODEBUG contains http2debug, which writes request headers with credentials to the log: remove it")
+	}
+	return nil
+}
+
 // credentialCmd manages the credential file: init creates the identity,
 // set stores one value read from standard input (never from an argument,
 // which would land in shell history), list prints the references only.
