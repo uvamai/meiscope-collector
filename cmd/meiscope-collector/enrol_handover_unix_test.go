@@ -300,22 +300,20 @@ func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 
 // TestEnrolLooksAtEveryEntryOfTheStateDirectory: one foreign entry among
 // many of the collector's own is found wherever the file system lists it. The
-// order differs between systems, so the test reads it and picks a name that
-// is neither the first nor the last (Sentinel C44-E2).
+// order differs between file systems (by hash, by age, newest first), so the
+// test reads it and picks a name that is neither the first nor the last (Sentinel C44-E2).
 func TestEnrolLooksAtEveryEntryOfTheStateDirectory(t *testing.T) {
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
-	dir := stateLayout(t, base, 0o755, "ca.pem", "scope-keys.json", "identity.json", "ct-state.json", "scope-versions.json",
-		"buffer.log", "acked.json", "lost+found/", ".ca.pem.A", ".enrol-check-A")
-	foreign := ""
+	dir, foreign := "", ""
 	for i := 0; foreign == ""; i++ {
 		if i == 200 {
 			t.Fatal("no name that is listed between two others")
 		}
+		// Made between the others, for a file system that lists by age.
 		name := fmt.Sprintf("other-%d", i)
-		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		dir = stateLayout(t, base, 0o755, "ca.pem", "scope-keys.json", "identity.json", "ct-state.json", "scope-versions.json",
+			name+"/", "buffer.log", "acked.json", "lost+found/", ".ca.pem.A", ".enrol-check-A")
 		d, err := os.Open(filepath.Clean(dir))
 		if err != nil {
 			t.Fatal(err)
@@ -326,7 +324,7 @@ func TestEnrolLooksAtEveryEntryOfTheStateDirectory(t *testing.T) {
 		}
 		if at := slices.Index(names, name); at > 0 && at < len(names)-1 {
 			foreign = name
-		} else if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		} else if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
 		}
 	}
