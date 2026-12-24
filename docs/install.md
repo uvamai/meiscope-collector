@@ -662,20 +662,41 @@ Credentials (the Fleet API token, the Cert Spotter key, the proxy login, the
 buffer key) are read from an age-encrypted file; the process environment is
 not a credential source in release builds.
 
+Put both files into the collector's state directory. The packaged service runs
+under a user that systemd picks, and that directory is the only place whose
+files belong to this user; in a directory of another user it cannot read
+them. Add these lines to `/etc/meiscope-collector/collector.env`:
+
+```sh
+MEISCOPE_CREDENTIAL_FILE=/var/lib/meiscope-collector/credentials.age
+# the collector's keystore
+MEISCOPE_CREDENTIAL_KEY_FILE=/var/lib/meiscope-collector/credentials-key.txt
 ```
-export MEISCOPE_CREDENTIAL_FILE=/var/lib/meiscope/credentials.age
-export MEISCOPE_CREDENTIAL_KEY_FILE=/etc/meiscope/identity.txt   # the collector's keystore, mode 0600
-meiscope-collector credential init                              # creates the age identity
-printf '%s\n' "$TOKEN" | meiscope-collector credential set fleet_api_token
+
+Then, in a root shell (`sudo -s`):
+
+```sh
+set -a; . /etc/meiscope-collector/collector.env; set +a
+meiscope-collector credential init                    # creates the age identity
+meiscope-collector credential set fleet_api_token     # asks for the value
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
-meiscope-collector credential list                              # names only, never values
+meiscope-collector credential list                    # names only, never values
+# after every init and set: give the files to the service's user
+cd /var/lib/meiscope-collector/ && chown -h --reference=. credentials.age credentials-key.txt
+systemctl restart meiscope-collector                  # after a change in collector.env
 ```
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is
-not shown (`credential set` asks for it). Every command refuses to start while
-`GODEBUG` contains `http2debug`, because that setting writes request headers
-to the log. A release build refuses to start
+not shown (`credential set` asks for it), and lines pasted after the first are
+dropped. Some terminals, for example Git Bash on Windows, hand the input on as
+a pipe: the collector then cannot ask, and the terminal may show the value.
+If the collector is killed while it asks (SIGKILL, SIGABRT), the terminal may
+go on not showing what you type: enter `stty echo`.
+
+Every command that works with credentials or the network refuses to start
+while `GODEBUG` contains `http2debug`, because that setting writes request
+headers to the log. A release build refuses to start
 when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds
 (`task build:dev`, tag `devcredentials`) accept them. There is no
 other credential source in this release: credentials cannot be read from a
@@ -719,12 +740,26 @@ liveness), so it is locked down:
 The receiver speaks plain HTTP. Put a customer-controlled TLS terminator
 (nginx, HAProxy, a service mesh sidecar) in front of it whenever the pipeline
 is not on the same host, and restrict who can reach it with the network
-firewall. The receiver keeps the bearer token in memory for one minute: a
-token changed with `credential set` takes over within that time, without a
-restart. If the token cannot be read, pushes are refused with 503 and the
-credential is read again after 15 seconds. Mutual TLS, if wanted, is enforced by that terminator; the
+firewall. Mutual TLS, if wanted, is enforced by that terminator; the
 receiver itself always requires the bearer token. Requests above 1 MiB are
 refused (413), more than 1000 events per request or events above 512 KiB are
 refused, and pushed content is parsed only as data: events must be osquery
 result events of the Meiscope pack's queries and are stored as JSON lines.
 Binding to a non-private address is not supported; ask before changing that.
+
+**Changing the token.** The receiver keeps the bearer token in memory for up
+to one minute. Until then the old token is still accepted and the new one is
+refused with 401, and some senders do not repeat a push after a 401. So:
+
+1. store the new token with `credential set`,
+2. wait one minute,
+3. change the token in the sender at once: from now on the old one is refused.
+
+To lose no push at all, stop the sender before step 1 and start it after
+step 3.
+
+If the old token has leaked, restart the receiver right after step 1: the old
+token then ends at once.
+
+If the token cannot be read, pushes are refused with 503. The log says why,
+and the credential is read again 15 seconds later.
