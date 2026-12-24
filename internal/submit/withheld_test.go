@@ -12,13 +12,15 @@ import (
 
 // TestWithheldIsOnlyTheCoresSwitch: only invalid_target with the prefix the
 // contract names is withheld; the core's exact text is, and every other
-// rejection, its other uses of invalid_target included, is final.
+// rejection, its other uses of invalid_target included, is final. So is that text
+// for an observation the switch does not concern.
 func TestWithheldIsOnlyTheCoresSwitch(t *testing.T) {
-	if !(submit.Rejection{Code: "invalid_target", Message: submittest.LocalStoreDisabledMessage}).Withheld() {
+	file := fileObservation()
+	if !(submit.Rejection{Code: "invalid_target", Message: submittest.LocalStoreDisabledMessage}).Withheld(&file) {
 		t.Error("the core's own text is not recognised")
 	}
 	for _, code := range append([]string{"", "a_newer_code"}, submit.RejectionCodes...) {
-		if code != "invalid_target" && (submit.Rejection{Code: code, Message: submittest.LocalStoreDisabledMessage}).Withheld() {
+		if code != "invalid_target" && (submit.Rejection{Code: code, Message: submittest.LocalStoreDisabledMessage}).Withheld(&file) {
 			t.Errorf("code %q is withheld", code)
 		}
 	}
@@ -27,8 +29,15 @@ func TestWithheldIsOnlyTheCoresSwitch(t *testing.T) {
 		"host_not_masked: the tenant is in metadata-only mode: host and sni must be hashed (h1:<base32 HMAC-SHA-256>)",
 		"a file target needs a path",
 	} {
-		if (submit.Rejection{Code: "invalid_target", Message: msg}).Withheld() {
+		if (submit.Rejection{Code: "invalid_target", Message: msg}).Withheld(&file) {
 			t.Errorf("message %q is withheld", msg)
+		}
+	}
+	entry := ctObservation(0)
+	probe := submit.Observation{Target: submit.Target{Kind: submit.KindHostPortSNI, Host: "web01.example.test", Port: 443}, Method: submit.MethodProbe}
+	for _, o := range []submit.Observation{entry, probe} {
+		if (submit.Rejection{Code: "invalid_target", Message: submittest.LocalStoreDisabledMessage}).Withheld(&o) {
+			t.Errorf("a %s observation is withheld", o.Method)
 		}
 	}
 	// The contract still promises the prefix.

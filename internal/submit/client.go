@@ -54,7 +54,7 @@ type Client struct {
 	log       *slog.Logger
 
 	mu      sync.Mutex
-	unknown map[string]bool // rejection codes already logged as unknown
+	unknown map[string]bool // unknown rejection codes already logged, at most maxUnknownCodes and otherUnknownCodes
 }
 
 // Option configures a Client.
@@ -117,11 +117,11 @@ type Result struct {
 	Reasons map[string]int
 }
 
-// Withheld counts the rejections that are Rejection.Withheld.
+// Withheld counts the rejections counted as LocalStoreDisabled.
 func (r Result) Withheld() int {
 	n := 0
 	for _, rj := range r.Rejected {
-		if rj.Withheld() {
+		if rj.Reason == LocalStoreDisabled {
 			n++
 		}
 	}
@@ -169,7 +169,7 @@ func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, r
 		}
 		return c.sendSplit(ctx, obs[half:], offset+half, res)
 	}
-	br, err := c.post(ctx, body)
+	br, err := c.post(ctx, body, len(obs))
 	if err != nil {
 		return err
 	}
@@ -177,14 +177,15 @@ func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, r
 	res.Accepted += br.Accepted
 	res.Duplicates += br.Duplicates
 	for _, r := range br.Rejected {
-		r.Index += offset
-		r.Reason = RejectionReason(r.Code)
-		if r.Withheld() {
+		switch {
+		case r.Withheld(&obs[r.Index]):
 			r.Reason = LocalStoreDisabled
+		case r.Known():
+			r.Reason = r.Code
+		default:
+			r.Reason = c.unknownReason(r)
 		}
-		if !r.Known() {
-			c.logUnknown(r)
-		}
+		r.Index += offset
 		if res.Reasons == nil {
 			res.Reasons = map[string]int{}
 		}
@@ -194,17 +195,25 @@ func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, r
 	return nil
 }
 
-// logUnknown logs a rejection code this collector does not know, once per
-// code. The observation is still counted as rejected (it is not resent).
-func (c *Client) logUnknown(r Rejection) {
+// unknownReason is the reason a rejection with a code this collector does not
+// know is counted under. It logs each such code once, and one line for all
+// codes after the first maxUnknownCodes. The observation is still counted as
+// rejected (it is not resent).
+func (c *Client) unknownReason(r Rejection) string {
+	reason := RejectionReason(r.Code)
 	c.mu.Lock()
-	seen := c.unknown[r.Code]
-	c.unknown[r.Code] = true
+	seen := c.unknown[reason]
+	if !seen && len(c.unknown) >= maxUnknownCodes {
+		reason = otherUnknownCodes
+		seen = c.unknown[reason]
+	}
+	c.unknown[reason] = true
 	c.mu.Unlock()
 	if !seen {
 		c.log.Warn("the core rejected an observation with a code this collector does not know; it is counted as rejected and not resent",
-			"code", r.Code, "reason", r.Reason, "message", r.Message)
+			"code", r.Code, "reason", reason, "message", r.Message)
 	}
+	return reason
 }
 
 // encode returns the gzip-compressed JSON batch. It refuses a batch with
@@ -244,9 +253,13 @@ func encode(obs []Observation) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (c *Client) post(ctx context.Context, body []byte) (ObservationBatchResult, error) {
+// post sends a batch of n observations.
+func (c *Client) post(ctx context.Context, body []byte, n int) (ObservationBatchResult, error) {
 	var out ObservationBatchResult
-	err := c.do(ctx, http.MethodPost, ObservationsPath, body, http.StatusAccepted, &out)
+	err := c.do(ctx, http.MethodPost, ObservationsPath, body, http.StatusAccepted, answerBase+int64(n)*answerPerObs, func(b []byte) (err error) {
+		out, err = decodeBatchResult(b, n)
+		return err
+	})
 	if err != nil {
 		return ObservationBatchResult{}, fmt.Errorf("submit observations: %w", err)
 	}
@@ -256,33 +269,49 @@ func (c *Client) post(ctx context.Context, body []byte) (ObservationBatchResult,
 // OwnedDomains returns the tenant's owned domains (GET
 // /collector/v1/owned-domains), the domains the CT poller queries.
 func (c *Client) OwnedDomains(ctx context.Context) ([]string, error) {
-	var out OwnedDomainList
-	if err := c.do(ctx, http.MethodGet, OwnedDomainsPath, nil, http.StatusOK, &out); err != nil {
+	var out []string
+	err := c.do(ctx, http.MethodGet, OwnedDomainsPath, nil, http.StatusOK, maxResponseBytes, func(b []byte) (err error) {
+		var a struct {
+			Domains json.RawMessage `json:"domains"`
+		}
+		if err = decodeJSON(b, &a); err == nil {
+			out, err = decodeList[string](a.Domains)
+		}
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("owned domains: %w", err)
 	}
-	return out.Domains, nil
+	return out, nil
 }
 
 // Scopes returns the signed scan scopes the core lists (GET
 // /collector/v1/scopes, schema ScopeList), as received: nothing in them is
 // trusted until each is verified with the pinned keys (scope.VerifyKeyring).
 func (c *Client) Scopes(ctx context.Context) ([]scope.Signed, error) {
-	var out struct {
-		Scopes []scope.Signed `json:"scopes"`
-	}
-	if err := c.do(ctx, http.MethodGet, ScopesPath, nil, http.StatusOK, &out); err != nil {
+	var out []scope.Signed
+	err := c.do(ctx, http.MethodGet, ScopesPath, nil, http.StatusOK, maxResponseBytes, func(b []byte) (err error) {
+		var a struct {
+			Scopes json.RawMessage `json:"scopes"`
+		}
+		if err = decodeJSON(b, &a); err == nil {
+			out, err = decodeList[scope.Signed](a.Scopes)
+		}
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("scopes: %w", err)
 	}
-	if out.Scopes == nil {
+	if out == nil {
 		return nil, errors.New("scopes: the answer has no scopes list")
 	}
-	return out.Scopes, nil
+	return out, nil
 }
 
 // do sends one request, retrying network errors, 429 and 5xx with back-off,
-// and decodes a want-status JSON answer into out. Any other status is a
-// PermanentError.
-func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, out any) error {
+// and gives the body of a want-status answer, at most limit bytes, to decode.
+// Any other status is a PermanentError.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, limit int64, decode func([]byte) error) error {
 	endpoint := c.base.JoinPath(path).String()
 	for attempt := 0; ; attempt++ {
 		var rd io.Reader
@@ -310,8 +339,11 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, want 
 			}
 			err = platform.RedactError(err) // never the core URL's user name or query in a log or /status
 		case resp.StatusCode == want:
-			derr := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out)
+			b, derr := readAnswer(resp.Body, limit)
 			_ = resp.Body.Close()
+			if derr == nil {
+				derr = decode(b)
+			}
 			if derr != nil {
 				return fmt.Errorf("decode answer: %w", derr)
 			}
@@ -350,6 +382,7 @@ func readProblem(resp *http.Response) Problem {
 	if err := json.Unmarshal(b, &p); err != nil || p.Title == "" {
 		p = Problem{Title: http.StatusText(resp.StatusCode), Status: resp.StatusCode, Detail: strings.TrimSpace(string(b))}
 	}
+	p.Title, p.Detail = platform.Clip(p.Title, maxMessageText), platform.Clip(p.Detail, maxMessageText)
 	return p
 }
 

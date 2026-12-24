@@ -601,14 +601,19 @@ func (b *Buffer) flush(ctx context.Context, sub Submitter, batch int) (FlushResu
 			res.Remaining = b.Depth()
 			return res, fmt.Errorf("buffer flush: %w", err)
 		}
+		// The whole answer is checked before anything is held, logged or
+		// acknowledged because of it.
+		check := submit.NewIndexCheck(n)
+		for _, rj := range r.Rejected {
+			if err := check.Add(rj.Index); err != nil {
+				res.Remaining = b.Depth()
+				return res, fmt.Errorf("buffer flush: %w", err)
+			}
+		}
 		var hold []submit.Observation
 		for _, rj := range r.Rejected {
 			switch {
-			case rj.Withheld():
-				if rj.Index < 0 || rj.Index >= n {
-					res.Remaining = b.Depth()
-					return res, fmt.Errorf("buffer flush: the core rejected observation %d of a batch of %d", rj.Index, n)
-				}
+			case rj.Withheld(&obs[rj.Index]):
 				hold = append(hold, obs[rj.Index])
 			case rj.Known():
 				// An unknown code is logged once by the submitter, not per observation.

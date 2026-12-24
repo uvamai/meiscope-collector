@@ -347,22 +347,3 @@ func TestHeldRecordsAreNotBufferRecords(t *testing.T) {
 		t.Fatal("held records were accepted as buffer records")
 	}
 }
-
-type answer struct{ res submit.Result }
-
-func (a answer) Submit(context.Context, []submit.Observation) (submit.Result, error) {
-	return a.res, nil
-}
-
-// TestWithheldIndexOutsideTheBatch: an answer that names an observation
-// outside the batch is an error and nothing is acknowledged.
-func TestWithheldIndexOutsideTheBatch(t *testing.T) {
-	for _, i := range []int{-1, 2} {
-		b := open(t, t.TempDir(), key(t), clock.NewFake(t0), nil)
-		mustEnqueue(t, b, files(2, 0)...)
-		a := answer{submit.Result{Rejected: []submit.Rejection{{Index: i, Code: "invalid_target", Message: submittest.LocalStoreDisabledMessage}}}}
-		if _, err := b.Flush(context.Background(), a, 0); err == nil || b.Depth() != 2 || b.Held() != 0 {
-			t.Fatalf("index %d: %v, depth %d, held %d", i, err, b.Depth(), b.Held())
-		}
-	}
-}

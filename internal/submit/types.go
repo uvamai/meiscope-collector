@@ -148,7 +148,8 @@ type Rejection struct {
 	Message string `json:"message"`
 	// Reason is what the observation is counted as rejected under:
 	// LocalStoreDisabled when Withheld, else Code when this collector knows
-	// it, else "unknown:<code>". Set by the Client.
+	// it, else "unknown:<code>" (one common reason for the codes after the
+	// first maxUnknownCodes). Set by the Client.
 	Reason string `json:"-"`
 }
 
@@ -169,12 +170,13 @@ const LocalStoreDisabled = "local_store_disabled"
 // caller keeps its cursor and offers them again.
 var ErrWithheld = errors.New("the core has store and file observations switched off (" + LocalStoreDisabled + ")")
 
-// Withheld reports whether the core refused the observation only because its
-// switch for local-store observations is off. Such an observation is kept
-// and sent again; every other rejection is final. This is the one place that
-// tells them apart.
-func (r Rejection) Withheld() bool {
-	return r.Code == "invalid_target" && strings.HasPrefix(r.Message, LocalStoreDisabled+":")
+// Withheld reports whether the core refused o, the observation r names, only
+// because its switch for local-store observations is off. Such an observation
+// is kept and sent again; every other rejection is final, also one with that
+// message for an observation the switch does not concern. This is the one place
+// that tells them apart.
+func (r Rejection) Withheld(o *Observation) bool {
+	return r.Code == "invalid_target" && strings.HasPrefix(r.Message, LocalStoreDisabled+":") && o.LocalStore()
 }
 
 // LocalStore reports whether o is a local-store observation as the contract
@@ -213,11 +215,6 @@ type Problem struct {
 	Title  string `json:"title"`
 	Status int    `json:"status"`
 	Detail string `json:"detail,omitempty"`
-}
-
-// OwnedDomainList is the answer of GET /collector/v1/owned-domains.
-type OwnedDomainList struct {
-	Domains []string `json:"domains"`
 }
 
 // Custody.key_custody values (PROPOSED 0.5.0).
