@@ -192,7 +192,10 @@ their certificate has expired (an expired certificate fails in the TLS
 handshake, without a 401). If the service has renewed the certificate since,
 for the same collector and core, they go on with the renewed one (logged at
 info level); otherwise a 401 stops them, and after an expiry every cycle
-fails with a logged error until a renewed certificate is on disk. Any other
+fails with a logged error until a renewed certificate is on disk. The expiry
+is judged by the clock of the host: one that is behind delays this until it
+passes the expiry, and every cycle fails until then, so keep the host's clock
+synchronised. Any other
 answer or a network error does not stop `--every`: the next cycle tries
 again. The collector logs one
 error when the refusal is confirmed, "the core refused this collector's

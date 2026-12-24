@@ -761,7 +761,7 @@ func TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal(t *testing.T) {
 	if err := ctPollCmd(ctx, []string{"--every", "24h"}, &out, &errb, getenv, deps); err != nil {
 		t.Fatalf("ct-poll --every stopped: %v", err)
 	}
-	if n := strings.Count(errb.String(), "the collector certificate has expired and no renewed one is in the state directory"); n != 2 {
+	if n := strings.Count(errb.String(), "if the clock is right, the core refuses the connection; if not, correct it"); n != 2 {
 		t.Fatalf("the expiry is logged %d times over 2 cycles:\n%s", n, errb.String())
 	}
 	if n := f.core.Requests(submit.OwnedDomainsPath); n != 1 {

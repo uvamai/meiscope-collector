@@ -149,6 +149,12 @@ func renewedSince(store *identity.Store, log *slog.Logger) bool {
 // certificate (Sentinel C44-6). It reads the identity again then; Reload
 // takes only a later certificate of the same collector and core. With none
 // on disk the command goes on as it is and looks again before its next cycle.
+//
+// The expiry is judged by the local clock. With a clock that is behind, the
+// handshakes fail and nothing is read again until the clock passes the
+// expiry. The failed handshake is no better signal: the core's TLS alert
+// ("expired certificate") is lost in most submissions of 100 kB or more,
+// where the connection breaks while the body is still being written.
 func reloadExpired(store *identity.Store, clk clock.Clock, log *slog.Logger) {
 	if store == nil || clk.Now().Before(store.NotAfter()) {
 		return
@@ -161,7 +167,7 @@ func reloadExpired(store *identity.Store, clk clock.Clock, log *slog.Logger) {
 	case ok:
 		log.Info("the certificate this command held has expired; the service has renewed it since: going on with the renewed one", "expired", expired, "not_after", store.NotAfter())
 	default:
-		log.Warn("the collector certificate has expired and no renewed one is in the state directory: the core will refuse the connection", "not_after", expired)
+		log.Warn("by the clock of this host the collector certificate has expired, and no renewed one is in the state directory: if the clock is right, the core refuses the connection; if not, correct it", "not_after", expired)
 	}
 }
 
