@@ -689,7 +689,12 @@ is an error too, not an empty one: only `credential set` creates it.
 
 Set `MEISCOPE_BUFFER_DIR` (and the `buffer_key` credential) so adapter
 observations survive a core outage: they are kept encrypted for 72 hours and
-replayed in order (docs/adapters.md).
+replayed in order (docs/adapters.md). Observations that the core has switched off
+are kept there too, without that time limit, until its switch is on. Only one
+process may use the directory at a time. Before you unset the variable or
+install an older version, read the limits in docs/adapters.md, "When the core
+has store and file observations switched off": observations can stay unsent or be
+lost.
 
 ## Proxy
 

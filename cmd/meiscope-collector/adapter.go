@@ -195,18 +195,59 @@ func loadAdapterConfigs(path string, names []string) ([]adapter.Config, error) {
 	return out, nil
 }
 
-// directSink submits straight to the core (no buffer configured).
-type directSink struct {
-	sub *submit.Client
+// coreSwitch is what this process knows of the core's switch for store and
+// file observations, from its answers. It logs each change once.
+type coreSwitch struct {
+	off bool
 	log *slog.Logger
 }
 
-func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error {
-	res, err := d.sub.Submit(ctx, obs)
-	if err != nil {
-		return err
+func (c *coreSwitch) set(off bool) {
+	switch {
+	case off && !c.off:
+		c.log.Warn("the core has store and file observations switched off (" + submit.LocalStoreDisabled + "): with MEISCOPE_BUFFER_DIR the rejected ones are kept there, all others are read again from their source; they are sent once its switch is on; everything else is sent as usual")
+	case !off && c.off:
+		c.log.Info("the core no longer has store and file observations switched off: the ones kept for it are sent")
 	}
-	d.log.Info("adapter observations submitted", "observations", len(obs), "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", len(res.Rejected), "rejected_reasons", res.Reasons)
+	c.off = off
+}
+
+// directSink submits straight to the core (no buffer configured).
+type directSink struct {
+	sub *submit.Client
+	sw  *coreSwitch
+	log *slog.Logger
+}
+
+// Enqueue submits obs. When the core has store and file observations
+// switched off it returns submit.ErrWithheld, so that the adapter's cursor
+// stays; while that is known, each call offers the core one of them, and the
+// rest only once the core takes that one.
+func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error {
+	first, rest := obs, []submit.Observation(nil)
+	if local, others := submit.SplitLocalStore(obs); d.sw.off && len(local) > 0 {
+		others = append(others, local[0])
+		first, rest = others, local[1:]
+	}
+	for _, part := range [][]submit.Observation{first, rest} {
+		if len(part) == 0 {
+			continue
+		}
+		res, err := d.sub.Submit(ctx, part)
+		if err != nil {
+			return err
+		}
+		withheld := res.Withheld()
+		d.log.Info("adapter observations submitted", "observations", len(part), "accepted", res.Accepted, "duplicates", res.Duplicates,
+			"rejected", len(res.Rejected)-withheld, "withheld", withheld, "rejected_reasons", res.Reasons)
+		if withheld > 0 {
+			d.sw.set(true)
+			return submit.ErrWithheld
+		}
+	}
+	if local, _ := submit.SplitLocalStore(obs); len(local) > 0 {
+		d.sw.set(false)
+	}
 	return nil
 }
 
@@ -305,9 +346,11 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
+	// Observations held by an earlier run: the core had them switched off.
+	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
 	for {
 		reloadExpired(store, deps.clk, log)
-		err := adapterCycle(ctx, env, instances, cursors, sub, buf, stdout, log)
+		err := adapterCycle(ctx, env, instances, cursors, sub, buf, sw, stdout, log)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {
 				continue // the same cycle again, with the renewed certificate
@@ -365,19 +408,29 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One
-// instance failing does not stop the others.
-func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, sub *submit.Client, buf *buffer.Buffer, stdout io.Writer, log *slog.Logger) error {
+// instance failing does not stop the others. Observations the core had
+// switched off are offered to it first, so that the instances can go on in the
+// same cycle once it takes them.
+func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
 	var sink adapter.Sink
 	dry := &stdoutSink{}
 	switch {
 	case buf != nil:
 		sink = buf
 	case sub != nil:
-		sink = directSink{sub: sub, log: log}
+		sink = directSink{sub: sub, sw: sw, log: log}
 	default:
 		sink = dry
 	}
 	var errs []error
+	var released buffer.FlushResult
+	var releaseErr error
+	if buf != nil && buf.Held() > 0 {
+		if released, releaseErr = buf.Release(ctx, sub, submit.MaxBatch); releaseErr != nil {
+			errs = append(errs, releaseErr)
+		}
+		sw.set(buf.Held() > 0)
+	}
 	totals := map[string]int{}
 	for _, inst := range instances {
 		rr, err := adapter.RunOnce(ctx, env, inst, cursors, sink)
@@ -389,23 +442,30 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 			}
 			continue
 		}
-		log.Info("adapter run", "instance", inst.Name, "adapter", inst.Adapter, "observations", rr.Observations,
+		log.Info("adapter run", "instance", inst.Name, "adapter", inst.Adapter, "observations", rr.Observations, "withheld", rr.Withheld,
 			"skipped_oversize", rr.Stats["skipped_oversize"], "skipped_excluded", rr.Stats["skipped_excluded"],
 			"skipped_limit", rr.Stats["skipped_limit"], "skipped_feature_disabled", rr.Stats["skipped_feature_disabled"])
 		for _, k := range []string{"skipped_oversize", "skipped_excluded", "skipped_limit", "skipped_feature_disabled"} {
 			totals[k] += rr.Stats[k]
 		}
+		totals["withheld"] += rr.Withheld
 	}
 	// Heartbeat fields until the core's heartbeat endpoint exists (WP0.3).
 	log.Info("adapter run totals", "skipped_oversize", totals["skipped_oversize"], "skipped_excluded", totals["skipped_excluded"],
-		"skipped_limit", totals["skipped_limit"], "skipped_feature_disabled", totals["skipped_feature_disabled"])
+		"skipped_limit", totals["skipped_limit"], "skipped_feature_disabled", totals["skipped_feature_disabled"],
+		"withheld", totals["withheld"])
 	if buf != nil {
-		res, err := buf.Flush(ctx, sub, submit.MaxBatch)
-		if err != nil {
-			errs = append(errs, err)
+		var res buffer.FlushResult
+		if !refusedByCore(releaseErr) { // after a 401 nothing more is sent in this cycle
+			var err error
+			if res, err = buf.Flush(ctx, sub, submit.MaxBatch); err != nil {
+				errs = append(errs, err)
+			}
+			sw.set(buf.Held() > 0)
 		}
+		res.Add(released)
 		// Heartbeat fields until the core's heartbeat endpoint exists (WP0.3).
-		log.Info("collector heartbeat", "buffer_depth", buf.Depth(), "buffer_expired", buf.Expired(), "sent", res.Sent, "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", res.Rejected, "rejected_reasons", res.Reasons)
+		log.Info("collector heartbeat", "buffer_depth", buf.Depth(), "buffer_held", buf.Held(), "buffer_expired", buf.Expired(), "sent", res.Sent, "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", res.Rejected, "rejected_reasons", res.Reasons)
 	}
 	if sub == nil && len(dry.obs) > 0 {
 		if err := writeDryRun(stdout, dry.obs, "  "); err != nil {

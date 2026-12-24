@@ -383,3 +383,28 @@ func TestDroppedTellsARefusedProxyFromARefusedCore(t *testing.T) {
 		t.Fatalf("while dropped: %s, want %s", got, want)
 	}
 }
+
+// TestRefusedScopesLogIsBounded: a long list of refused scopes is counted in
+// full, but logs 20 of them and one summary per refresh, with a long key id
+// cut.
+func TestRefusedScopesLogIsBounded(t *testing.T) {
+	for n, lines := range map[int]int{20: 20, 21: 21, 500: 21} {
+		f := newFixture(t)
+		var logs bytes.Buffer
+		f.set.log = slog.New(slog.NewTextHandler(&logs, nil))
+		for range n {
+			s := f.sign(payload(t, "a", 1, t0.Add(time.Hour)))
+			s.KeyID = strings.Repeat("k", 5000)
+			f.list = append(f.list, s)
+		}
+		if err := f.set.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(logs.String(), "\n"); got != lines || logs.Len() > 400*lines || f.set.Status().Refused != n {
+			t.Errorf("%d refused: %d lines, %d bytes, status %+v", n, got, logs.Len(), f.set.Status())
+		}
+		if n > 20 && !strings.Contains(logs.String(), fmt.Sprintf("refused=%d", n)) {
+			t.Errorf("%d refused: no total", n)
+		}
+	}
+}
