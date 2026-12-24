@@ -23,6 +23,7 @@ func credEnv(dir string) func(string) string {
 	return envOf(map[string]string{
 		"MEISCOPE_CREDENTIAL_FILE":     filepath.Join(dir, "c.age"),
 		"MEISCOPE_CREDENTIAL_KEY_FILE": filepath.Join(dir, "id.txt"),
+		envStateDir:                    filepath.Join(dir, "state"),
 	})
 }
 
@@ -33,7 +34,7 @@ func TestCredentialCmdInProcess(t *testing.T) {
 	call := func(stdin string, args ...string) error {
 		out.Reset()
 		errb.Reset()
-		return credentialCmd(args, strings.NewReader(stdin), &out, &errb, getenv)
+		return credentialCmd(context.Background(), args, strings.NewReader(stdin), &out, &errb, getenv)
 	}
 	if err := call("", "init"); err != nil || !strings.Contains(out.String(), "identity file") {
 		t.Fatalf("init: %v %s", err, out.String())
@@ -65,7 +66,7 @@ func TestCredentialCmdInProcess(t *testing.T) {
 		t.Error("an empty value was stored")
 	}
 	// Not configured.
-	if err := credentialCmd([]string{"list"}, strings.NewReader(""), &out, &errb, envOf(nil)); err == nil || !strings.Contains(err.Error(), "MEISCOPE_CREDENTIAL_FILE") {
+	if err := credentialCmd(context.Background(), []string{"list"}, strings.NewReader(""), &out, &errb, envOf(nil)); err == nil || !strings.Contains(err.Error(), "MEISCOPE_CREDENTIAL_FILE") {
 		t.Errorf("unconfigured: %v", err)
 	}
 }
@@ -256,12 +257,12 @@ func TestCredentialSetReadsPipesAndFiles(t *testing.T) {
 	dir := t.TempDir()
 	getenv := credEnv(dir)
 	var out, errb bytes.Buffer
-	if err := credentialCmd([]string{"init"}, nil, &out, &errb, getenv); err != nil {
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, &out, &errb, getenv); err != nil {
 		t.Fatal(err)
 	}
 	set := func(f *os.File) (string, error) {
 		errb.Reset()
-		if err := credentialCmd([]string{"set", "api_token"}, f, &out, &errb, getenv); err != nil {
+		if err := credentialCmd(context.Background(), []string{"set", "api_token"}, f, &out, &errb, getenv); err != nil {
 			return "", err
 		}
 		src, _, _ := fileSource(getenv)

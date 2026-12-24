@@ -40,7 +40,7 @@ Commands:
   ct-poll [--every 1h] poll Certificate Transparency for the owned domains (docs/ct.md)
   ct-baseline --domain D  coverage of the CT poller against the crt.sh baseline
   receiver run         run the optional log-push receiver (disabled by default; docs/install.md)
-  credential init|set|list  manage the age-encrypted credential file (docs/install.md)
+  credential init|set|delete|list  manage the age-encrypted credential file (docs/install.md)
   adapter list|run     run read-only adapters such as osquery (docs/adapters.md)
 
 Observations are sent to the core only from an enrolled host, with the collector certificate over the
@@ -85,7 +85,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	case "receiver":
 		err = receiverCmd(ctx, args[1:], stderr, getenv, defaultAdapterDeps())
 	case "credential":
-		err = credentialCmd(args[1:], os.Stdin, stdout, stderr, getenv)
+		err = credentialCmd(ctx, args[1:], os.Stdin, stdout, stderr, getenv)
 	case "adapter":
 		err = adapterCmd(ctx, args[1:], stdout, stderr, getenv, defaultAdapterDeps())
 	case "help", "-h", "--help":

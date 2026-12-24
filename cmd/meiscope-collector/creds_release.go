@@ -26,8 +26,12 @@ func devCredentialGuard() error {
 }
 
 func defaultCredentialSource(getenv func(string) string) (credential.Source, error) {
-	if src, ok, err := fileSource(getenv); ok || err != nil {
-		return src, err
+	src, ok, err := fileSource(getenv)
+	if err != nil {
+		return nil, err
 	}
-	return credential.None{}, nil
+	if ok {
+		return withVault(getenv, &src, nil), nil
+	}
+	return withVault(getenv, nil, credential.None{}), nil
 }

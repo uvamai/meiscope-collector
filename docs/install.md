@@ -669,7 +669,15 @@ meiscope-collector credential init                              # creates the ag
 printf '%s\n' "$TOKEN" | meiscope-collector credential set fleet_api_token
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
 meiscope-collector credential list                              # names only, never values
+meiscope-collector credential delete fleet_api_token            # removes one
 ```
+
+Some names are kept for the collector's own secrets: `buffer_key` (and the
+name in `MEISCOPE_BUFFER_KEY_REF`), `hostname_key`, `hostname_key_previous`,
+`signin_mark_key`, `vault_secret_id` and `vault_client_secret`. No adapter,
+proxy, CT or receiver setting can use one of them as its credential, and
+`credential delete` refuses the first four, because data that waits on the
+host cannot be read without its key.
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is

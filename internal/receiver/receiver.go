@@ -246,7 +246,7 @@ func (r *Receiver) bearerToken(ctx context.Context) (credential.Secret, error) {
 	// the read.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenReadTimeout)
 	defer cancel()
-	s, err := r.creds.Get(ctx, r.cfg.TokenRef)
+	s, err := credential.For(r.creds, credential.UserReceiver).Get(ctx, r.cfg.TokenRef)
 	if err == nil && s.Empty() {
 		err = errNoToken
 	}

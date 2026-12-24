@@ -20,6 +20,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
 // envStateDir is where the enrolled identity is kept (identity.DefaultDir
@@ -226,7 +227,7 @@ func ownEntries(getenv func(string) string, dir string, paths ...string) []strin
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	names := append([]string{scopeVersionsFile, ctStateFile}, buffer.Files()...)
+	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName}, buffer.Files()...)
 	for _, v := range []string{
 		envScopeState, envScopeFile, "MEISCOPE_CT_STATE_FILE", "MEISCOPE_BUFFER_DIR", "MEISCOPE_ADAPTER_STATE_FILE",
 		"MEISCOPE_RECEIVER_DIR", envCredentialFile, envCredentialKey, envCABundle,

@@ -10,8 +10,12 @@ import "github.com/uvamai/meiscope-collector/internal/credential"
 func devCredentialGuard() error { return nil }
 
 func defaultCredentialSource(getenv func(string) string) (credential.Source, error) {
-	if src, ok, err := fileSource(getenv); ok || err != nil {
-		return src, err
+	src, ok, err := fileSource(getenv)
+	if err != nil {
+		return nil, err
 	}
-	return credential.EnvSource{Getenv: getenv}, nil
+	if ok {
+		return withVault(getenv, &src, nil), nil
+	}
+	return withVault(getenv, nil, credential.EnvSource{Getenv: getenv}), nil
 }

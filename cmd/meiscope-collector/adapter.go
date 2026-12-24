@@ -30,7 +30,7 @@ import (
 
 // DefaultBufferKeyRef is the credential reference of the buffer key (32
 // bytes, base64) when MEISCOPE_BUFFER_KEY_REF is not set.
-const DefaultBufferKeyRef = "buffer_key"
+const DefaultBufferKeyRef = credential.RefBufferKey
 
 // adapterDeps are the injectable parts of the adapter command.
 type adapterDeps struct {
@@ -391,12 +391,17 @@ func standaloneRefused(err error, kept string) error {
 	return fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err)
 }
 
-func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
-	ref := getenv("MEISCOPE_BUFFER_KEY_REF")
-	if ref == "" {
-		ref = DefaultBufferKeyRef
+// bufferKeyRef is the name of the buffer key in the credential source.
+func bufferKeyRef(getenv func(string) string) string {
+	if ref := getenv(envBufferKeyRef); ref != "" {
+		return ref
 	}
-	s, err := creds.Get(ctx, ref)
+	return DefaultBufferKeyRef
+}
+
+func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
+	ref := bufferKeyRef(getenv)
+	s, err := credential.Own(ctx, creds, ref)
 	if err != nil {
 		return nil, fmt.Errorf("buffer key (credential %s): %w", ref, err)
 	}

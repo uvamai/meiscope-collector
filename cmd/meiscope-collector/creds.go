@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
 // Credential file settings: MEISCOPE_CREDENTIAL_FILE is the age-encrypted
@@ -110,16 +112,19 @@ func readLine(r io.Reader) (string, error) {
 
 // credentialCmd manages the credential file: init creates the identity,
 // set stores one value read from standard input (never from an argument,
-// which would land in shell history), list prints the references only.
-func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
+// which would land in shell history), delete removes one, list prints the
+// references only, and vault names the credentials that come from a vault.
+func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
 	fs := flag.NewFlagSet("credential", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if len(args) == 0 {
-		return errors.New("usage: credential init | set REF (value on stdin) | list")
+		return errors.New("usage: credential init | set REF (value on stdin) | delete REF | list")
 	}
 	sub, rest := args[0], args[1:]
-	if err := fs.Parse(rest); err != nil {
-		return err
+	if sub != "vault" { // it has flags of its own
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
 	}
 	src, ok, err := fileSource(getenv)
 	if err != nil {
@@ -139,6 +144,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
+		if conf, err := vault.Load(stateDir(getenv), vaultEnv(getenv)); err == nil {
+			if _, listed := conf.Credentials[fs.Arg(0)]; listed {
+				return fmt.Errorf("credential %s comes from the vault: change it there, or take it out of the vault setup first", fs.Arg(0))
+			}
+		}
 		value, err := readValue(stdin, stderr, "value for "+fs.Arg(0))
 		if err != nil {
 			return fmt.Errorf("%w; nothing was stored", err)
@@ -148,6 +158,20 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 		}
 		fmt.Fprintf(stdout, "stored credential %s\n", fs.Arg(0))
 		return nil
+	case "delete":
+		if fs.NArg() != 1 {
+			return errors.New("usage: credential delete REF")
+		}
+		if fs.Arg(0) == bufferKeyRef(getenv) {
+			return fmt.Errorf("credential %s: %w", fs.Arg(0), credential.ErrReserved)
+		}
+		if err := src.Delete(fs.Arg(0)); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "deleted credential %s\n", fs.Arg(0))
+		return nil
+	case "vault":
+		return vaultCmd(ctx, rest, stdout, stderr, getenv, src)
 	case "list":
 		refs, err := src.Refs()
 		if err != nil {
