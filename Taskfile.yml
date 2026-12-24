@@ -132,6 +132,12 @@ tasks:
       - GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "{{.LDFLAGS}} -X {{.PKG}}/internal/platform.Package={{.PACKAGER}}" -o dist/.stage/{{.BINARY}} ./cmd/{{.BINARY}}
       - nfpm package --config packaging/nfpm.yaml --packager {{.PACKAGER}} --target dist/
 
+  notices:
+    desc: Regenerate THIRD-PARTY-NOTICES (licence texts and notices of everything linked)
+    cmds:
+      # The targets of the release; scripts/licence-check.sh has the same command.
+      - go run ./scripts/gennotices -targets linux/amd64,linux/arm64,windows/amd64 ./cmd/meiscope-collector
+
   contract:diff:
     desc: "Compare the vendored contract with a core's collector.yaml and validate collector output against it: task contract:diff CORE=<path>"
     requires:
