@@ -3,7 +3,7 @@
 # collector.yaml and validates everything the collector emits in tests
 # against the core's file, so drift is caught when the core changes.
 #
-# Usage: task contract:diff CORE=<path to the core's api/openapi/collector.yaml>
+# Usage: task contract:diff CORE=<path to the core's collector.yaml>
 #        STRICT=1 also fails when the files differ at all (the vendored copy
 #        is meant to be byte-identical to the core's file).
 #

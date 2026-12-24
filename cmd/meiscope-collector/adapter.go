@@ -338,9 +338,9 @@ func refusedByCore(err error) bool {
 }
 
 // standaloneRefused is the error adapter run and ct-poll stop with when the
-// core refuses them; kept says what became of the observations. A standalone
-// command reads the identity once, when it starts, so the cause may also be
-// a renewal by the service since then.
+// core refuses them; kept says what became of the observations. A command
+// run once reads the identity only when it starts, so the cause may also be a
+// renewal by the service since then (with --every see renewedSince).
 func standaloneRefused(err error, kept string) error {
 	return fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err)
 }

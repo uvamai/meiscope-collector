@@ -85,9 +85,8 @@ not report an object that becomes closed (`additionalProperties: false`);
 that once the file is vendored.
 
 **A core older than 0.9.0 rejects these fields.** The core's ingest refuses
-unknown fields (`additionalProperties: false` on Observation, Target and
-CTEntry in `api/openapi/collector.yaml`, and `DisallowUnknownFields` in
-`internal/api/observations.go` of the core), so before 0.9.0 a store or file
+unknown fields (the contract closes Observation, Target and CTEntry with
+`additionalProperties: false`), so before 0.9.0 a store or file
 observation fails the whole submission. The collector therefore still keeps
 everything behind `MEISCOPE_FEATURE_LOCAL_STORE_V1` (off by default): with it
 off an adapter emits nothing an older core would reject, and logs and
@@ -103,7 +102,7 @@ vendored contract).
 
 ### Contract drift
 
-`task contract:diff CORE=<path to the core's api/openapi/collector.yaml>`
+`task contract:diff CORE=<path to the core's collector.yaml>`
 compares the vendored file with the core's, lists the changes with oasdiff,
 and runs the tests that send the collector's output (CT poller, probe-style
 shapes, owned domains, batching) to the fake core validating against the
@@ -115,7 +114,7 @@ Real-core ingestion is left to the Phase 0 integration step.
 `azure_key_vault`, `azure_app_service`, `azure_app_gateway`, `entra_id` and
 `defender_tvm` are described in [azure.md](azure.md). The first four emit
 `cloud_resource` targets, a PROPOSAL in
-`api/proposed/collector-0.11.0-proposed.yaml` (additive over 0.10.0), kept
+`api/proposed/collector-0.11.0-proposed.yaml` (additive over 0.10.1), kept
 behind `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1` (off by default); test them
 against `submittest.NewCloudProposedCore()`.
 
@@ -150,8 +149,8 @@ identity: no client certificate, the core's certificate checked against the
 system roots and `MEISCOPE_CA_BUNDLE`, and a warning that says so
 (docs/install.md, "Running an enrolled collector"). The adapters' own API
 calls are not affected either way. Prefer one run per interval from a
-scheduler to a long-lived `--every`: the process keeps the certificate it
-started with (docs/install.md).
+scheduler to a long-lived `--every`, which takes a renewed certificate only
+when the core answers 401 or its own has expired (docs/install.md).
 
 | Variable | Meaning |
 |---|---|
