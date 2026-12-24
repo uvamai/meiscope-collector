@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 
 	"filippo.io/age"
@@ -51,15 +52,57 @@ func (f FileSource) Get(_ context.Context, ref string) (Secret, error) {
 	if !refPattern.MatchString(ref) {
 		return Secret{}, fmt.Errorf("invalid credential reference %q", ref)
 	}
-	m, err := f.load()
+	c, err := f.Contents()
 	if err != nil {
 		return Secret{}, err
 	}
-	v, ok := m[ref]
-	if !ok || v == "" {
+	v, ok := c.values[ref]
+	if !ok {
 		return Secret{}, ErrNotFound
 	}
-	return NewSecret(v), nil
+	return v, nil
+}
+
+// vaultNamesEntry is the entry that marks the names that come from a vault.
+// It cannot be a credential reference, so nothing can read, set or delete it
+// as one, and an older version carries it along when it rewrites the file.
+const vaultNamesEntry = "#vault-names"
+
+// Contents is what the file held at one moment.
+type Contents struct {
+	values map[string]Secret
+	// VaultNames are the names marked as coming from a vault; nil when the
+	// file has no such mark.
+	VaultNames []string
+}
+
+// Get returns the value of ref.
+func (c Contents) Get(ref string) (Secret, bool) { v, ok := c.values[ref]; return v, ok }
+
+// ErrVaultNames means that the list of names that come from a vault is
+// damaged. Contents then still returns the values, so that the list can be
+// written again.
+var ErrVaultNames = errors.New(`credential file: the list of names that come from the vault is damaged: run "credential vault use" again`)
+
+// Contents reads the file once.
+func (f FileSource) Contents() (Contents, error) {
+	m, err := f.load()
+	if err != nil {
+		return Contents{}, err
+	}
+	c := Contents{values: make(map[string]Secret, len(m))}
+	var damaged error
+	for k, v := range m {
+		if k == vaultNamesEntry {
+			c.VaultNames = []string{}
+			if json.Unmarshal([]byte(v), &c.VaultNames) != nil || c.VaultNames == nil {
+				c.VaultNames, damaged = []string{}, ErrVaultNames
+			}
+		} else if v != "" {
+			c.values[k] = NewSecret(v)
+		}
+	}
+	return c, damaged
 }
 
 // Refs lists the references the file holds (never the values).
@@ -70,7 +113,9 @@ func (f FileSource) Refs() ([]string, error) {
 	}
 	out := make([]string, 0, len(m))
 	for k := range m {
-		out = append(out, k)
+		if ValidRef(k) {
+			out = append(out, k)
+		}
 	}
 	sort.Strings(out)
 	return out, nil
@@ -152,14 +197,74 @@ func (f FileSource) Set(ref, value string) error {
 	if value == "" {
 		return errors.New("empty credential value")
 	}
+	if ref == RefSignInMarkKey {
+		return fmt.Errorf("credential %s: %w", ref, ErrReserved)
+	}
+	return f.change(true, func(m map[string]string, vaultNames []string) error {
+		if slices.Contains(vaultNames, ref) {
+			return fmt.Errorf("credential %s comes from the vault: change it there, or take it out of the vault setup first", ref)
+		}
+		m[ref] = value
+		return nil
+	})
+}
+
+// Delete removes ref. The keys the collector itself needs are refused: without
+// them, data that waits on this host cannot be read any more.
+func (f FileSource) Delete(ref string) error {
+	if !refPattern.MatchString(ref) {
+		return fmt.Errorf("invalid credential reference %q", ref)
+	}
+	switch ref {
+	case RefHostnameKey, RefHostnameKeyPrevious, RefBufferKey, RefSignInMarkKey:
+		return fmt.Errorf("credential %s: %w", ref, ErrReserved)
+	}
+	return f.change(false, func(m map[string]string, _ []string) error {
+		if _, ok := m[ref]; !ok {
+			return fmt.Errorf("credential %s: %w", ref, ErrNotFound)
+		}
+		delete(m, ref)
+		return nil
+	})
+}
+
+// SetVaultNames marks names as coming from a vault and removes their values,
+// in one replacement of the file. No names removes the mark.
+func (f FileSource) SetVaultNames(names []string) error {
+	return f.change(len(names) > 0, func(m map[string]string, _ []string) error {
+		if len(names) == 0 {
+			delete(m, vaultNamesEntry)
+			return nil
+		}
+		for _, n := range names {
+			delete(m, n)
+		}
+		b, err := json.Marshal(names)
+		if err != nil {
+			return err
+		}
+		m[vaultNamesEntry] = string(b)
+		return nil
+	})
+}
+
+// change replaces the file with what edit makes of its entries. create allows
+// a file that does not exist yet.
+func (f FileSource) change(create bool, edit func(m map[string]string, vaultNames []string) error) error {
 	m, err := f.load()
-	if errors.Is(err, ErrNoFile) {
+	if create && errors.Is(err, ErrNoFile) {
 		m, err = map[string]string{}, nil
 	}
 	if err != nil {
 		return err
 	}
-	m[ref] = value
+	var vaultNames []string
+	if v, ok := m[vaultNamesEntry]; ok {
+		_ = json.Unmarshal([]byte(v), &vaultNames) // a damaged list is reported by whoever reads through it
+	}
+	if err := edit(m, vaultNames); err != nil {
+		return err
+	}
 	ids, err := f.identities()
 	if err != nil {
 		return err

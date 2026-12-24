@@ -1,0 +1,121 @@
+package credential
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestVaultNames(t *testing.T) {
+	f := newStore(t)
+	for _, ref := range []string{"api_token", "other_token"} {
+		if err := f.Set(ref, "value of "+ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.SetVaultNames([]string{"api_token"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.Contents()
+	if err != nil || !slices.Equal(c.VaultNames, []string{"api_token"}) {
+		t.Fatalf("mark: %v, %v", c.VaultNames, err)
+	}
+	if _, ok := c.Get("api_token"); ok {
+		t.Error("the value is still in the file")
+	}
+	if v, ok := c.Get("other_token"); !ok || v.Reveal() != "value of other_token" {
+		t.Error("another value is lost")
+	}
+	if s := fmt.Sprintf("%v %+v %#v", c, c, c); strings.Contains(s, "value of") {
+		t.Errorf("contents print values: %s", s)
+	}
+	if refs, err := f.Refs(); err != nil || !slices.Equal(refs, []string{"other_token"}) {
+		t.Errorf("list: %v, %v", refs, err)
+	}
+	_, getErr := f.Get(context.Background(), vaultNamesEntry)
+	for what, err := range map[string]error{
+		"get": getErr, "set": f.Set(vaultNamesEntry, "x"), "delete": f.Delete(vaultNamesEntry),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "invalid credential reference") {
+			t.Errorf("%s of the mark: %v", what, err)
+		}
+	}
+	if err := f.Set("api_token", "typed again"); err == nil || !strings.Contains(err.Error(), "comes from the vault") {
+		t.Errorf("a name of the vault was set: %v", err)
+	}
+	if err := errors.Join(f.Set("third_token", "v"), f.Delete("third_token")); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := f.Contents(); err != nil || len(c.VaultNames) != 1 {
+		t.Errorf("another change lost the mark: %v", err)
+	}
+	if err := f.SetVaultNames(nil); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := f.Contents(); err != nil || c.VaultNames != nil {
+		t.Errorf("mark after its removal: %v, %v", c.VaultNames, err)
+	}
+}
+
+// TestADamagedMarkIsAnError: without the list nobody knows which names come
+// from the vault. A new list repairs it and keeps the values.
+func TestADamagedMarkIsAnError(t *testing.T) {
+	for _, v := range []string{"x", "null", `{"a":1}`, `[1]`} {
+		f := newStore(t)
+		err := f.change(true, func(m map[string]string, _ []string) error {
+			m[vaultNamesEntry], m["other_token"] = v, "kept"
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Get(context.Background(), "other_token"); !errors.Is(err, ErrVaultNames) {
+			t.Errorf("%s: %v", v, err)
+		}
+		if err := f.SetVaultNames([]string{"api_token"}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.Get(context.Background(), "other_token"); err != nil || got.Reveal() != "kept" {
+			t.Errorf("%s: after the repair: %v", v, err)
+		}
+	}
+}
+
+func TestDelete(t *testing.T) {
+	f := newStore(t)
+	for _, ref := range []string{"api_token", RefBufferKey, RefHostnameKey, RefHostnameKeyPrevious, RefVaultSecretID, RefVaultClientSecret} {
+		if err := f.Set(ref, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Set(RefSignInMarkKey, "x"); !errors.Is(err, ErrReserved) {
+		t.Errorf("a key only the collector makes was set: %v", err)
+	}
+	for _, ref := range []string{RefHostnameKey, RefHostnameKeyPrevious, RefBufferKey, RefSignInMarkKey} {
+		if err := f.Delete(ref); !errors.Is(err, ErrReserved) {
+			t.Errorf("delete %s: %v", ref, err)
+		}
+	}
+	for _, ref := range []string{"api_token", RefVaultSecretID, RefVaultClientSecret} {
+		if err := f.Delete(ref); err != nil {
+			t.Error(err)
+		}
+		if err := f.Delete(ref); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s deleted twice: %v", ref, err)
+		}
+	}
+	// Only a mark is worth a new file.
+	empty := newStore(t)
+	if err := empty.Delete("api_token"); !errors.Is(err, ErrNoFile) {
+		t.Errorf("delete without a file: %v", err)
+	}
+	if err := empty.SetVaultNames(nil); !errors.Is(err, ErrNoFile) {
+		t.Errorf("no mark without a file: %v", err)
+	}
+	if err := empty.SetVaultNames([]string{"api_token"}); err != nil {
+		t.Errorf("mark without a file: %v", err)
+	}
+}
