@@ -3,15 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 )
 
 func credEnv(dir string) func(string) string {
@@ -42,8 +47,8 @@ func TestCredentialCmdInProcess(t *testing.T) {
 	if err := call("", "list"); err != nil || strings.TrimSpace(out.String()) != "fleet_api_token" {
 		t.Fatalf("list: %v %q", err, out.String())
 	}
-	src, ok := fileSource(getenv)
-	if !ok {
+	src, ok, err := fileSource(getenv)
+	if !ok || err != nil {
 		t.Fatal("file source not configured")
 	}
 	if s, err := src.Get(context.Background(), "fleet_api_token"); err != nil || s.Reveal() != "synthetic-value-1" {
@@ -71,15 +76,22 @@ func TestDefaultCredentialSourceUsesTheFileWhenConfigured(t *testing.T) {
 	if err := credential.InitIdentity(filepath.Join(dir, "id.txt")); err != nil {
 		t.Fatal(err)
 	}
-	src, _ := fileSource(getenv)
+	src, _, _ := fileSource(getenv)
 	if err := src.Set("api_token", "v1"); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := defaultCredentialSource(getenv).Get(context.Background(), "api_token"); err != nil || s.Reveal() != "v1" {
+	get := func(getenv func(string) string) (credential.Secret, error) {
+		src, err := defaultCredentialSource(getenv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src.Get(context.Background(), "api_token")
+	}
+	if s, err := get(getenv); err != nil || s.Reveal() != "v1" {
 		t.Fatalf("%v", err)
 	}
 	// The development build falls back to the environment; a release build to nothing.
-	if _, err := defaultCredentialSource(envOf(nil)).Get(context.Background(), "api_token"); err == nil {
+	if _, err := get(envOf(nil)); err == nil {
 		t.Fatal("a credential came from nowhere")
 	}
 }
@@ -147,5 +159,93 @@ func TestReceiverCmdServesAndStops(t *testing.T) {
 	}
 	if strings.Contains(errb.String(), "synthetic-push-token") {
 		t.Fatal("the token is in the log")
+	}
+}
+
+// TestHalfConfiguredCredentialFileStopsTheCommand: one of the two settings
+// without the other is a mistake every command reports, not "no credential".
+func TestHalfConfiguredCredentialFileStopsTheCommand(t *testing.T) {
+	for _, only := range []string{"MEISCOPE_CREDENTIAL_FILE", "MEISCOPE_CREDENTIAL_KEY_FILE"} {
+		env := map[string]string{
+			only: "/nonexistent/x", "MEISCOPE_CT_DOMAINS": "owned.example", "MEISCOPE_STATE_DIR": filepath.Join(t.TempDir(), "state"),
+			"MEISCOPE_RECEIVER_ENABLED": "true", "MEISCOPE_RECEIVER_ADDR": "127.0.0.1:9100", "MEISCOPE_RECEIVER_DIR": t.TempDir(), "MEISCOPE_RECEIVER_TOKEN_REF": "push_token",
+		}
+		cfg := filepath.Join(t.TempDir(), "adapters.json")
+		if err := os.WriteFile(cfg, []byte("[]"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// A context that has ended: a command that starts anyway stops at once.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		for _, args := range [][]string{{"ct-poll"}, {"ct-baseline", "--domain", "owned.example"}, {"adapter", "run", "--config", cfg}, {"receiver", "run"}, {"credential", "list"}} {
+			var out, errb bytes.Buffer
+			code := run(ctx, args, &out, &errb, envOf(env))
+			if code != 1 || !strings.Contains(errb.String(), "set both MEISCOPE_CREDENTIAL_FILE and MEISCOPE_CREDENTIAL_KEY_FILE") {
+				t.Errorf("%s only, %v: exit %d, %s", only, args, code, errb.String())
+			}
+		}
+	}
+}
+
+// TestCTPollDoesNotDropAConfiguredKey: with a credential file configured that
+// does not exist, the Cert Spotter poll fails and says why; it does not ask
+// Cert Spotter as if no key had been set up.
+func TestCTPollDoesNotDropAConfiguredKey(t *testing.T) {
+	var asked atomic.Int32
+	cs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer cs.Close()
+	env := map[string]string{
+		"MEISCOPE_CT_DOMAINS": "owned.example", "MEISCOPE_CT_CERTSPOTTER_URL": cs.URL, "MEISCOPE_CT_CRTSH_FALLBACK": "false",
+		"MEISCOPE_CREDENTIAL_FILE": filepath.Join(t.TempDir(), "wrong.age"), "MEISCOPE_CREDENTIAL_KEY_FILE": filepath.Join(t.TempDir(), "id.txt"),
+	}
+	deps := testDeps(nil)
+	deps.creds = defaultCredentialSource
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(context.Background(), nil, &out, &errb, envOf(env), deps); err != nil {
+		t.Fatal(err)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("%d requests to Cert Spotter without the configured key", n)
+	}
+	if !strings.Contains(errb.String(), "cert spotter failed") || !strings.Contains(errb.String(), "the credential file does not exist") {
+		t.Errorf("the log does not say why: %s", errb.String())
+	}
+}
+
+// TestCredentialSourceIsBuiltOncePerCommand: all parts of a command share
+// one source.
+func TestCredentialSourceIsBuiltOncePerCommand(t *testing.T) {
+	cs, crt := fakeCTServices(t)
+	env := envOf(map[string]string{
+		"MEISCOPE_CT_DOMAINS": "owned.example", "MEISCOPE_CT_CERTSPOTTER_URL": cs.URL, "MEISCOPE_CT_CRTSH_URL": crt.URL,
+		"MEISCOPE_CT_CRTSH_FALLBACK": "false",
+	})
+	built := 0
+	deps := testDeps(nil)
+	deps.creds = func(func(string) string) (credential.Source, error) { built++; return credential.None{}, nil }
+	var out, errb bytes.Buffer
+	if err := ctPollCmd(context.Background(), nil, &out, &errb, env, deps); err != nil || built != 1 {
+		t.Errorf("ct-poll: built %d times, %v", built, err)
+	}
+	built = 0
+	if err := ctBaselineCmd(context.Background(), []string{"--domain", "owned.example"}, &out, &errb, env, deps); err != nil || built != 1 {
+		t.Errorf("ct-baseline: built %d times, %v", built, err)
+	}
+	f := newEnrolledFixture(t, clock.NewFake(time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)), 0)
+	f.env[envCTInterval] = "1h"
+	d := f.deps()
+	d.base = nil // built from the egress settings, which take the source too
+	built = 0
+	d.creds = deps.creds
+	d.ct.creds = deps.creds
+	if _, err := newEnrolledRuntime(f.getenv, platform.Config{}, quietLog(), d); err != nil || built != 1 {
+		t.Errorf("run, enrolled: built %d times, %v", built, err)
+	}
+	d.creds = func(func(string) string) (credential.Source, error) { return nil, errors.New("wrong settings") }
+	if _, err := newEnrolledRuntime(f.getenv, platform.Config{}, quietLog(), d); err == nil || !strings.Contains(err.Error(), "wrong settings") {
+		t.Errorf("run, enrolled, with wrong credential settings: %v", err)
 	}
 }

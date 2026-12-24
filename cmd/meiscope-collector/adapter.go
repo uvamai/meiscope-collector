@@ -35,7 +35,7 @@ const DefaultBufferKeyRef = "buffer_key"
 // adapterDeps are the injectable parts of the adapter command.
 type adapterDeps struct {
 	clk      clock.Clock
-	creds    func(getenv func(string) string) credential.Source
+	creds    credentialSource
 	envProxy func(*http.Request) (*url.URL, error) // nil: HTTPS_PROXY from the process environment
 }
 
@@ -247,7 +247,10 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	creds := deps.creds(getenv)
+	creds, err := deps.creds(getenv)
+	if err != nil {
+		return err
+	}
 	ecfg := egress.LoadConfig(getenv)
 	tr, err := egress.Transport(ecfg, creds, egress.Options{EnvProxy: deps.envProxy})
 	if err != nil {

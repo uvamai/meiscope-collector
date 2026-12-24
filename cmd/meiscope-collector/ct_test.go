@@ -48,7 +48,7 @@ func testDeps(core *http.Client) ctDeps {
 	return ctDeps{
 		core:  core,
 		clk:   clock.NewFake(time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)),
-		creds: func(func(string) string) credential.Source { return credential.None{} },
+		creds: func(func(string) string) (credential.Source, error) { return credential.None{}, nil },
 	}
 }
 

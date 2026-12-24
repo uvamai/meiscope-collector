@@ -30,7 +30,11 @@ func receiverCmd(ctx context.Context, args []string, stderr io.Writer, getenv fu
 	if err != nil {
 		return err
 	}
-	r, err := receiver.New(rc, deps.creds(getenv), deps.clk, osquery.ValidateEvent)
+	creds, err := deps.creds(getenv)
+	if err != nil {
+		return err
+	}
+	r, err := receiver.New(rc, creds, deps.clk, osquery.ValidateEvent)
 	if err != nil {
 		return err
 	}

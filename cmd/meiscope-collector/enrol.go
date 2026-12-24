@@ -17,7 +17,6 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
-	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
@@ -86,7 +85,7 @@ func buildPlatform() enrol.Platform {
 // enrolDeps are the enrol command's external dependencies (tests replace them).
 type enrolDeps struct {
 	stdin io.Reader
-	creds func(getenv func(string) string) credential.Source
+	creds credentialSource
 	// platform reports the build's os, arch, package and version.
 	platform func() enrol.Platform
 	// caBundle is the Meiscope CA bundle built into the package.
@@ -169,7 +168,11 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	trust.print(stdout, stderr)
 	ecfg.CABundle = "" // the bundle chosen above, as bytes
-	tr, err := egress.Transport(ecfg, deps.creds(getenv), egress.Options{PinnedOnly: true, PinnedPEM: trust.pem})
+	creds, err := deps.creds(getenv)
+	if err != nil {
+		return err
+	}
+	tr, err := egress.Transport(ecfg, creds, egress.Options{PinnedOnly: true, PinnedPEM: trust.pem})
 	if err != nil {
 		return err
 	}

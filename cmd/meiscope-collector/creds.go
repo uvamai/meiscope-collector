@@ -19,11 +19,22 @@ const (
 	envCredentialKey  = "MEISCOPE_CREDENTIAL_KEY_FILE" //nolint:gosec // an environment variable name
 )
 
+// credentialSource builds the credential source a command reads from, or says
+// what is wrong with its settings. A command calls it once and hands the
+// source to all its parts.
+type credentialSource func(getenv func(string) string) (credential.Source, error)
+
 // fileSource returns the configured encrypted-file source, or false when
-// neither variable is set.
-func fileSource(getenv func(string) string) (credential.FileSource, bool) {
+// neither variable is set. One without the other is an error.
+func fileSource(getenv func(string) string) (credential.FileSource, bool, error) {
 	f, k := getenv(envCredentialFile), getenv(envCredentialKey)
-	return credential.FileSource{Path: f, IdentityPath: k}, f != "" || k != ""
+	switch {
+	case f == "" && k == "":
+		return credential.FileSource{}, false, nil
+	case f == "" || k == "":
+		return credential.FileSource{}, false, fmt.Errorf("set both %s and %s, or neither", envCredentialFile, envCredentialKey)
+	}
+	return credential.FileSource{Path: f, IdentityPath: k}, true, nil
 }
 
 // credentialCmd manages the credential file: init creates the identity,
@@ -39,8 +50,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	src, ok := fileSource(getenv)
-	if !ok || src.Path == "" || src.IdentityPath == "" {
+	src, ok, err := fileSource(getenv)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("set both %s and %s", envCredentialFile, envCredentialKey)
 	}
 	switch sub {
