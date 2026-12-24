@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -765,5 +766,29 @@ func TestEnrolledEveryWithAnExpiredCertificateAndNoRenewal(t *testing.T) {
 	}
 	if n := f.core.Requests(submit.OwnedDomainsPath); n != 1 {
 		t.Fatalf("%d owned-domain requests, want only the one before the expiry", n)
+	}
+}
+
+// TestReloadExpiredSaysWhenTheIdentityCannotBeRead: the certificate has
+// expired and the identity on disk cannot be loaded: the command keeps what
+// it has and the log says why (Sentinel C44-D4 on collector #44).
+func TestReloadExpiredSaysWhenTheIdentityCannotBeRead(t *testing.T) {
+	f := newSubmitFixture(t)
+	store, err := identity.Load(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := store.Generation()
+	if err := os.Remove(filepath.Join(f.dir, "identity.pem")); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.(*clock.Fake).Advance(31 * 24 * time.Hour)
+	log := &logBuffer{}
+	reloadExpired(store, f.clk, slog.New(slog.NewJSONHandler(log, nil)))
+	if n := log.count(t, "WARN", "the collector certificate has expired and the identity could not be read again"); n != 1 {
+		t.Fatalf("logged %d times, want once: %v", n, log.messages(t, "WARN"))
+	}
+	if store.Generation() != gen {
+		t.Fatal("the identity in use changed")
 	}
 }

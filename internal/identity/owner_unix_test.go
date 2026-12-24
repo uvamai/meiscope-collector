@@ -172,3 +172,23 @@ func TestCheckHandOverReportsAFailedWrite(t *testing.T) {
 		t.Fatalf("the check left %v behind (%v)", ents, err)
 	}
 }
+
+// TestCheckHandOverRestoresTheCallersOwnDirectory: the rule that a directory
+// is never opened up is about another user's; the caller's own is set to
+// 0700 whatever it was (Sentinel C44-D4 on collector #44).
+func TestCheckHandOverRestoresTheCallersOwnDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(dir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %v, want 0700", st.Mode().Perm())
+	}
+}

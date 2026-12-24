@@ -290,6 +290,8 @@ func TestCheckHandOverNeverWidensAnotherUsersDirectory(t *testing.T) {
 		{"0755 is narrowed", 0o755, 0o700, true},
 		{"sticky is refused", 0o700 | os.ModeSticky, 0o700 | os.ModeSticky, false},
 		{"0500 is refused", 0o500, 0o500, false},
+		{"0600 is refused", 0o600, 0o600, false},
+		{"0300 is refused", 0o300, 0o300, false},
 		{"0050 is refused", 0o050, 0o050, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
