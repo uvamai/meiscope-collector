@@ -122,6 +122,7 @@ func Open(opts Options) (*Buffer, error) {
 	if err != nil {
 		return nil, err
 	}
+	opts.Key = credential.Secret{} // from here on only the cipher needs it
 	aead, err := cipher.NewGCM(blk)
 	if err != nil {
 		return nil, err
@@ -129,7 +130,6 @@ func Open(opts Options) (*Buffer, error) {
 	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("buffer dir: %w", err)
 	}
-	opts.Key = credential.Secret{} // from here on only the cipher needs it
 	b := &Buffer{opts: opts, aead: aead}
 	if err := b.loadAck(); err != nil {
 		return nil, err
