@@ -197,7 +197,15 @@ arrives with WP0.3).
   logged as an error, and the others are sent. A segment that cannot be read at
   all moves to `unreadable/` in the buffer directory, where at most 64 MiB stay
   for at most 72 hours. A record cut off by a crash or a power loss had not been
-  confirmed to the adapter and is no damage: the adapter reads it again.
+  confirmed to the adapter: the adapter reads it again. It is logged as a
+  warning only, because the collector cannot see whether it was confirmed; that
+  would take storage that loses synced data. A file cut exactly between two
+  records cannot be recognised at all.
+- **Links are refused.** `main`, `main.held` and `unreadable` must be real
+  directories. To keep the buffer on another disk, set `MEISCOPE_BUFFER_DIR`.
+- **On Windows** a power loss within seconds after a write can lose
+  observations that were confirmed, because new file names cannot be forced to
+  disk there.
 - **A file of another version is refused.** `buffer.log` and `held.log` of
   versions up to 0.4, and files with a format number this version does not know,
   stop the command with a message that names the file. Nothing is read, changed

@@ -73,10 +73,12 @@ func (s *Stream) kind() int {
 
 // found is what survey finds in the directory of a stream.
 type found struct {
-	name     string
-	segs     []*segment
-	position []byte // nil: there is none
-	temps    []string
+	name        string
+	segs        []*segment
+	odd         []*segment // with a number no segment has
+	hasPosition bool
+	position    *uint64 // nil: there is none, or it cannot be used
+	temps       []string
 }
 
 // survey reads the beginning of every file below the buffer's directory and
@@ -93,7 +95,11 @@ func (b *Buffer) survey() ([]found, error) {
 		if d.Name() == "buffer.log" || d.Name() == "held.log" {
 			return nil, unsupported(filepath.Join(b.opts.Dir, d.Name()), fsutil.ErrUnsupported)
 		}
-		if !d.IsDir() || !validStream(strings.TrimSuffix(d.Name(), heldSuffix)) {
+		isStream := validStream(strings.TrimSuffix(d.Name(), heldSuffix))
+		if (isStream || d.Name() == unreadableDir) && d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return nil, fmt.Errorf("%s is a link. Nothing was changed; put a directory in its place, and to keep the buffer elsewhere use another buffer directory", filepath.Join(b.opts.Dir, d.Name()))
+		}
+		if !d.IsDir() || !isStream {
 			continue
 		}
 		f := found{name: d.Name()}
@@ -105,7 +111,12 @@ func (b *Buffer) survey() ([]found, error) {
 		for _, e := range files {
 			path := filepath.Join(dir, e.Name())
 			number, isSegment := segmentNumber(e.Name())
+			if (isSegment || e.Name() == positionName) && !e.Type().IsRegular() {
+				return nil, fmt.Errorf("%s is not a regular file. Nothing was changed; move it away", path)
+			}
 			switch {
+			case isSegment && number > maxNumber:
+				f.odd = append(f.odd, &segment{number: number, err: errors.New("impossible number")})
 			case isSegment:
 				raw, size, err := b.readStart(path, headerSize)
 				if err != nil {
@@ -113,7 +124,10 @@ func (b *Buffer) survey() ([]found, error) {
 				}
 				seg := &segment{number: number, size: size, sealer: sealer{b.aead, sha256.Sum256(raw)}}
 				var h header
-				h, seg.err = openHeader(b.aead, raw)
+				h, seg.err = openHeader(b.aead, segmentText, raw)
+				if seg.err == nil && size > maxFile {
+					seg.err = errors.New("impossible size")
+				}
 				switch {
 				case errors.Is(seg.err, fsutil.ErrUnsupported):
 					return nil, unsupported(path, seg.err)
@@ -130,17 +144,23 @@ func (b *Buffer) survey() ([]found, error) {
 				}
 				f.segs = append(f.segs, seg)
 			case e.Name() == positionName:
-				if f.position, _, err = b.readStart(path, positionSize+1); err != nil {
+				raw, _, err := b.readStart(path, headerSize)
+				if err != nil {
 					return nil, err
 				}
-				if _, err := readPosition(f.position); errors.Is(err, fsutil.ErrUnsupported) {
+				h, err := openHeader(b.aead, positionText, raw)
+				if errors.Is(err, fsutil.ErrUnsupported) {
 					return nil, unsupported(path, err)
+				}
+				f.hasPosition = true
+				if err == nil && h.stream == f.name && h.owner == b.owner && h.number <= maxNumber {
+					f.position = &h.number
 				}
 			case strings.HasPrefix(e.Name(), "."+positionName+"-") || strings.HasPrefix(e.Name(), ".") && strings.Contains(e.Name(), segmentSuffix+"-"):
 				f.temps = append(f.temps, path)
 			}
 		}
-		if len(f.segs)+len(f.temps) > 0 || f.position != nil {
+		if len(f.segs)+len(f.odd)+len(f.temps) > 0 || f.hasPosition {
 			slices.SortFunc(f.segs, func(a, b *segment) int { return cmp.Compare(a.number, b.number) })
 			all = append(all, f)
 		}
@@ -188,15 +208,25 @@ func (s *Stream) load(f found) error {
 	if len(f.segs) > 0 {
 		first = f.segs[0].number
 	}
-	acked, err := readPosition(f.position)
-	if err != nil {
-		acked = first - 1
-		if f.position != nil || first > 1 {
-			s.logError("the position is missing or damaged; observations that were delivered may be sent again")
+	acked := first - 1
+	switch {
+	case f.position != nil:
+		acked = *f.position
+	case len(f.segs) > 0 && (f.hasPosition || first > 1):
+		s.logError("the position is missing or damaged; observations that were delivered may be sent again")
+	case f.hasPosition: // nothing it could be needed for
+		if err := s.fs().Remove(filepath.Join(s.dir(), positionName)); err != nil {
+			return err
 		}
 	}
 	s.acked, s.next = acked, acked+1
 	unknown := uint64(0) // damage at the end, where the number of records is not known
+	for _, seg := range f.odd {
+		if err := s.setAside(seg); err != nil {
+			return err
+		}
+		unknown++
+	}
 	for i, seg := range f.segs {
 		newest := i == len(f.segs)-1
 		end := uint64(0)
@@ -206,14 +236,21 @@ func (s *Stream) load(f found) error {
 		if !newest && end <= acked+1 {
 			seg.err, seg.end = nil, end // delivered, whatever it holds
 		}
-		if seg.err != nil {
-			if newest && seg.size < headerSize {
-				s.untidy = true
-				if err := s.fs().Remove(s.path(seg)); err != nil {
-					return err
-				}
-				continue
+		if seg.err == nil && seg.end == 0 {
+			broken, err := s.scan(seg, end)
+			if err != nil {
+				return err
 			}
+			switch {
+			case seg.end == seg.number:
+				// It got its name with a record in it. The next segment has the
+				// same number, so this one must not stay.
+				seg.err = errors.New("no record can be read")
+			case newest && broken:
+				unknown++
+			}
+		}
+		if seg.err != nil {
 			if err := s.setAside(seg); err != nil {
 				return err
 			}
@@ -224,15 +261,6 @@ func (s *Stream) load(f found) error {
 			s.next = max(s.next, seg.number, end)
 			continue
 		}
-		if seg.end == 0 {
-			broken, err := s.scan(seg, end)
-			if err != nil {
-				return err
-			}
-			if newest && broken {
-				unknown++
-			}
-		}
 		s.segs = append(s.segs, seg)
 		*s.used() += seg.size
 		s.next = max(s.next, seg.end)
@@ -240,6 +268,9 @@ func (s *Stream) load(f found) error {
 	if lost := s.next - acked - 1 - uint64(len(s.pending)) + unknown; lost > 0 {
 		s.corrupt = int(lost) //nolint:gosec // a number of records
 		s.logError("records are damaged or missing; their observations are lost", "records", lost)
+	}
+	if s.passLoss(acked) > acked {
+		return s.ack(acked)
 	}
 	s.dropDelivered()
 	return nil
@@ -255,6 +286,7 @@ func (s *Stream) scan(seg *segment, end uint64) (broken bool, err error) {
 	}
 	defer func() { _ = f.Close() }()
 	seq, off := seg.number, int64(headerSize)
+records:
 	for end == 0 || seq < end {
 		n, torn, bad, err := frame(f, off, seg.size)
 		if err != nil {
@@ -278,14 +310,18 @@ func (s *Stream) scan(seg *segment, end uint64) (broken bool, err error) {
 				return false, err
 			}
 			if torn {
-				s.untidy, seg.end = true, seq
-				return false, nil
+				s.untidy = true
+				break records
 			}
 		}
 		off += frameSize + n
 		seq++
 	}
 	seg.end = max(seq, end)
+	if s.untidy && !broken {
+		s.b.opts.Log.Warn("buffer: the last write to a segment is not complete; if it was confirmed, its observations are lost",
+			"stream", s.name, "file", segmentName(seg.number), "bytes", seg.size-off)
+	}
 	return broken, nil
 }
 
@@ -416,7 +452,7 @@ func (s *Stream) append(obs []submit.Observation) error {
 
 // create writes the next segment. It gets its name when it is complete.
 func (s *Stream) create(run [][]byte, at time.Time) error {
-	head, err := sealHeader(s.b.aead, header{stream: s.name, number: s.next, epoch: s.b.epoch, owner: s.b.owner})
+	head, err := sealHeader(s.b.aead, segmentText, header{stream: s.name, number: s.next, epoch: s.b.epoch, owner: s.b.owner})
 	if err != nil {
 		return err
 	}
@@ -480,15 +516,18 @@ func (seg *segment) encode(b []byte, base int64, run [][]byte, at time.Time) ([]
 
 // undo takes a failed append back, newest file first. From here on the next
 // record goes to a new segment: after a failed sync nobody knows what the end
-// of the old one holds. When a file cannot be removed, it and the ones before
-// it stay valid, because the records must follow each other without a gap.
+// of the old one holds. The file with the next number is there when only the
+// sync after its rename failed; left behind, it would hide records that later
+// calls write with numbers from its own on. When a file cannot be removed, it
+// and the ones before it stay valid, because the records must follow each other
+// without a gap.
 func (s *Stream) undo(before *Stream, active *segment, size int64) {
 	s.untidy = true
 	gone := func(number uint64) bool {
 		err := s.fs().Remove(s.path(&segment{number: number}))
 		return err == nil || errors.Is(err, fs.ErrNotExist)
 	}
-	if (active == nil || s.next != active.end) && !gone(s.next) {
+	if !gone(s.next) {
 		return // the next segment has the same number and replaces it
 	}
 	for len(s.segs) > len(before.segs) {
@@ -543,10 +582,27 @@ func (s *Stream) expire() {
 	s.b.opts.Log.Warn("buffer: dropped observations older than the buffer window", "stream", s.name, "observations", i, "max_age", s.b.opts.MaxAge.String())
 }
 
+// passLoss returns the last record before the first one after seq that can
+// still be delivered. Passing what is lost makes it count at one start only,
+// and its bytes are free again.
+func (s *Stream) passLoss(seq uint64) uint64 {
+	for _, e := range s.pending {
+		if e.seq > seq {
+			return e.seq - 1
+		}
+	}
+	return s.next - 1
+}
+
 // ack makes seq the last delivered record. The position is durable before any
 // segment is deleted: a segment missing after the position is damage.
 func (s *Stream) ack(seq uint64) error {
-	if err := writePosition(s.fs(), s.dir(), seq); err != nil {
+	seq = s.passLoss(seq)
+	b, err := sealHeader(s.b.aead, positionText, header{stream: s.name, number: seq, epoch: s.b.epoch, owner: s.b.owner})
+	if err != nil {
+		return err
+	}
+	if err := fsutil.Replace(s.fs(), filepath.Join(s.dir(), positionName), b); err != nil {
 		return err
 	}
 	s.acked = seq

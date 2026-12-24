@@ -25,9 +25,9 @@ func WriteFileAtomic(path string, b []byte) error {
 	return Replace(OS{}, path, b)
 }
 
-// fsyncDir fsyncs dir's own directory entry. Windows does not need this,
-// and does not support fsyncing a directory handle the way POSIX does, so
-// it does nothing there.
+// fsyncDir fsyncs dir's own directory entry. Windows does not support that the
+// way POSIX does, so it does nothing there, and nothing forces a rename to disk:
+// a power loss within seconds may take a new or replaced file back.
 func fsyncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil

@@ -1,0 +1,170 @@
+package buffer
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"slices"
+	"syscall"
+	"testing"
+
+	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
+)
+
+var (
+	randomRuns = flag.Uint64("buffer.random", 150, "random sequences for each kind of fault")
+	randomFrom = flag.Uint64("buffer.seed", 0, "the first seed")
+)
+
+// model is what the caller knows: every observation it offered is new, so a
+// call after a failed one never repeats it.
+type model struct {
+	next      int
+	confirmed map[int]bool
+	offered   map[int]bool
+	late      map[int]bool // confirmed after the last damage
+}
+
+// randomRun does random calls with faults of one kind and compares what the
+// core got with the model: "none", the name of an operation that fails now and
+// then, "loss" for power losses, or "damage" for changed and cut files.
+func randomRun(kind string, seed uint64) error {
+	r := rand.New(rand.NewPCG(seed, uint64(len(kind)))) //nolint:gosec // reproducible on purpose
+	d, c := powerloss.New(), &core{}
+	m := model{confirmed: map[int]bool{}, offered: map[int]bool{}, late: map[int]bool{}}
+	var log bytes.Buffer
+	faulty := false
+	hook := func(op, _ string) error {
+		if faulty && op == kind && r.IntN(4) == 0 {
+			return syscall.EIO
+		}
+		return nil
+	}
+	d.Hook = hook
+	corrupt := 0
+	var b *Buffer
+	open := func() error {
+		var err error
+		if b, err = Open(options(d, &log)); err != nil && faulty {
+			faulty = false
+			b, err = Open(options(d, &log))
+		}
+		if err == nil {
+			corrupt += b.Corrupt()
+		}
+		return err
+	}
+	if err := open(); err != nil {
+		return err
+	}
+	stream := func() *Stream {
+		if r.IntN(3) > 0 {
+			return b.Stream
+		}
+		s, _ := b.Named("ct")
+		return s
+	}
+	for range 10 + r.IntN(30) {
+		faulty = r.IntN(3) == 0
+		if kind == "loss" && r.IntN(6) == 0 {
+			d.LoseAt(1 + r.IntN(12))
+		}
+		switch r.IntN(8) {
+		case 0, 1, 2, 3:
+			n := 1 + r.IntN(4)
+			if r.IntN(3) == 0 {
+				n = 1 + r.IntN(25)
+			}
+			first := m.next
+			m.next += n
+			err := stream().Enqueue(ctx, numbered(first, n))
+			for i := first; i < first+n; i++ {
+				m.offered[i] = true
+				if err == nil {
+					m.confirmed[i], m.late[i] = true, true
+				}
+			}
+		case 4, 5:
+			c.calls, c.off = 1+r.IntN(3), r.IntN(4) == 0
+			_, _ = stream().Flush(ctx, c, 1+r.IntN(6))
+		case 6:
+			c.calls, c.off = 1+r.IntN(4), false
+			_, _ = stream().Release(ctx, c, 1+r.IntN(6))
+		case 7:
+			if kind == "damage" {
+				files := d.Files()
+				if len(files) > 0 {
+					name := slices.Sorted(maps.Keys(files))[r.IntN(len(files))]
+					raw := files[name]
+					if at := r.IntN(len(raw) + 1); at < len(raw) && r.IntN(3) > 0 {
+						raw[at] ^= 1 << r.IntN(8)
+					} else {
+						raw = raw[:at]
+					}
+					d.Put(name, raw)
+					clear(m.late)
+				}
+			}
+			if err := open(); err != nil && !d.Lost() {
+				return err
+			}
+		}
+		if d.Lost() {
+			d = d.After(r)
+			d.Hook = hook
+			if err := open(); err != nil {
+				return err
+			}
+		}
+	}
+	faulty = false
+	d.LoseAt(1 << 40) // not any more
+	if err := open(); err != nil {
+		return err
+	}
+	if err := drain(b, c); err != nil {
+		return err
+	}
+	must := m.confirmed
+	if kind == "damage" {
+		must = m.late
+	} else if corrupt != 0 || log.Len() != 0 && kind == "none" {
+		return fmt.Errorf("%d taken for damage: %s", corrupt, log.String())
+	}
+	for i := range must {
+		if !c.has(i) {
+			return fmt.Errorf("observation %d of %d is lost, corrupt %d; %s", i, m.next, corrupt, log.String())
+		}
+	}
+	for _, i := range c.got {
+		if !m.offered[i] {
+			return fmt.Errorf("observation %d was never offered", i)
+		}
+	}
+	if b.used != [2]int64{} {
+		return fmt.Errorf("%v bytes counted in an empty buffer", b.used)
+	}
+	return nil
+}
+
+// TestRandomSequences: with the same seeds in every run; more with
+//
+//	go test ./internal/buffer -run Random -buffer.random 20000 -buffer.seed 1000
+func TestRandomSequences(t *testing.T) {
+	for _, kind := range []string{"none", "mkdir", "create", "write", "sync", "rename", "remove", "truncate", "syncdir", "open", "read", "readdir", "loss", "damage"} {
+		t.Run(kind, func(t *testing.T) {
+			var errs []error
+			for seed := *randomFrom; seed < *randomFrom+*randomRuns; seed++ {
+				if err := randomRun(kind, seed); err != nil {
+					errs = append(errs, fmt.Errorf("seed %d: %w", seed, err))
+				}
+			}
+			if len(errs) > 0 {
+				t.Fatalf("%d of %d sequences: %.1500s", len(errs), *randomRuns, errors.Join(errs...))
+			}
+		})
+	}
+}
