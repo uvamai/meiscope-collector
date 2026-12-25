@@ -307,3 +307,28 @@ func TestReserveKeepsTheCodeWhileAnotherWrites(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestTheLockIsNotAnotherUsersFile: a directory that is open to others and
+// holds only the lock of an earlier enrol is not taken for one that somebody
+// else uses. With a file of somebody else in it, it is.
+func TestTheLockIsNotAnotherUsersFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := identity.CheckHandOver(dir); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, filepath.Join(dir, identity.LockFile)) {
+		t.Fatal("the check left no lock file")
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // a directory that is open to others
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(dir); err != nil {
+		t.Errorf("only the lock file: %v", err)
+	}
+	if err := errors.Join(os.Chmod(dir, 0o755), os.WriteFile(filepath.Join(dir, "notes"), nil, 0o600)); err != nil { //nolint:gosec // as above
+		t.Fatal(err)
+	}
+	if err := identity.CheckHandOver(dir); err == nil || !strings.Contains(err.Error(), "notes") {
+		t.Errorf("with a file of somebody else: %v", err)
+	}
+}
