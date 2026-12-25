@@ -89,7 +89,7 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 	env := vaultEnv(getenv)
 	conf, err := vault.ReadFile(path, env)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return err // it names the file
 	}
 	installed, err := conf.Install(filepath.Dir(path), env)
 	if err != nil {

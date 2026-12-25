@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -73,4 +74,34 @@ func TestVaultOffWithoutSudo(t *testing.T) {
 	if mark, installed := h.state(); mark == "" || !installed {
 		t.Errorf("mark %q, installed %v", mark, installed)
 	}
+}
+
+// TestVaultUseNamesTheSetupOnce: every refusal of the admin's file says which
+// file, and not twice in a row.
+func TestVaultUseNamesTheSetupOnce(t *testing.T) {
+	h := newVaultHost(t, fullVault)
+	refused := func(want string, times int) {
+		t.Helper()
+		_, err := h.run("vault", "use", h.setup, "--remove-file-values")
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Count(err.Error(), h.setup) != times || strings.Contains(err.Error(), h.setup+": "+h.setup) {
+			t.Errorf("%v, want %q and the file %d times", err, want, times)
+		}
+	}
+	if err := os.Chmod(h.setup, 0o666); err != nil { //nolint:gosec // the mode that is refused
+		t.Fatal(err)
+	}
+	refused(h.setup+" can be changed by group or others (mode 0666)", 2) // the second time in the command to run
+	if err := os.Chmod(h.setup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.write(strings.Replace(testSetup, "https:", "http:", 1))
+	refused(h.setup+": ", 1)
+	h.write("{")
+	refused(h.setup+": not valid JSON", 1)
+	if err := os.Remove(h.setup); err != nil {
+		t.Fatal(err)
+	}
+	refused("no such file", 1)
+	h.write(testSetup)
+	h.ok("vault", "use", h.setup, "--remove-file-values")
 }

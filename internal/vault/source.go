@@ -66,13 +66,18 @@ func Load(dir string, env Env) (*Config, error) {
 
 var errNotSeen = errors.New("the state directory is closed to this user")
 
-// ReadFile reads and checks the setup in path, a file of the admin.
+// ReadFile reads and checks the setup in path, a file of the admin. Its
+// errors name the file, once.
 func ReadFile(path string, env Env) (*Config, error) {
 	b, err := readAdmin(path, MaxFile)
 	if err != nil {
 		return nil, err
 	}
-	return Parse(b, env)
+	c, err := Parse(b, env)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Clean(path), err)
+	}
+	return c, nil
 }
 
 // readAdmin reads a file the admin names. It decides where the collector's
