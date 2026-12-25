@@ -1,4 +1,4 @@
-# Meiscope collector (meiscope-collector, Apache-2.0)
+# Meiscope collector (meiscope-collector, Meiscope Collector Licence)
 
 Outbound-only probe and adapter runner deployed in customer networks. Go only. Public repository: nothing proprietary, no references to the private core beyond the vendored collector API contract.
 

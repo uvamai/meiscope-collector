@@ -1,11 +1,12 @@
 # meiscope-collector
 
-The open-source collector for Meiscope, a certificate lifecycle management
+The collector for Meiscope, a certificate lifecycle management
 product. The collector runs inside your network, finds TLS certificates and
 reports them to the Meiscope core. It connects **outbound only**: nothing
 needs to reach into your network.
 
-Licence: Apache-2.0. The collector is public so that you can read and verify
+Licence: [Meiscope Collector Licence](LICENSE); versions up to 0.4.0 are under
+Apache-2.0. The source code is public so that you can read and verify
 exactly what runs in your network; release binaries are built by the public
 pipeline in `.github/workflows` and signed (cosign keyless, SBOM, provenance).
 
@@ -27,7 +28,7 @@ pipeline in `.github/workflows` and signed (cosign keyless, SBOM, provenance).
 
 | | |
 |---|---|
-| **Sends** (to the core, over mutually authenticated TLS, outbound on TCP 8443 to `collector.meiscope.cloud` for Meiscope's service, see [docs/install.md](docs/install.md#network)) | The **public** certificate (DER), its fingerprint and chain; the binding where it was seen (host, port, SNI, path or certificate store); the owner reference; expiry and policy findings; the daily count of managed certificates. Host names are sent in clear text: replacing them with keyed hashes (metadata-only mode) is not available yet. |
+| **Sends** (to the core, over mutually authenticated TLS, outbound on TCP 8443 to `collector.meiscope.cloud` for Meiscope's service, see [docs/install.md](docs/install.md#network)) | The **public** certificate (DER), its fingerprint and chain; the binding where it was seen (host, port, SNI, path or certificate store); the owner reference; expiry and policy findings; the daily count of managed certificates. In metadata-only mode, hostnames are replaced by keyed hashes. |
 | **For enrolment and renewal** | A certificate signing request (CSR). The core returns a public certificate. |
 | **Never sends** | **Private keys** - they are generated on the host or platform that uses them and never leave it. **Credentials** - platform credentials are leased just-in-time from *your* vault (CyberArk, HashiCorp Vault, Azure Key Vault) by the collector, used for the call, and never written to disk, logs or observations, and never sent to the core. **Raw device configurations.** |
 | **Never does** | Authenticate to a scanned target: the TLS handshake stops after the server's Certificate message. Probe outside the signed scan scope it was given. Accept a write job by default: the default enrolment is read-only; write capability is a separate, two-person-approved enrolment per host. |
