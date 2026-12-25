@@ -46,7 +46,7 @@ func withEnv(getenv func(string) string, set map[string]string) func(string) str
 	}
 }
 
-// AC-G3-14 with the bundle shipped in the package: with no --ca-bundle and
+// The bundle shipped in the package: with no --ca-bundle and
 // no MEISCOPE_CA_BUNDLE, enrol trusts the built-in bundle, and only it.
 func TestEnrolTrustsTheBuiltInBundleByDefault(t *testing.T) {
 	core := enroltest.NewCore(t)

@@ -65,7 +65,7 @@ type Options struct {
 	// nil uses http.ProxyFromEnvironment.
 	EnvProxy func(*http.Request) (*url.URL, error)
 	// PinnedOnly trusts the CA bundle and nothing else: the system roots are
-	// not added, and no bundle is an error (AC-G3-14). The bundle is the
+	// not added, and no bundle is an error. The bundle is the
 	// file in Config.CABundle, or PinnedPEM when that is empty.
 	PinnedOnly bool
 	// PinnedPEM is the bundle for PinnedOnly when Config.CABundle is empty

@@ -110,7 +110,7 @@ func TestEnrolCommandErrors(t *testing.T) {
 	}
 }
 
-// AC-G3-13: a token file that group or others can read is refused before any
+// A token file that group or others can read is refused before any
 // request; a 0600 file works and is gone after a successful enrolment.
 func TestEnrolTokenFileModeAndWipe(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -169,7 +169,7 @@ func TestEnrolKeepsTokenFileWhenRefused(t *testing.T) {
 	}
 }
 
-// AC-G3-14: a core whose certificate comes from a CA the system trusts but
+// A core whose certificate comes from a CA the system trusts but
 // the bundle does not is refused at the handshake; no code is sent.
 func TestEnrolPinsTheBundleNotTheSystemRoots(t *testing.T) {
 	core := enroltest.NewCore(t)

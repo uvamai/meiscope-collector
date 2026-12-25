@@ -112,8 +112,8 @@ takes it for the collector's and closes it to everybody else.
 
 The first contact trusts **one** CA bundle and nothing else (not the system
 roots), and the collector never follows a redirect, so the token is only
-sent to a server at `MEISCOPE_CORE_URL` whose certificate comes from that CA
-(AC-G3-14). The bundle is, in order:
+sent to a server at `MEISCOPE_CORE_URL` whose certificate comes from that CA.
+The bundle is, in order:
 
 1. `--ca-bundle PATH`, if given;
 2. else `MEISCOPE_CA_BUNDLE`, if set;
@@ -522,8 +522,7 @@ anything but CA certificates (a private key above all), or does not match
 its pin (`TestBuiltInBundle` with `MEISCOPE_REQUIRE_CA_BUNDLE=1`).
 
 To add or replace it, someone with access to the service host copies the
-public root certificate (`/srv/meiscope-live/collector-ca.crt`, the
-`root_ca.crt` of the `pki_public` volume), and a second person checks its
+public root certificate (the CA's `root_ca.crt`), and a second person checks its
 SHA-256 on that host against the pull request before it is approved. The
 pin changes in the same pull request, so it only catches accidents: that
 host check is the real control, and the pull request **records who did it**

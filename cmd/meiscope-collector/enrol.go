@@ -47,7 +47,7 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 // or "-" for standard input), trimmed. The token is a credential: it is
 // never printed or logged, nor shown when it is typed at a terminal. For a
 // file it also returns the checked, still open tokenFile, so the caller can
-// wipe that same file after a successful enrolment (AC-G3-13) and must Close
+// wipe that same file after a successful enrolment and must Close
 // it. A file that group or others can read, that another user owns, or that
 // is a symbolic link is refused.
 func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token string, tf *tokenFile, err error) {
@@ -156,7 +156,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 
 	// First contact: the core's server certificate is verified against one
 	// CA bundle and nothing else; the system roots are not trusted and no
-	// bundle is refused before any request (AC-G3-14). The bundle is
+	// bundle is refused before any request. The bundle is
 	// --ca-bundle, else MEISCOPE_CA_BUNDLE, else the Meiscope CA bundle built
 	// into the package; a file replaces the built-in bundle, it is never
 	// added to it. Every later call trusts only the CA bundle pinned at
