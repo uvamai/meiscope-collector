@@ -287,9 +287,12 @@ type Reservation struct {
 }
 
 // Save is the function Save for the reserved directory, under the lock that
-// the reservation holds.
+// the reservation holds. After Release it writes nothing.
 func (r *Reservation) Save(core string, key crypto.Signer, cred Credentials) (*Store, error) {
-	return save(r.dir, core, key, cred, r.lock != nil)
+	if r.lock == nil {
+		return nil, errors.New("state directory: its reservation was given back before the identity was written")
+	}
+	return save(r.dir, core, key, cred, true)
 }
 
 // Release gives the lock back. It may be called more than once.

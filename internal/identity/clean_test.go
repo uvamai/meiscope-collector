@@ -107,7 +107,7 @@ func TestCleanWaitsForAWriter(t *testing.T) {
 	go func() { done <- identity.Clean(dir) }()
 	select {
 	case err := <-done:
-		t.Errorf("did not wait: %v", err)
+		t.Fatalf("did not wait: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 	if !exists(t, left) {
@@ -276,6 +276,18 @@ func TestAReservationHoldsTheLockUntilItIsReleased(t *testing.T) {
 	}
 	if _, err := identity.Load(dir); err != nil {
 		t.Error(err)
+	}
+	// A reservation that was given back does not write: its lock is gone.
+	before, err := os.ReadFile(filepath.Join(dir, "identity.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, otherCred := creds(t, ca, scopeKey(t, "k1"))
+	if _, err := r.Save("https://core.example", otherKey, otherCred); err == nil || !strings.Contains(err.Error(), "given back") {
+		t.Errorf("Save after Release: %v", err)
+	}
+	if after, err := os.ReadFile(filepath.Join(dir, "identity.pem")); err != nil || string(after) != string(before) {
+		t.Errorf("Save after Release wrote the identity (%v)", err)
 	}
 }
 
