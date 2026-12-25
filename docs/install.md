@@ -23,7 +23,7 @@ The package installs:
 ```sh
 sudoedit /etc/meiscope-collector/collector.env   # set MEISCOPE_CORE_URL and MEISCOPE_COLLECTOR_NAME
 sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
-                                                  # paste the one-time token (it is not shown), then Enter
+                                                  # paste the one-time token (release 0.4.0 shows it), then Enter
 sudo systemctl enable --now meiscope-collector
 ```
 
