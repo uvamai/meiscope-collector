@@ -1,5 +1,4 @@
-// Package ct is the collector's Certificate Transparency poller (WP0.4,
-// FR-DISC-020): for the tenant's owned domains it pulls issuance from the
+// Package ct is the collector's Certificate Transparency poller: for the tenant's owned domains it pulls issuance from the
 // Cert Spotter API, tails selected CT logs directly (RFC 6962 through
 // certificate-transparency-go, and static-ct tiled logs), falls back to
 // crt.sh with a conservative rate limit, dedupes by SHA-256 fingerprint and
@@ -247,7 +246,7 @@ func (p *Poller) tail(ctx context.Context, st *State, c *Cycle, dd *dedupe, l Lo
 		c.stat(l.Source()).Scanned += len(entries)
 		for i := range entries {
 			e := &entries[i]
-			// The position only moves forward (FS-16): an entry outside
+			// The position only moves forward: an entry outside
 			// the requested range would send next backward and loop on
 			// the same range for ever.
 			if e.Index < next || e.Index >= end {

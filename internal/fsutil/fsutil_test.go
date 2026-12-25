@@ -50,7 +50,7 @@ func TestWriteFileAtomicErrors(t *testing.T) {
 	}
 }
 
-// FS-15: after a successful rename, WriteFileAtomic must also fsync the
+// After a successful rename, WriteFileAtomic must also fsync the
 // containing directory, and a failure doing so must be reported (the data
 // is already renamed into place by then, so this only affects whether the
 // caller is told the crash-durability guarantee held).

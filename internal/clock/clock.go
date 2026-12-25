@@ -1,5 +1,5 @@
 // Package clock abstracts time so that rate limits and back-off can be tested
-// with a fake clock (engineering-standards.md section 2: inject a clock).
+// with a fake clock.
 package clock
 
 import (

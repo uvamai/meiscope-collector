@@ -1,5 +1,5 @@
-# Pull-request checks for the public collector (cicd-pipeline.md section 1).
-# Actions are pinned by commit SHA (ADR-0015); the tag is in the comment.
+# Pull-request checks for the public collector.
+# Actions are pinned by commit SHA; the tag is in the comment.
 name: pr
 
 on:
@@ -115,11 +115,10 @@ jobs:
           retention-days: 14
 
   policy:
-    # PENDING: the pacer property tests wait for a human engineer (founder
-    # decision 2 Nov 2026; issue #13). Until they exist the job is skipped,
-    # so the check reads "skipped", not a green pass that tests nothing
-    # (S-18). It does not gate a merge. When the tests land in
-    # task test:policy, set the repository variable SCANPOLICY_TESTS=on
+    # PENDING: the pacer property tests wait for a human engineer (issue #13).
+    # Until they exist the job is skipped, so the check reads "skipped", not
+    # a green pass that tests nothing. It does not gate a merge. When the
+    # tests land in task test:policy, set the repository variable SCANPOLICY_TESTS=on
     # (then remove this "if" and "PENDING" from the name).
     name: scanpolicy property tests (PENDING — human engineer)
     if: vars.SCANPOLICY_TESTS == 'on'
@@ -235,5 +234,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The product uses meiscope.cloud; tests use reserved names (WP0.10).
+      # The product uses meiscope.cloud; tests use reserved names.
       - run: sh .github/scripts/check-no-uvam-ai.sh

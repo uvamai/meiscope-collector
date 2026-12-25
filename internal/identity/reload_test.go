@@ -24,7 +24,7 @@ func credsFrom(t *testing.T, ca *testpki.CA, from time.Time, keys ...identity.Sc
 // TestReloadTakesTheWholeRenewal: with a later certificate Reload also takes
 // the CA bundle and the scope-signing keys saved with it: a key that the core
 // has retired is not trusted any more. An earlier or equal certificate is no
-// renewal, whatever comes with it (Sentinel C44-E1).
+// renewal, whatever comes with it.
 func TestReloadTakesTheWholeRenewal(t *testing.T) {
 	const url = "https://core.example"
 	now := time.Now().Truncate(time.Second)

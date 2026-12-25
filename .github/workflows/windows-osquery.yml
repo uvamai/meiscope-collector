@@ -1,16 +1,15 @@
 # Runs the Meiscope osquery pack's Windows queries on a real Windows runner
-# (WP1.1 acceptance: "the pack runs on a Windows Server 2022 host"; the
-# runner image is windows-2025). It installs osquery 5.12.1 from the official
+# (the runner image is windows-2025). It installs osquery 5.12.1 from the official
 # release zip without a system-wide install, creates a self-signed test
 # certificate in LocalMachine\My and a .pfx in an included path (both
 # generated in the job, test-only, removed at the end), runs the pack's
 # Windows queries through osqueryi as the runner's administrator, and checks
 # the rows and their ingestion into the fake core.
 #
-# STATUS: first run on 2026-11-01 (PR #3): the osqueryi call for the first
-# query never returned and the job hit its 30-minute limit. Each query now has
-# a 180 s limit and keeps its stderr so the next run names the cause.
-# Actions are pinned by commit SHA (ADR-0015); the tag is in the comment.
+# In the first run the osqueryi call for the first query never returned and
+# the job hit its 30-minute limit. Each query therefore has a 180 s limit and
+# keeps its stderr, so that a run names the cause.
+# Actions are pinned by commit SHA; the tag is in the comment.
 name: windows-osquery
 
 on:

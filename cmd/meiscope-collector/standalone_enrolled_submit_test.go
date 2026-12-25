@@ -24,8 +24,7 @@ import (
 // The tests in this file are the submit-path tests of
 // unenrolled_dev_test.go on an enrolled host: the commands reach the core as
 // the shipped binary does, with the collector certificate over the pinned
-// connection, so they run in the release tag set too (Sentinel P38-3 on
-// collector #38). The development-build originals stay where they are.
+// connection, so they run in the release tag set too. The development-build originals stay where they are.
 
 // newSubmitFixture is an enrolled host. Its fake core checks every batch
 // against the vendored contract (the originals use the proposed 0.5.0 one).
@@ -255,7 +254,7 @@ func TestEnrolledCTPollOwnedDomainsFromCore(t *testing.T) {
 // trusts the core through the bundle pinned in the state directory only, as
 // run does. MEISCOPE_CA_BUNDLE is for the first contact by "enrol"; a file
 // the calling user cannot read (here: one that is not there) used to stop
-// the command before any request (N-3).
+// the command before any request.
 func TestEnrolledCTPollDoesNotReadTheCABundle(t *testing.T) {
 	f := newSubmitFixture(t)
 	f.core.Submit.SetDomains("owned.example")
@@ -383,8 +382,7 @@ func threeCycles(every time.Duration, stop func()) *everyClock {
 
 // TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals: only the core's 401
 // stops adapter run --every; a 400 or 413 for a batch is that batch's
-// problem, a 503 is the core's, and the next cycle tries again (Sentinel
-// P43-6).
+// problem, a 503 is the core's, and the next cycle tries again.
 func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
 	for _, status := range otherRefusals {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -412,7 +410,7 @@ func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
 
 // TestEnrolledCTPollEveryGoesOnAfterOtherRefusals: as for adapter run, only
 // a 401 stops ct-poll --every, whichever of its two calls to the core is
-// answered otherwise (Sentinel C44-2).
+// answered otherwise.
 func TestEnrolledCTPollEveryGoesOnAfterOtherRefusals(t *testing.T) {
 	for _, path := range []string{submit.OwnedDomainsPath, submit.ObservationsPath} {
 		for _, status := range otherRefusals {
@@ -523,7 +521,7 @@ const renewedSinceMessage = "the core refused the certificate this command start
 // TestEnrolledAdapterRunEveryTakesTheServicesRenewal: a long-lived adapter
 // run --every outlives a renewal by the service, and the core then refuses
 // the certificate it started with. It reads the identity again and goes on
-// with the renewed certificate (Sentinel P43-4). Without a renewal on disk it
+// with the renewed certificate. Without a renewal on disk it
 // stops as before (TestEnrolledAdapterRunStopsWhenTheCoreRefusesIt).
 func TestEnrolledAdapterRunEveryTakesTheServicesRenewal(t *testing.T) {
 	f := newSubmitFixture(t)
@@ -637,7 +635,7 @@ func (f *enrolledFixture) wantNoReload(t *testing.T, clk *firstWaitClock, path, 
 
 // TestEnrolledAdapterRunOnceDoesNotReload: without --every, adapter run
 // stops at a 401 even when the service has renewed the certificate since it
-// started: the next run reads the renewed one (Sentinel C44-10).
+// started: the next run reads the renewed one.
 func TestEnrolledAdapterRunOnceDoesNotReload(t *testing.T) {
 	f := newSubmitFixture(t)
 	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
@@ -686,7 +684,7 @@ func (f *enrolledFixture) expireAfterARenewal(t *testing.T) {
 // TestEnrolledEveryTakesTheRenewalAfterExpiry: when the certificate a
 // long-lived command started with has expired, the TLS handshake fails, so
 // there is no 401 to react to. The command takes the service's renewal from
-// disk before its next cycle and goes on (Sentinel C44-6).
+// disk before its next cycle and goes on.
 func TestEnrolledEveryTakesTheRenewalAfterExpiry(t *testing.T) {
 	for name, c := range map[string]struct {
 		path string
@@ -804,7 +802,7 @@ func TestReloadExpiredFromTheMomentOfExpiry(t *testing.T) {
 
 // TestReloadExpiredSaysWhenTheIdentityCannotBeRead: the certificate has
 // expired and the identity on disk cannot be loaded: the command keeps what
-// it has and the log says why (Sentinel C44-D4 on collector #44).
+// it has and the log says why.
 func TestReloadExpiredSaysWhenTheIdentityCannotBeRead(t *testing.T) {
 	f := newSubmitFixture(t)
 	store, err := identity.Load(f.dir)

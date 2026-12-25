@@ -792,7 +792,7 @@ func TestEnrolledTransportErrorsNeverShowCoreURLCredentials(t *testing.T) {
 // TestEnrolledRefusalCountsEveryCallToTheCore: a 401 to a submission or to
 // a renewal counts toward the refusal as one to a scope fetch does, with the
 // same rule: one 401 changes nothing, a second for the same certificate a
-// refresh interval later confirms it (Sentinel N-2 on collector #40).
+// refresh interval later confirms it.
 func TestEnrolledRefusalCountsEveryCallToTheCore(t *testing.T) {
 	obs := []submit.Observation{{
 		Target:     submit.Target{Kind: submit.KindFile, Host: "app01.example.test", Path: "/opt/app/k.jks"},
@@ -924,7 +924,7 @@ func (r *renewingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 // TestEnrolledRefusalOfARequestOutDuringARenewalIsIgnored: the renewal
-// race through the round tripper itself (Sentinel P43-1, P40-7). A request
+// race through the round tripper itself. A request
 // that left with the old certificate and is refused after the switch to the
 // new one is no strike against the new one: answerWatch must read the
 // generation before the call.
@@ -957,7 +957,7 @@ func TestEnrolledRefusalOfARequestOutDuringARenewalIsIgnored(t *testing.T) {
 // TestEnrolledStatusReadsTheRefusalInOnePiece: GET /status is answered while
 // the calls to the core go on. It must never show "refused" without
 // refused_since, or refused_since in another state, whatever answer of the
-// core lands meanwhile (Sentinel P40-12, C44-3). Under -race it also holds
+// core lands meanwhile. Under -race it also holds
 // the lock around that read.
 func TestEnrolledStatusReadsTheRefusalInOnePiece(t *testing.T) {
 	f := newRefusedFixture(t)

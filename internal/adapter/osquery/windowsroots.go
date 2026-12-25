@@ -21,7 +21,7 @@ type windowsRoot struct {
 	id   string
 	base string
 	// boundary is a second, ESCAPE-safe LIKE pattern enforcing this root's
-	// own literal boundary at the result level (FS-4); "" for the
+	// own literal boundary at the result level; "" for the
 	// hardcoded default roots, which need no such clause. See
 	// escapeLikeLiteral and keystoreQuery/countsQuery's boundary
 	// parameter for why this must never replace base in patterns().
@@ -48,13 +48,13 @@ var defaultWindowsRoots = []windowsRoot{
 // clause on path as the constraint that tells them which directories to
 // actually walk when it carries no ESCAPE clause (confirmed against a real
 // osqueryi; see keystoreQuery's and likeAny's doc comments) — escaping base
-// here, as FS-4's first attempt did, stops osquery from walking any root at
+// here, as a first attempt did, stops osquery from walking any root at
 // all, default or extra alike, which is how that attempt broke every
 // Windows keystore query in CI.
 //
 // base can still contain '_', a LIKE metacharacter ValidateWindowsRoot
 // allows literally in a folder name, so boundary carries a second, escaped
-// pattern built from the same literal text (FS-4): it is ANDed onto the
+// pattern built from the same literal text: it is ANDed onto the
 // query as an extra, non-required condition that keeps a '_' from also
 // matching an unapproved sibling folder in the rows actually returned.
 func windowsRoots(extra []string) []windowsRoot {

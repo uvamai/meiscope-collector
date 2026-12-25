@@ -22,7 +22,7 @@ const DefaultWorkers = 16
 
 // ErrCanaryFailed is returned when every attempt in a scope's canary batch
 // failed outright (refused or timed out) or nothing was attempted at all:
-// the run stops before scanning the rest of the target list (FS-1).
+// the run stops before scanning the rest of the target list.
 var ErrCanaryFailed = errors.New("runner: canary batch did not pass")
 
 // Options configure a Runner.
@@ -229,7 +229,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			Allow:    allow,
 			Pace: func(ctx context.Context, a netip.Addr) error {
 				// Only a wait that ended in a dial is fed back to the
-				// pacer: a cancelled wait is not a network timeout (S-25).
+				// pacer: a cancelled wait is not a network timeout.
 				if err := pc.wait(ctx, a); err != nil {
 					return err
 				}

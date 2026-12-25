@@ -1,4 +1,4 @@
-# nFPM configuration for deb and rpm packages (tech-stack.md, ADR-0015).
+# nFPM configuration for deb and rpm packages.
 # Driven by Taskfile.yml (task package), which sets GOARCH and VERSION.
 name: meiscope-collector
 arch: ${GOARCH}

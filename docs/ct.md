@@ -1,7 +1,7 @@
 # Certificate Transparency poller
 
 The CT poller finds every publicly trusted certificate issued for your owned
-domains (FR-DISC-020) and reports each one to the core as an observation with
+domains and reports each one to the core as an observation with
 method `ct`. It only **reads public CT data over HTTPS**. It never connects to
 any host on your network, and it sends nothing about your network to CT
 services: the only thing a CT service sees is the owned domain it is asked
@@ -106,19 +106,19 @@ queried (for example a single label) is skipped with a warning.
 The poller works **without a key** at the Cert Spotter free-tier limits
 (a few queries per hour). A key raises the limits. The key is a credential:
 it is read only through the collector's credential source (reference
-`certspotter_api_key`, stored with `credential set` in the encrypted
-credential file, see [install.md](install.md), "Credentials"), used as a
-bearer token for the request, and never written to logs, state or
-observations. Do not put it in `collector.env`. If a credential file is
-configured and cannot be read, the poll logs "cert spotter failed" with the
-reason and does not ask Cert Spotter without the key; the crt.sh fallback, if
-it is on, is used as for any other Cert Spotter failure.
+`certspotter_api_key`) and used as a bearer token for the request. The key is
+stored with `credential set` in the encrypted credential file (see
+[install.md](install.md), "Credentials") and is never written to logs, state
+or observations. It cannot be read from a vault yet. Do not put it in
+`collector.env`. If a credential file is configured and cannot be read, the
+poll logs "cert spotter failed" with the reason and does not ask Cert Spotter
+without the key; the crt.sh fallback, if it is on, is used as for any other
+Cert Spotter failure.
 
-In a development build only (`-tags devcredentials`), and when no credential
-file is configured, the environment variable
-`MEISCOPE_DEV_CREDENTIAL_CERTSPOTTER_API_KEY` is read.
-Environment variables are visible to other processes of the same user, so do
-not use this in production.
+Development builds only (`-tags devcredentials`) read the environment
+variable `MEISCOPE_DEV_CREDENTIAL_CERTSPOTTER_API_KEY` when no credential
+file is configured. Environment variables are visible to other processes of
+the same user; a release build refuses to start when such a variable is set.
 
 ## Commands
 
@@ -128,14 +128,13 @@ not use this in production.
 # batch printed
 MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll
 
-# Poll every hour until stopped (the cadence in integration-architecture.md).
+# Poll every hour until stopped.
 # With a core, prefer one poll per interval from a scheduler: a long-lived
 # process takes a renewed collector certificate only at a 401 or once its own
 # has expired (install.md). An enrolled "run" already polls CT itself.
 meiscope-collector ct-poll --every 1h
 
-# Coverage against the crt.sh baseline for one domain (WP0.4 acceptance:
-# at least 95 % of names and certificates)
+# Coverage against the crt.sh baseline for one domain
 meiscope-collector ct-baseline --domain example.com [--json]
 ```
 

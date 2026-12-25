@@ -38,7 +38,7 @@ func docker(t *testing.T, args ...string) string {
 }
 
 // TestSquidProxy submits to the fake core through a real Squid that
-// requires proxy authentication (WP1.1 acceptance). It needs Docker, so it
+// requires proxy authentication. It needs Docker, so it
 // runs only with MEISCOPE_DOCKER_TESTS=1.
 func TestSquidProxy(t *testing.T) {
 	if os.Getenv("MEISCOPE_DOCKER_TESTS") != "1" {

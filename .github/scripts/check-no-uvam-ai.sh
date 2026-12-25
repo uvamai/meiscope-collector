@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fails if the UVAMAI hostname appears in any tracked file or path (WP0.10:
-# the product uses meiscope.cloud; tests and examples use reserved names such
+# Fails if the UVAMAI hostname appears in any tracked file or path (the
+# product uses meiscope.cloud; tests and examples use reserved names such
 # as example.com and *.test). The GitHub organisation "uvamai" in github.com/
 # and ghcr.io/ paths does not match: the pattern needs the dot.
 # The pattern is written as uvam[.]ai so this script does not match itself.

@@ -115,7 +115,7 @@ func (a *Adapter) syncFleet(ctx context.Context, cfg adapter.Config, since adapt
 	if err != nil {
 		return adapter.Result{}, errors.New("fleet: invalid url")
 	}
-	// The token is read just in time and lives only for this sync (ADR-0009).
+	// The token is read just in time and lives only for this sync.
 	token, err := cfg.Credential(ctx, a.env.Creds, "api_token")
 	if err != nil {
 		return adapter.Result{}, fmt.Errorf("fleet: %w", err)

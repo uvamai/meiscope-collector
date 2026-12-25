@@ -118,7 +118,7 @@ func TestExtraWindowsRootsAddQueries(t *testing.T) {
 	}
 }
 
-// FS-4: an approved folder name containing '_' (a LIKE metacharacter,
+// An approved folder name containing '_' (a LIKE metacharacter,
 // allowed by ValidateWindowsRoot) must only ever match that literal folder,
 // never a sibling differing by one character in that position — but the
 // walk-driving pattern osquery's file/hash virtual tables require a plain,

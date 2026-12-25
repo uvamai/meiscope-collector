@@ -12,7 +12,7 @@ import (
 )
 
 // Tests of the PROPOSED contract 0.5.0 additions (store and file targets,
-// adapter evidence) that the WP1.1 adapters need.
+// adapter evidence) that the adapters need.
 
 func storeObservation() submit.Observation {
 	return submit.Observation{

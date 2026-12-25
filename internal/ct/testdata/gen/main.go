@@ -1,7 +1,7 @@
 // Command gen writes the synthetic Cert Spotter fixture
 // (certspotter/issuances-owned.example.json) and the matching issuer names of
 // the crt.sh fixture. Every certificate is issued by a throwaway fixture CA
-// for names under the reserved owned.example domain (WP0.10: tests use
+// for names under the reserved owned.example domain (tests use
 // reserved names only). Keys come from fixed seeds and Ed25519 signatures are
 // deterministic, so the output is the same on every run.
 //

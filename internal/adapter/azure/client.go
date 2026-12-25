@@ -1,5 +1,5 @@
-// Package azure holds read-only adapters for Microsoft cloud services
-// (WP1.2, FR-DISC-024..026, FR-DISC-030): Azure Key Vault certificates and
+// Package azure holds read-only adapters for Microsoft cloud services:
+// Azure Key Vault certificates and
 // certificate-bearing secrets, App Gateway listener certificates, App
 // Service bound certificates, Entra ID application credentials and the
 // Defender Vulnerability Management certificate inventory.

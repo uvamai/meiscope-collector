@@ -12,7 +12,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
 
-// Tests of the PROPOSED contract 0.11.0 (cloud_resource targets, WP1.2),
+// Tests of the PROPOSED contract 0.11.0 (cloud_resource targets),
 // which the core has not adopted.
 
 func cloudObservation() submit.Observation {
