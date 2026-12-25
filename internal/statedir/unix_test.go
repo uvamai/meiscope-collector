@@ -320,7 +320,7 @@ func TestOpenRootThroughStickyDirectories(t *testing.T) {
 		os.Lchown(at("tmp/theirs"), serviceUser, serviceGroup),
 		os.Mkdir(at("theirtmp"), 0o700), os.Symlink(at("target"), at("theirtmp/roots")),
 		os.Chmod(at("theirtmp"), 0o777|os.ModeSticky), os.Chown(at("theirtmp"), serviceUser, serviceGroup),
-		os.MkdirAll(at("their/in"), 0o755), os.Symlink(at("target"), at("their/in/roots")),
+		os.MkdirAll(at("their/in"), 0o700), os.Symlink(at("target"), at("their/in/roots")),
 		os.Chown(at("their"), serviceUser, serviceGroup),
 	)
 	for path, follow := range map[string]bool{
