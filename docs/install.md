@@ -1,8 +1,5 @@
 # Installing the collector
 
-> Stub (WP0.1). Full instructions, the hardening guide and the egress
-> allow-list arrive with the first usable release (WP0.3 onward).
-
 ## Linux (deb / rpm)
 
 Signed apt and yum repositories are not published yet. Until then, install a

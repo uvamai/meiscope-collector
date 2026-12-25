@@ -163,7 +163,7 @@ tasks:
       - rm -rf bin dist
 
   doctor:
-    desc: Check the toolchain this repository needs, at the versions pinned in meiscope third_party/DEPENDENCIES.md §5
+    desc: Check the toolchain this repository needs, at the pinned versions
     silent: true
     cmds:
       - cmd: |

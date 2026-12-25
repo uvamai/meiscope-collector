@@ -1,7 +1,7 @@
 # Certificate Transparency poller
 
 The CT poller finds every publicly trusted certificate issued for your owned
-domains (FR-DISC-020) and reports each one to the core as an observation with
+domains and reports each one to the core as an observation with
 method `ct`. It only **reads public CT data over HTTPS**. It never connects to
 any host on your network, and it sends nothing about your network to CT
 services: the only thing a CT service sees is the owned domain it is asked
@@ -124,14 +124,13 @@ not use this in production.
 # batch printed
 MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll
 
-# Poll every hour until stopped (the cadence in integration-architecture.md).
+# Poll every hour until stopped.
 # With a core, prefer one poll per interval from a scheduler: a long-lived
 # process takes a renewed collector certificate only at a 401 or once its own
 # has expired (install.md). An enrolled "run" already polls CT itself.
 meiscope-collector ct-poll --every 1h
 
-# Coverage against the crt.sh baseline for one domain (WP0.4 acceptance:
-# at least 95 % of names and certificates)
+# Coverage against the crt.sh baseline for one domain
 meiscope-collector ct-baseline --domain example.com [--json]
 ```
 

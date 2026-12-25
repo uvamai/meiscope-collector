@@ -81,11 +81,11 @@ fake core that validates every request against this file. Changes inside
 ## Install on Linux
 
 These are the steps the Meiscope portal shows under **Collectors ▸ Add
-collector**. The portal fills in the core URL and the CA fingerprint, and
-gives you the CA certificate (`collector-ca.crt`) and a one-time enrolment
-code. The steps are for a Debian or Ubuntu server on amd64 and the
-`v0.4.0` release. Run them on the server, as a user with `sudo`.
-You also need `curl` and [cosign](https://docs.sigstore.dev/cosign/system_config/installation/).
+collector**. The portal fills in the core address and the collector name, and
+gives you a one-time enrolment code. The steps are for a Debian or Ubuntu
+server on amd64 and the `v0.4.0` release. Run them on the server, as a user
+with `sudo`. You also need `curl` and
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/).
 
 1. **Download** the package, the checksums and the package's signature:
 
@@ -101,52 +101,42 @@ You also need `curl` and [cosign](https://docs.sigstore.dev/cosign/system_config
    ```sh
    sha256sum -c --ignore-missing SHA256SUMS
    cosign verify-blob --bundle meiscope-collector_0.4.0_amd64.deb.sigstore.json \
-     --certificate-identity-regexp '^https://github.com/uvamai/meiscope-collector/' \
+     --certificate-identity-regexp '^https://github.com/uvamai/meiscope-collector/\.github/workflows/release\.yml@refs/tags/v' \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
      meiscope-collector_0.4.0_amd64.deb
    ```
 
-3. **Install it.** This installs the collector and its systemd service. The
-   service is not started yet.
+3. **Install it.** This adds the collector, its systemd service and the
+   Meiscope CA bundle it trusts. The service is not started yet.
 
    ```sh
    sudo apt install ./meiscope-collector_0.4.0_amd64.deb
    ```
 
-4. **Save the core's CA certificate** (`collector-ca.crt` from the portal)
-   and check its fingerprint against the one the portal shows. The check
-   must print `OK`.
+4. **Set the core address and the collector name.** This writes both
+   settings to `/etc/meiscope-collector/collector.env`, the collector's
+   configuration (no secrets). The name must be the one you approved in the
+   portal.
 
    ```sh
-   sudo install -m 644 -o root -g root collector-ca.crt /etc/meiscope-collector/collector-ca.crt
-   echo '<ca_sha256>  /etc/meiscope-collector/collector-ca.crt' | sha256sum -c
+   sudo tee -a /etc/meiscope-collector/collector.env >/dev/null <<'EOF'
+   MEISCOPE_CORE_URL='<core_url>'
+   MEISCOPE_COLLECTOR_NAME='<collector_name>'
+   EOF
    ```
 
-5. **Save the enrolment code** in a file that only root can read. Run the
-   command, paste the code, press Enter, then Ctrl+D. The code never goes
-   on a command line, so it stays out of your shell history and the process
-   list.
+5. **Enrol.** Run the command, paste the code and press Enter. The code is
+   read from standard input, so it stays out of your shell history and the
+   process list and is not saved in a file. It works once. The collector
+   creates its private key on this server and sends only a certificate
+   request, with the code, the collector name and what it was built for
+   (system, architecture, package, version).
 
    ```sh
-   sudo install -m 600 -o root -g root /dev/stdin /etc/meiscope-collector/enrol-code
+   sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
    ```
 
-6. **Enrol.** The collector creates its private key on this server and
-   sends only a certificate request, with the collector name and what it
-   was built for (system, architecture, package). The name must be the one
-   you approved in the portal. The code works once. The collector refuses a
-   code file that group or others can read, that another user owns or that
-   is a symbolic link, and deletes the file when enrolment succeeds.
-
-   ```sh
-   sudo MEISCOPE_CORE_URL='<core_url>' \
-     MEISCOPE_COLLECTOR_NAME='<collector_name>' \
-     MEISCOPE_CA_BUNDLE=/etc/meiscope-collector/collector-ca.crt \
-     meiscope-collector enrol --token-file /etc/meiscope-collector/enrol-code \
-     && sudo rm -f /etc/meiscope-collector/enrol-code
-   ```
-
-7. **Start the collector.** It then shows on the portal's Collectors page.
+6. **Start the collector.** It then shows on the portal's Collectors page.
    It probes only the explicit targets in the scopes you create there.
 
    ```sh
@@ -163,4 +153,6 @@ Security reports: [SECURITY.md](SECURITY.md).
 
 ## Working in this repository
 
-Run `task hooks` once in every clone to install the `pre-push` guard, which refuses any push to `main` and any force-push. Every change goes through a pull request and is merged with `gh pr merge <n> --merge` only after `gh pr checks <n>` shows every check passed. The `main-guard` workflow opens an issue if a commit reaches `main` without a merged pull request.
+Changes come through pull requests; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Run `task hooks` once in every clone to install the `pre-push` guard, which
+refuses any push to `main` and any force-push.

@@ -43,7 +43,7 @@ task lint
 
 ## Pull requests
 
-- Short-lived branches (`feat/...`, `fix/...`, `docs/...`), squash-merged with a
-  [Conventional Commit](https://www.conventionalcommits.org/) title, for
-  example `feat(probe): add LDAP StartTLS plugin`.
+- Short-lived branches (`feat/...`, `fix/...`, `docs/...`). The title follows
+  [Conventional Commits](https://www.conventionalcommits.org/), for example
+  `feat(probe): add LDAP StartTLS plugin`. We merge with a merge commit.
 - CI (`.github/workflows/pr.yml`) must be green.

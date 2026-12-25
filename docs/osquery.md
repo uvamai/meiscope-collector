@@ -28,7 +28,7 @@ plain text bundle and carries no finding. Custody is reported as
 `key_custody: unknown` for certificates: osquery 5.x has no private-key
 presence column.
 
-## Limits (decision D3)
+## Limits
 
 | Setting | Default | Hard ceiling |
 |---|---|---|
@@ -181,11 +181,10 @@ All with `method: adapter`, `adapter.source: osquery`.
   (`testdata/adapters/osquery/record-linux.sh`) and re-run by
   `task test:integration` (osqueryi and osqueryd's filesystem logger). Fleet:
   a real osquery host enrolled in a real Fleet 4.93.2 (`task test:integration`).
-- Windows: the Windows queries run on a real Windows runner in
-  `.github/workflows/windows-osquery.yml`. That job is written and linted but
-  has **not been executed** (the repository has no GitHub remote yet). Until
-  it runs, the Windows queries and the Windows fixtures (derived from the
-  osquery schema, hand-made) are unverified, and so is LocalMachine coverage
-  (osquery running as SYSTEM). A local run on a developer's Windows 10 machine
-  was not done: osquery publishes no SHA-256 for 5.12.1 to verify a download
-  against.
+- Windows: the pack's Windows queries run on a real Windows runner in
+  `.github/workflows/windows-osquery.yml`, on pull requests that change the
+  pack or the adapters. The job runs `osqueryi` as the runner's administrator
+  against a test certificate in `LocalMachine\My` and a test keystore, and
+  checks the rows and their ingestion. osquery running as the SYSTEM service
+  is not tested there. The Windows fixtures in `testdata` are hand-made from
+  the osquery schema, not recorded.
