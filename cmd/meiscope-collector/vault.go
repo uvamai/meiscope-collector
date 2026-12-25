@@ -152,7 +152,7 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 			}
 		}
 		if len(left) > 0 {
-			fmt.Fprintf(stdout, "these credentials are no longer in the vault setup and have no value now: %s\n", strings.Join(left, ", "))
+			fmt.Fprintf(stdout, "these credentials are no longer in the vault setup and have no value now: %s\n", showRefs(left))
 		}
 		fmt.Fprintln(stdout, "restart the collector: systemctl restart meiscope-collector")
 		if len(inFile) > 0 {
@@ -190,10 +190,10 @@ func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(strin
 		}
 		without, again := namesAfterOff(conf, installed && !marked, contents)
 		if len(without) > 0 {
-			fmt.Fprintf(stdout, "without the vault these credentials have no value: %s\n", strings.Join(without, ", "))
+			fmt.Fprintf(stdout, "without the vault these credentials have no value: %s\n", showRefs(without))
 		}
 		if len(again) > 0 {
-			fmt.Fprintf(stdout, "without the vault the value in the credential file is used again, which may be an old one, for: %s\n", strings.Join(again, ", "))
+			fmt.Fprintf(stdout, "without the vault the value in the credential file is used again, which may be an old one, for: %s\n", showRefs(again))
 		}
 		if !yes {
 			return errors.New("nothing was changed; run the command again with --yes to stop using the vault")

@@ -468,3 +468,42 @@ func TestVaultCommandsRepairADamagedMark(t *testing.T) {
 		}
 	}
 }
+
+// TestVaultCommandsControlNoTerminal: the service's user can write the
+// credential file, the mark for the vault included, and root reads what "use"
+// and "off" say about its names at a terminal.
+func TestVaultCommandsControlNoTerminal(t *testing.T) {
+	const esc, shown = "\x1b]0;title\x07", `"\x1b]0;title\a" (not a credential name)`
+	clean := func(out string) {
+		t.Helper()
+		if strings.ContainsFunc(out, func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) {
+			t.Errorf("%q", out)
+		}
+	}
+	plant := func(h *vaultHost) {
+		t.Helper()
+		plantCredentialFile(t, h.file, map[string]string{
+			"local_token": "local", esc: "v", "#vault-names": `["api_token","certspotter_api_key","` + `\u001b]0;title\u0007` + `"]`,
+		})
+	}
+	// use: a marked name that the setup no longer lists is named.
+	h := newVaultHost(t, fullVault)
+	h.ok("vault", "use", h.setup, "--remove-file-values")
+	plant(h)
+	out := h.ok("vault", "use", h.setup)
+	if !strings.Contains(out, "have no value now: "+shown+"\n") {
+		t.Errorf("use: %q", out)
+	}
+	clean(out)
+	// off: marked names without a value, and with a value that counts again.
+	plant(h)
+	out, err := h.run("vault", "off")
+	if err == nil || !strings.Contains(out, shown) || !strings.Contains(out, "api_token") {
+		t.Errorf("off: %v, %q", err, out)
+	}
+	clean(out)
+	// list: the mark itself is not a name.
+	if out := h.ok("list"); out != shown+"\nlocal_token\n" {
+		t.Errorf("list: %q", out)
+	}
+}

@@ -341,28 +341,9 @@ func TestCredentialListControlsNoTerminal(t *testing.T) {
 	if err := errors.Join(credential.InitIdentity(f.IdentityPath), f.Set("api_token", "v")); err != nil {
 		t.Fatal(err)
 	}
-	key, err := os.ReadFile(f.IdentityPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids, err := age.ParseIdentities(bytes.NewReader(key))
-	if err != nil {
-		t.Fatal(err)
-	}
 	names := map[string]string{"api_token": "v", "\x1b]0;title\x07": "v", "a\nb": "v", "c\u202ed\u009b": "v", strings.Repeat("x", 5000): "v"}
-	plain, err := json.Marshal(names)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var enc, out bytes.Buffer
-	w, err := age.Encrypt(&enc, ids[0].(*age.X25519Identity).Recipient())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = w.Write(plain)
-	if err := errors.Join(err, w.Close(), os.WriteFile(f.Path, enc.Bytes(), 0o600)); err != nil {
-		t.Fatal(err)
-	}
+	plantCredentialFile(t, f, names)
+	var out bytes.Buffer
 	if err := credentialCmd(context.Background(), []string{"list"}, strings.NewReader(""), &out, io.Discard, getenv); err != nil {
 		t.Fatal(err)
 	}
@@ -374,5 +355,32 @@ func TestCredentialListControlsNoTerminal(t *testing.T) {
 		if len(l) > 200 || strings.ContainsFunc(l, func(r rune) bool { return r < ' ' || r > '~' }) {
 			t.Errorf("%.80q", l)
 		}
+	}
+}
+
+// plantCredentialFile writes entries into the credential file as its owner
+// can with the key, without the checks of the commands.
+func plantCredentialFile(t *testing.T, f credential.FileSource, entries map[string]string) {
+	t.Helper()
+	key, err := os.ReadFile(f.IdentityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enc bytes.Buffer
+	w, err := age.Encrypt(&enc, ids[0].(*age.X25519Identity).Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.Write(plain)
+	if err := errors.Join(err, w.Close(), os.WriteFile(f.Path, enc.Bytes(), 0o600)); err != nil {
+		t.Fatal(err)
 	}
 }

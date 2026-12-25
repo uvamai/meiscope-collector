@@ -18,6 +18,25 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
+// showRef is a name from the credential file as a command prints it. The
+// service's user can write the file, and root reads the output at a terminal:
+// nothing in a name may control it.
+func showRef(r string) string {
+	if credential.ValidRef(r) {
+		return r
+	}
+	return strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
+}
+
+// showRefs is a list of such names.
+func showRefs(refs []string) string {
+	shown := make([]string, len(refs))
+	for i, r := range refs {
+		shown[i] = showRef(r)
+	}
+	return strings.Join(shown, ", ")
+}
+
 // Credential file settings: MEISCOPE_CREDENTIAL_FILE is the age-encrypted
 // credential file, MEISCOPE_CREDENTIAL_KEY_FILE the collector's age identity
 // file (its keystore).
@@ -214,12 +233,7 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 			return err
 		}
 		for _, r := range refs {
-			// The service's user can write the file, and root reads the list at
-			// a terminal: nothing in a name may control it.
-			if !credential.ValidRef(r) {
-				r = strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
-			}
-			fmt.Fprintln(stdout, r)
+			fmt.Fprintln(stdout, showRef(r))
 		}
 		return nil
 	default:

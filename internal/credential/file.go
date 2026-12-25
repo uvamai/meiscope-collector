@@ -116,7 +116,9 @@ func contents(m map[string]string) (Contents, error) {
 	return c, damaged
 }
 
-// Refs lists the references the file holds (never the values).
+// Refs lists the names the file holds (never the values), without the mark
+// for the vault. A name that is not a valid reference is listed too, so that
+// the admin sees it: whoever prints the list must not print it as it is.
 func (f FileSource) Refs() ([]string, error) {
 	m, err := f.load()
 	if err != nil {
@@ -124,7 +126,7 @@ func (f FileSource) Refs() ([]string, error) {
 	}
 	out := make([]string, 0, len(m))
 	for k := range m {
-		if ValidRef(k) {
+		if k != vaultNamesEntry {
 			out = append(out, k)
 		}
 	}
