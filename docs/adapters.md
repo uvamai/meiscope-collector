@@ -174,9 +174,11 @@ need, or let it repeat with `--every`.
 ## Local buffer
 
 When the core is unreachable, observations stay in `MEISCOPE_BUFFER_DIR` for
-up to 72 hours, encrypted with AES-256-GCM (sequence number as additional
-data, so records cannot be reordered or swapped). The log is bounded
-(512 MiB by default); at the bound `Enqueue` fails with `ErrFull`, the adapter
+up to 72 hours, encrypted with AES-256-GCM (place and sequence number as
+additional data, so records cannot be reordered or swapped). They are in
+segment files of up to 16 MiB (`main/<number>.seg`; larger only for a single
+larger observation); a file is deleted when the core has everything in it. The
+size of all files together is bounded (512 MiB by default); at the bound `Enqueue` fails with `ErrFull`, the adapter
 does not advance its cursor, and the same data is read again once space is
 free. After a restart the buffer replays only what the core has not accepted,
 in the order it was written, at most 1000 observations per request, using the
@@ -187,6 +189,33 @@ core rejects individually are acknowledged, since resending cannot succeed, with
 one exception, described next.
 Each cycle logs `collector heartbeat` with `buffer_depth`, `buffer_held` and
 `buffer_expired`; the version is in every log line.
+
+### Damaged files, other versions and a new key
+
+- **Damage costs only what it hit.** A record that cannot be read is skipped,
+  logged as an error, and the others are sent. A segment that cannot be read at
+  all moves to `unreadable/` in the buffer directory, where at most 64 MiB stay
+  for at most 72 hours. A record cut off by a crash or a power loss had not been
+  confirmed to the adapter: the adapter reads it again. It is logged as a
+  warning only, because the collector cannot see whether it was confirmed; that
+  would take storage that loses synced data. A file cut exactly between two
+  records cannot be recognised at all.
+- **Links are refused.** `main`, `main.held` and `unreadable` must be real
+  directories. To keep the buffer on another disk, set `MEISCOPE_BUFFER_DIR`.
+- **On Windows** a power loss within seconds after a write can lose
+  observations that were confirmed, because new file names cannot be forced to
+  disk there.
+- **A file of another version is refused.** `buffer.log` and `held.log` of
+  versions up to 0.4, and files with a format number this version does not know,
+  stop the command with a message that names the file. Nothing is read, changed
+  or sent. Move the file away, or install the version that wrote it.
+- **A new `buffer_key` does not open old files.** The command then stops with
+  "wrong buffer key" and changes nothing. To change the key, first run the
+  adapters until `buffer_depth` and `buffer_held` are 0. If they cannot get to 0
+  (the core has observations switched off), or the old key is lost, move the
+  directories `main`, `main.held` and `unreadable` away before the next run: what
+  is in them is not sent, and the adapters' cursors are already past it. With the
+  old key in place again, they can be put back into an empty buffer directory.
 
 ### When the core has store and file observations switched off
 
@@ -200,7 +229,7 @@ Nothing has to be restarted, reset or deleted for that.
 
 | | With `MEISCOPE_BUFFER_DIR` | Without |
 |---|---|---|
-| Observations the core refused | move to `held.log` in the buffer directory, encrypted like the buffer | are not kept: the adapter's cursor is not advanced, so they are read again |
+| Observations the core refused | move to `main.held/` in the buffer directory, encrypted like the buffer | are not kept: the adapter's cursor is not advanced, so they are read again |
 | What the adapters read after that | is not taken while any are held: the cursor is not advanced | the same |
 | Attempts | each cycle offers the core the oldest held one, alone; when the core takes it, the rest follow and the adapters go on in the same cycle | a process running with `--every` offers one per instance and cycle; a new process first sends the whole delta once |
 | Other observations | are sent as usual | are sent as usual |
@@ -212,7 +241,7 @@ batch is sent again in the next cycle.
 Limits: held observations do not expire after 72 hours, because they wait for a
 decision and not for the core to come back. They do not count against the
 buffer's size bound either. Since nothing is added while some are held,
-`held.log` normally holds at most what the buffer held when the core first
+`main.held/` normally holds at most what the buffer held when the core first
 refused (512 MiB by default). It has a bound of its own, twice the buffer's; if
 it were reached, the flush would fail with an error in each cycle. What could not
 be moved, and everything behind it, would then wait in the buffer, where it
@@ -223,9 +252,8 @@ identical, and the core counts them as duplicates (same target, method and
 
 - Unsetting `MEISCOPE_BUFFER_DIR` leaves held observations unsent, without a
   warning, until it is set to the same directory again.
-- After a downgrade to a version without `held.log` that file stays where it is
-  and a later upgrade sends it, but what the older version submits while the
-  core's switch is off is lost.
+- Version 0.4 and older do not know these files and ignore them. What waits is
+  not sent until this version runs again.
 - Only one process may use the buffer directory at a time. Nothing enforces that
   yet: do not start a second `adapter run` with the same directory while one is
   running.
