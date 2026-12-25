@@ -123,6 +123,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	if err != nil {
 		return err
 	}
+	if err := identity.Clean(dir); err != nil {
+		log.Warn("temporary files that an interrupted enrolment or renewal left in "+dir+" could not be removed; one of them can hold a private key, readable by its owner only", "error", err.Error())
+	}
 	if enrolled {
 		rt, err := newEnrolledRuntime(getenv, cfg, log, defaultEnrolledDeps())
 		if err != nil {

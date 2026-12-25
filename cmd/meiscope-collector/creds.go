@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 )
 
 // Credential file settings: MEISCOPE_CREDENTIAL_FILE is the age-encrypted
@@ -176,6 +178,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 			return err
 		}
 		for _, r := range refs {
+			// The service's user can write the file, and root reads the list at
+			// a terminal: nothing in a name may control it.
+			if !credential.ValidRef(r) {
+				r = strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
+			}
 			fmt.Fprintln(stdout, r)
 		}
 		return nil

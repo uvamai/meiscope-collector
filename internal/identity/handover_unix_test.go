@@ -126,7 +126,7 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 		}
 	}
 	// No temporary file is left behind.
-	ents, err := os.ReadDir(dir)
+	ents, err := besidesTheLock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestSaveAsRootKeepsToTheDirectoryItOpened(t *testing.T) {
 	if st.Mode().Perm() != 0o700 {
 		t.Errorf("the opened directory: mode %v, want 0700", st.Mode().Perm())
 	}
-	ents, err := os.ReadDir(moved)
+	ents, err := besidesTheLock(moved)
 	if err != nil || len(ents) != len(identityFiles) {
 		t.Fatalf("the opened directory holds %d entries (%v), want the %d identity files", len(ents), err, len(identityFiles))
 	}
@@ -269,7 +269,7 @@ func TestCheckHandOverAsRootWithoutCAPCHOWN(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+	if ents, err := besidesTheLock(dir); err != nil || len(ents) != 0 {
 		t.Fatalf("the check left %v behind (%v)", ents, err)
 	}
 	if err := identity.CheckHandOver(filepath.Join(dir, "missing")); err != nil {
@@ -323,7 +323,7 @@ func TestCheckHandOverNeverWidensAnotherUsersDirectory(t *testing.T) {
 			if u, g := ownerOf(t, dir); u != uid || g != gid {
 				t.Errorf("owner %d:%d, want %d:%d", u, g, uid, gid)
 			}
-			if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+			if ents, err := besidesTheLock(dir); err != nil || len(ents) != 0 {
 				t.Errorf("the check left %v behind (%v)", ents, err)
 			}
 		})
