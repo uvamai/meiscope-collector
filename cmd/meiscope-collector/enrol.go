@@ -16,6 +16,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
@@ -182,10 +183,13 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	// Last of the local checks, because it may create the state directory, and
 	// before the code is spent: afterwards the core lists the collector as
-	// enrolled.
-	if err := identity.CheckHandOver(dir, ownEntries(getenv, dir, *caFlag, *tokenFileFlag)...); err != nil {
+	// enrolled. The lock for the identity files is held from here until they
+	// are written.
+	held, err := identity.Reserve(dir, ownEntries(getenv, dir, *caFlag, *tokenFileFlag)...)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = held.Release() }()
 	key, err := identity.NewKey()
 	if err != nil {
 		return err
@@ -203,7 +207,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		}
 		return err
 	}
-	s, err := identity.Save(dir, cfg.CoreURL, key, cred)
+	s, err := held.Save(cfg.CoreURL, key, cred)
 	if err != nil {
 		return fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
 	}
@@ -227,7 +231,7 @@ func ownEntries(getenv func(string) string, dir string, paths ...string) []strin
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	names := append([]string{scopeVersionsFile, ctStateFile}, buffer.Files()...)
+	names := append([]string{scopeVersionsFile, ctStateFile, credential.LockFile}, buffer.Files()...)
 	for _, v := range []string{
 		envScopeState, envScopeFile, "MEISCOPE_CT_STATE_FILE", "MEISCOPE_BUFFER_DIR", "MEISCOPE_ADAPTER_STATE_FILE",
 		"MEISCOPE_RECEIVER_DIR", envCredentialFile, envCredentialKey, envCABundle,

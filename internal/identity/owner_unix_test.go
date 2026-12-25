@@ -75,7 +75,7 @@ func TestCheckHandOverDoesNotCreateThroughALink(t *testing.T) {
 	if err := identity.CheckHandOver(link); err != nil {
 		t.Fatalf("a link to a directory: %v", err)
 	}
-	if ents, err := os.ReadDir(target); err != nil || len(ents) != 0 {
+	if ents, err := besidesTheLock(target); err != nil || len(ents) != 0 {
 		t.Fatalf("the check left %v behind (%v)", ents, err)
 	}
 }
@@ -120,7 +120,7 @@ func TestCheckHandOverStaysInTheDirectoryItOpened(t *testing.T) {
 		if st.Mode().Perm() != want {
 			t.Errorf("%s: mode %v, want %v", filepath.Base(d), st.Mode().Perm(), want)
 		}
-		if ents, err := os.ReadDir(d); err != nil || len(ents) != 0 {
+		if ents, err := besidesTheLock(d); err != nil || len(ents) != 0 {
 			t.Errorf("%s: %v left behind (%v)", filepath.Base(d), ents, err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestCheckHandOverStaysInTheDirectoryItOpened(t *testing.T) {
 // C44-D1 on collector #44).
 func TestCheckHandOverReportsAFailedWrite(t *testing.T) {
 	_, saved := enrolled(t, enroltest.NewCore(t))
-	ents, err := os.ReadDir(saved)
+	ents, err := besidesTheLock(saved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestCheckHandOverRestoresTheCallersOwnDirectory(t *testing.T) {
 // identity.
 func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
 	_, saved := enrolled(t, enroltest.NewCore(t))
-	ents, err := os.ReadDir(saved)
+	ents, err := besidesTheLock(saved)
 	if err != nil || len(ents) != len(identityFiles) {
 		t.Fatalf("the saved identity: %v (%v)", ents, err)
 	}
@@ -301,8 +301,10 @@ func (d brokenDir) Stat() (os.FileInfo, error) {
 }
 
 func (d brokenDir) Readdirnames(n int) ([]string, error) {
-	names, err := d.File.Readdirnames(n)
-	return names, errors.Join(err, d.read)
+	if d.read != nil {
+		return nil, d.read
+	}
+	return d.File.Readdirnames(n) // io.EOF at the end, which must stay itself
 }
 
 // TestStateDirectoryStepsReportAFailure: a directory or an entry that cannot

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -381,7 +382,7 @@ func TestCheckHandOverPreparesTheDirectoryAndLeavesNothing(t *testing.T) {
 		if err := identity.CheckHandOver(d); err != nil {
 			t.Fatalf("%s: %v", d, err)
 		}
-		if ents, err := os.ReadDir(d); err != nil || len(ents) != 0 {
+		if ents, err := besidesTheLock(d); err != nil || len(ents) != 0 {
 			t.Fatalf("%s: the check left %v behind (%v)", d, ents, err)
 		}
 		st, err := os.Stat(d)
@@ -416,4 +417,11 @@ func TestCheckHandOverReportsAProbeItCannotRemove(t *testing.T) {
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "The enrolment code was not used") {
 		t.Fatalf("check: %v, want the failed removal and that the code was not used", err)
 	}
+}
+
+// besidesTheLock lists dir without the lock of the identity files: its file
+// stays once it was taken, by a check as by a save.
+func besidesTheLock(dir string) ([]os.DirEntry, error) {
+	ents, err := os.ReadDir(dir)
+	return slices.DeleteFunc(ents, func(e os.DirEntry) bool { return e.Name() == identity.LockFile }), err
 }
