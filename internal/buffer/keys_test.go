@@ -22,7 +22,7 @@ import (
 
 func ownKeys(d *powerloss.Disk, clk clock.Clock, log *bytes.Buffer) Options {
 	o := options(d, log)
-	o.Key, o.OwnKeys, o.Clock = nil, true, clk
+	o.Key, o.OwnKeys, o.Clock = Options{}.Key, true, clk
 	d.Now = clk.Now
 	return o
 }

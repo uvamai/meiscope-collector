@@ -51,7 +51,7 @@ func newEnrolledFixture(t *testing.T, clk clock.Clock, lifetime time.Duration) *
 func (f *enrolledFixture) getenv(k string) string { return f.env[k] }
 
 func (f *enrolledFixture) deps() enrolledDeps {
-	none := func(func(string) string) credential.Source { return credential.None{} }
+	none := func(func(string) string) (credential.Source, error) { return credential.None{}, nil }
 	return enrolledDeps{clk: f.clk, base: f.core.Transport(), ct: ctDeps{clk: f.clk, creds: none}, creds: none}
 }
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -47,20 +46,21 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 
 // readToken returns the token from --token, or from --token-file (a path,
 // or "-" for standard input), trimmed. The token is a credential: it is
-// never printed or logged. For a file it also returns the checked, still
-// open tokenFile, so the caller can wipe that same file after a successful
-// enrolment (AC-G3-13) and must Close it. A file that group or others can
-// read, that another user owns, or that is a symbolic link is refused.
-func readToken(flagToken, file string, stdin io.Reader) (token string, tf *tokenFile, err error) {
+// never printed or logged, nor shown when it is typed at a terminal. For a
+// file it also returns the checked, still open tokenFile, so the caller can
+// wipe that same file after a successful enrolment (AC-G3-13) and must Close
+// it. A file that group or others can read, that another user owns, or that
+// is a symbolic link is refused.
+func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
 		return "", nil, errors.New("give the token with --token or --token-file, not both")
 	case flagToken != "":
 		return strings.TrimSpace(flagToken), nil, nil
 	case file == "-":
-		line, err := bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", nil, fmt.Errorf("read token from standard input: %w", err)
+		line, err := readValue(stdin, stderr, "enrolment code")
+		if err != nil {
+			return "", nil, fmt.Errorf("read the token from standard input: %w; the enrolment code was not used", err)
 		}
 		return strings.TrimSpace(line), nil, nil
 	case file != "":
@@ -86,7 +86,7 @@ func buildPlatform() enrol.Platform {
 // enrolDeps are the enrol command's external dependencies (tests replace them).
 type enrolDeps struct {
 	stdin io.Reader
-	creds func(getenv func(string) string) credential.Source
+	creds credentialSource
 	// platform reports the build's os, arch, package and version.
 	platform func() enrol.Platform
 	// caBundle is the Meiscope CA bundle built into the package.
@@ -110,7 +110,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin)
+	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin, stderr)
 	if err != nil {
 		return err
 	}
@@ -169,7 +169,11 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	trust.print(stdout, stderr)
 	ecfg.CABundle = "" // the bundle chosen above, as bytes
-	tr, err := egress.Transport(ecfg, deps.creds(getenv), egress.Options{PinnedOnly: true, PinnedPEM: trust.pem})
+	creds, err := deps.creds(getenv)
+	if err != nil {
+		return err
+	}
+	tr, err := egress.Transport(ecfg, creds, egress.Options{PinnedOnly: true, PinnedPEM: trust.pem})
 	if err != nil {
 		return err
 	}
@@ -179,10 +183,13 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	// Last of the local checks, because it may create the state directory, and
 	// before the code is spent: afterwards the core lists the collector as
-	// enrolled.
-	if err := identity.CheckHandOver(dir, ownEntries(getenv, dir, *caFlag, *tokenFileFlag)...); err != nil {
+	// enrolled. The lock for the identity files is held from here until they
+	// are written.
+	held, err := identity.Reserve(dir, ownEntries(getenv, dir, *caFlag, *tokenFileFlag)...)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = held.Release() }()
 	key, err := identity.NewKey()
 	if err != nil {
 		return err
@@ -200,7 +207,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		}
 		return err
 	}
-	s, err := identity.Save(dir, cfg.CoreURL, key, cred)
+	s, err := held.Save(cfg.CoreURL, key, cred)
 	if err != nil {
 		return fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
 	}
@@ -224,7 +231,7 @@ func ownEntries(getenv func(string) string, dir string, paths ...string) []strin
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	names := append([]string{scopeVersionsFile, ctStateFile}, buffer.Files()...)
+	names := append([]string{scopeVersionsFile, ctStateFile, credential.LockFile}, buffer.Files()...)
 	for _, v := range []string{
 		envScopeState, envScopeFile, "MEISCOPE_CT_STATE_FILE", "MEISCOPE_BUFFER_DIR", "MEISCOPE_ADAPTER_STATE_FILE",
 		"MEISCOPE_RECEIVER_DIR", envCredentialFile, envCredentialKey, envCABundle,

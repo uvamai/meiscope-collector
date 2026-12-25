@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -21,7 +23,7 @@ const headerSize = 188
 // fiveRecords writes obs(0..4) and returns the path of the segment and the
 // size of one record (all five have the same size: their paths differ by one
 // digit).
-func fiveRecords(t *testing.T, dir string, k []byte, clk clock.Clock) (string, int64) {
+func fiveRecords(t *testing.T, dir string, k credential.Secret, clk clock.Clock) (string, int64) {
 	t.Helper()
 	b := open(t, dir, k, clk, nil)
 	var batch []submit.Observation
@@ -194,5 +196,27 @@ func TestEnqueueRefusesPrivateKeyMaterialInServedChain(t *testing.T) {
 	}
 	if n := len(content(snapshot(t, dir))); n != 0 {
 		t.Fatalf("%d bytes written", n)
+	}
+}
+
+// TestOptionsNeverShowTheKey: options are the kind of value that ends up in
+// an error or a debug line.
+func TestOptionsNeverShowTheKey(t *testing.T) {
+	k := credential.NewSecret(strings.Repeat("\x2a\x17", buffer.KeySize/2))
+	o := buffer.Options{Dir: t.TempDir(), Key: k, Clock: clock.NewFake(t0)}
+	b, err := buffer.Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d"} {
+		for _, v := range []any{o, &o, struct{ o buffer.Options }{o}} {
+			out := fmt.Sprintf(verb, v)
+			for _, leak := range []string{"42 23 42 23", "2a172a17", "0x2a, 0x17", "*\x17*\x17", `*\x17*\x17`} {
+				if strings.Contains(out, leak) {
+					t.Errorf("%s shows the key: %q", verb, out)
+				}
+			}
+		}
 	}
 }

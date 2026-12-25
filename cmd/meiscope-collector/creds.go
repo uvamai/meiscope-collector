@@ -6,9 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 )
 
 // Credential file settings: MEISCOPE_CREDENTIAL_FILE is the age-encrypted
@@ -19,11 +24,112 @@ const (
 	envCredentialKey  = "MEISCOPE_CREDENTIAL_KEY_FILE" //nolint:gosec // an environment variable name
 )
 
+// credentialSource builds the credential source a command reads from, or says
+// what is wrong with its settings. A command calls it once and hands the
+// source to all its parts.
+type credentialSource func(getenv func(string) string) (credential.Source, error)
+
 // fileSource returns the configured encrypted-file source, or false when
-// neither variable is set.
-func fileSource(getenv func(string) string) (credential.FileSource, bool) {
+// neither variable is set. One without the other is an error.
+func fileSource(getenv func(string) string) (credential.FileSource, bool, error) {
 	f, k := getenv(envCredentialFile), getenv(envCredentialKey)
-	return credential.FileSource{Path: f, IdentityPath: k}, f != "" || k != ""
+	switch {
+	case f == "" && k == "":
+		return credential.FileSource{}, false, nil
+	case f == "" || k == "":
+		return credential.FileSource{}, false, fmt.Errorf("set both %s and %s, or neither", envCredentialFile, envCredentialKey)
+	}
+	return credential.FileSource{Path: f, IdentityPath: k}, true, nil
+}
+
+// httpDebugGuard refuses to run with Go's HTTP/2 debug log switched on: it
+// writes request headers and bodies, and so tokens and passwords, to standard
+// error. Go reads the setting before main starts, so it cannot be switched
+// off here.
+func httpDebugGuard(getenv func(string) string) error {
+	if strings.Contains(getenv("GODEBUG"), "http2debug") {
+		return errors.New("GODEBUG contains http2debug, which writes request headers with credentials to the log: remove it")
+	}
+	return nil
+}
+
+// maxTyped is the length from which a line typed at a terminal is refused. A
+// terminal drops what exceeds its line limit without an error (1024 bytes on
+// macOS, 4096 on Linux), and a value cut that way must not be stored.
+const maxTyped = 1000
+
+// readValue reads one line from standard input, without the line end. On a
+// terminal it asks for what is wanted, and what is typed is not shown.
+func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
+	f, ok := stdin.(*os.File)
+	if !ok {
+		return readLine(stdin)
+	}
+	// Main turns the first two into a cancelled context, which does not end a
+	// read, and the others end the process at once. All are taken here, before
+	// the display is switched off, so that it is always switched on again. No
+	// program can do that when it is killed (SIGKILL) or aborted (SIGABRT).
+	end := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, end...)
+	defer signal.Stop(sig)
+	restore, err := hideInput(f)
+	if err != nil {
+		return "", errShown(err)
+	}
+	if restore == nil { // not a terminal
+		signal.Stop(sig)
+		return readLine(f)
+	}
+	defer fmt.Fprintln(stderr)
+	defer func() { restore() }()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, stopSignal)
+	defer signal.Stop(stop)
+	fmt.Fprintf(stderr, "%s (not shown): ", what)
+	type answer struct {
+		line string
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		line, err := readLine(f)
+		got <- answer{line, err}
+	}()
+	for {
+		select {
+		case a := <-got:
+			if len(a.line) >= maxTyped {
+				return "", errors.New("the value is too long for a terminal, which cuts long lines: pipe it in instead")
+			}
+			return a.line, a.err
+		case <-sig:
+			return "", errors.New("interrupted")
+		case <-stop:
+			restore()
+			suspend()
+			hidden, err := hideInput(f)
+			if err != nil {
+				return "", errShown(err)
+			}
+			if hidden != nil {
+				restore = hidden
+			}
+			fmt.Fprintf(stderr, "\n%s (not shown): ", what)
+		}
+	}
+}
+
+func errShown(err error) error {
+	return fmt.Errorf("the value typed here would be shown on the screen (%w): pipe it in instead", err)
+}
+
+func readLine(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(io.LimitReader(r, 1<<20)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }
 
 // credentialCmd manages the credential file: init creates the identity,
@@ -39,8 +145,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	src, ok := fileSource(getenv)
-	if !ok || src.Path == "" || src.IdentityPath == "" {
+	src, ok, err := fileSource(getenv)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("set both %s and %s", envCredentialFile, envCredentialKey)
 	}
 	switch sub {
@@ -54,11 +163,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
-		line, err := bufio.NewReader(io.LimitReader(stdin, 1<<20)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
+		value, err := readValue(stdin, stderr, "value for "+fs.Arg(0))
+		if err != nil {
+			return fmt.Errorf("%w; nothing was stored", err)
 		}
-		if err := src.Set(fs.Arg(0), strings.TrimRight(line, "\r\n")); err != nil {
+		if err := src.Set(fs.Arg(0), value); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "stored credential %s\n", fs.Arg(0))
@@ -69,6 +178,11 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 			return err
 		}
 		for _, r := range refs {
+			// The service's user can write the file, and root reads the list at
+			// a terminal: nothing in a name may control it.
+			if !credential.ValidRef(r) {
+				r = strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
+			}
 			fmt.Fprintln(stdout, r)
 		}
 		return nil

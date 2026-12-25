@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -81,9 +82,9 @@ var (
 // Options configure a buffer.
 type Options struct {
 	Dir string
-	// Key is the 32-byte AES-256-GCM key; it comes from the credential
-	// source and is never written to disk by the buffer.
-	Key []byte
+	// Key holds the 32-byte AES-256-GCM key (the bytes, not base64); it comes
+	// from the credential source and is never written to disk by the buffer.
+	Key credential.Secret
 	// OwnKeys, instead of Key, lets the buffer make its keys itself and keep
 	// them in Dir.
 	OwnKeys bool
@@ -124,11 +125,16 @@ type Buffer struct {
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
+//
+// The buffer is opened by the service only, which owns the directory, so it
+// reads and writes through plain paths. A command that may run as root and
+// touches the buffer has to go through internal/statedir first: in a
+// directory another user can change, a path is not safe for root.
 func Open(opts Options) (*Buffer, error) {
-	if opts.OwnKeys && len(opts.Key) > 0 {
+	if opts.OwnKeys && !opts.Key.Empty() {
 		return nil, errors.New("a buffer that makes its own keys takes none")
 	}
-	if !opts.OwnKeys && len(opts.Key) != KeySize {
+	if !opts.OwnKeys && len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
 	}
 	if opts.MaxAge <= 0 {
@@ -148,12 +154,12 @@ func Open(opts Options) (*Buffer, error) {
 	}
 	keys := map[uint32]key{}
 	if !opts.OwnKeys {
-		aead, err := newAEAD(opts.Key)
+		aead, err := newAEAD([]byte(opts.Key.Reveal()))
 		if err != nil {
 			return nil, err
 		}
 		keys[0] = key{aead: aead}
-		opts.Key = nil // from here on only the cipher needs it
+		opts.Key = credential.Secret{} // from here on only the cipher needs it
 	}
 	b := &Buffer{
 		opts: opts, fs: opts.fs, keys: keys, key: keys[0],

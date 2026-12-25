@@ -63,6 +63,9 @@ type Core struct {
 	// Submit serves GET /owned-domains and POST /observations (after the
 	// mTLS check here): set its domains, read its batches.
 	Submit *submittest.Core
+	// OnRequest, when set before the first request, is called with the path
+	// of each request before it is answered.
+	OnRequest func(path string)
 
 	srv *httptest.Server
 	t   testing.TB
@@ -298,6 +301,9 @@ func problem(w http.ResponseWriter, status int, title string) {
 }
 
 func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
+	if c.OnRequest != nil {
+		c.OnRequest(r.URL.Path)
+	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	serial := ""
 	c.mu.Lock()

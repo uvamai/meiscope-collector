@@ -50,7 +50,7 @@ func (n *node) set(name string, to *node) {
 // Disk implements fsutil.FS. Its root exists and is durable.
 type Disk struct {
 	// Hook, when set, is asked before each operation: mkdir, create, write,
-	// truncate, sync, rename, remove and syncdir, which change something, and
+	// truncate, sync, rename, link, remove and syncdir, which change something, and
 	// readdir, open and read. An error makes the operation fail without effect,
 	// except ErrLie: one that changes something reports success and does
 	// nothing. Hook must not use the Disk.
@@ -285,6 +285,22 @@ func (d *Disk) Rename(from, to string) error {
 		}
 		dir.set(base, src.entries[filepath.Base(from)])
 		src.set(filepath.Base(from), nil)
+		return nil
+	})
+}
+
+// Link implements fsutil.LinkFS. After a loss the two names are files of their
+// own.
+func (d *Disk) Link(from, to string) error {
+	return d.entry("link", to, func(dir *node, base string) error {
+		n := d.find(from)
+		if n == nil {
+			return bad("link", from, fs.ErrNotExist)
+		}
+		if dir.entries[base] != nil {
+			return bad("link", to, fs.ErrExist)
+		}
+		dir.set(base, n)
 		return nil
 	})
 }

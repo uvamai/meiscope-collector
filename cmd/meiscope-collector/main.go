@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return 2
 	}
 	if args[0] != "version" && args[0] != "help" && args[0] != "-h" && args[0] != "--help" {
-		if err := devCredentialGuard(); err != nil {
+		if err := errors.Join(devCredentialGuard(), httpDebugGuard(getenv)); err != nil {
 			fmt.Fprintf(stderr, "meiscope-collector: %v\n", err)
 			return 1
 		}
@@ -122,6 +122,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	enrolled, err := identity.Exists(dir)
 	if err != nil {
 		return err
+	}
+	if err := identity.Clean(dir); err != nil {
+		log.Warn("temporary files that an interrupted enrolment or renewal left in "+dir+" could not be removed; one of them can hold a private key, readable by its owner only", "error", err.Error())
 	}
 	if enrolled {
 		rt, err := newEnrolledRuntime(getenv, cfg, log, defaultEnrolledDeps())
