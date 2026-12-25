@@ -85,7 +85,8 @@ collector**. The portal fills in the core address and the collector name, and
 gives you a one-time enrolment code. The steps are for a Debian or Ubuntu
 server on amd64 and the `v0.4.0` release. Run them on the server, as a user
 with `sudo`. You also need `curl` and
-[cosign](https://docs.sigstore.dev/cosign/system_config/installation/).
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3;
+with cosign v2.4, add `--new-bundle-format` to the command in step 2.
 
 1. **Download** the package, the checksums and the package's signature:
 
