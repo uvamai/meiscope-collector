@@ -178,7 +178,7 @@ type enrolledDeps struct {
 	// it; nil builds it from the egress settings (proxy, MEISCOPE_NO_PROXY).
 	base  *http.Transport
 	ct    ctDeps // its clk is replaced by clk
-	creds func(getenv func(string) string) credential.Source
+	creds credentialSource
 }
 
 func defaultEnrolledDeps() enrolledDeps {
@@ -238,6 +238,10 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if err != nil {
 		return nil, err
 	}
+	creds, err := deps.creds(getenv)
+	if err != nil {
+		return nil, err
+	}
 	base := deps.base
 	if base == nil {
 		// MEISCOPE_CA_BUNDLE is not read: this transport only reaches the
@@ -245,7 +249,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		// a file the service user cannot read must not stop the service.
 		ecfg := egress.LoadConfig(getenv)
 		ecfg.CABundle = ""
-		if base, err = egress.Transport(ecfg, deps.creds(getenv), egress.Options{}); err != nil {
+		if base, err = egress.Transport(ecfg, creds, egress.Options{}); err != nil {
 			return nil, err
 		}
 	}
@@ -318,7 +322,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		}
 		ctd := deps.ct
 		ctd.clk = deps.clk
-		poller, st, err := ctSetup(ctCfg, ctd, getenv, log)
+		poller, st, err := ctSetup(ctCfg, ctd, creds, log)
 		if err != nil {
 			return nil, err
 		}

@@ -29,7 +29,7 @@ func (s staticCreds) Get(_ context.Context, ref string) (credential.Secret, erro
 func adapterTestDeps(creds staticCreds) adapterDeps {
 	return adapterDeps{
 		clk:   clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)),
-		creds: func(func(string) string) credential.Source { return creds },
+		creds: func(func(string) string) (credential.Source, error) { return creds, nil },
 	}
 }
 

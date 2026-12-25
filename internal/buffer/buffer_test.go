@@ -17,6 +17,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -24,13 +25,13 @@ import (
 
 var t0 = time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 
-func key(t *testing.T) []byte {
+func key(t *testing.T) credential.Secret {
 	t.Helper()
 	k := make([]byte, buffer.KeySize)
 	if _, err := rand.Read(k); err != nil {
 		t.Fatal(err)
 	}
-	return k
+	return credential.NewSecret(string(k))
 }
 
 func obs(i int) submit.Observation {
@@ -43,7 +44,7 @@ func obs(i int) submit.Observation {
 	}
 }
 
-func open(t *testing.T, dir string, k []byte, clk clock.Clock, mod func(*buffer.Options)) *buffer.Buffer {
+func open(t *testing.T, dir string, k credential.Secret, clk clock.Clock, mod func(*buffer.Options)) *buffer.Buffer {
 	t.Helper()
 	o := buffer.Options{Dir: dir, Key: k, Clock: clk}
 	if mod != nil {
@@ -324,7 +325,7 @@ func TestTornTailAndWrongKey(t *testing.T) {
 	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
 		t.Fatalf("wrong key: %v", err)
 	}
-	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: []byte("short")}); err == nil {
+	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret("short")}); err == nil {
 		t.Fatal("short key accepted")
 	}
 }
@@ -341,7 +342,7 @@ func TestEncryptedAtRest(t *testing.T) {
 	if len(raw) == 0 || strings.Contains(string(raw), "plaintext-marker") || strings.Contains(string(raw), "keystore") {
 		t.Fatal("buffer content is readable on disk")
 	}
-	if bytes.Contains(raw, k) {
+	if strings.Contains(string(raw), k.Reveal()) {
 		t.Fatal("key written to disk")
 	}
 	_ = b.Close()

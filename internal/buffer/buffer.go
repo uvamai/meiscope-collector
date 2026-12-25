@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -82,9 +83,9 @@ var (
 // Options configure a buffer.
 type Options struct {
 	Dir string
-	// Key is the 32-byte AES-256-GCM key; it comes from the credential
-	// source and is never written to disk by the buffer.
-	Key []byte
+	// Key holds the 32-byte AES-256-GCM key (the bytes, not base64); it comes
+	// from the credential source and is never written to disk by the buffer.
+	Key credential.Secret
 	// Owner says whose observations these are. It is written into every
 	// segment, and segments of another one are refused.
 	Owner    string
@@ -120,7 +121,7 @@ type Buffer struct {
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
 func Open(opts Options) (*Buffer, error) {
-	if len(opts.Key) != KeySize {
+	if len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
 	}
 	if opts.MaxAge <= 0 {
@@ -138,11 +139,11 @@ func Open(opts Options) (*Buffer, error) {
 	if opts.fs == nil {
 		opts.fs = fsutil.OS{}
 	}
-	blk, err := aes.NewCipher(opts.Key)
+	blk, err := aes.NewCipher([]byte(opts.Key.Reveal()))
 	if err != nil {
 		return nil, err
 	}
-	opts.Key = nil // from here on only the cipher needs it
+	opts.Key = credential.Secret{} // from here on only the cipher needs it
 	aead, err := cipher.NewGCM(blk)
 	if err != nil {
 		return nil, err

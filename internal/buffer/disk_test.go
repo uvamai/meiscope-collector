@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -33,7 +34,7 @@ const dirOnDisk = "/state/buffer"
 
 func options(d *powerloss.Disk, log *bytes.Buffer) Options {
 	return Options{
-		Dir: dirOnDisk, Key: bytes.Repeat([]byte{7}, KeySize), MaxBytes: 12_000, fs: d,
+		Dir: dirOnDisk, Key: credential.NewSecret(strings.Repeat("\x07", KeySize)), MaxBytes: 12_000, fs: d,
 		Clock: clock.NewFake(time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)),
 		Log:   slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -438,7 +439,7 @@ func TestAnotherOwnerOrKeyIsRefused(t *testing.T) {
 		t.Errorf("owner: %v", err)
 	}
 	o = options(d, &bytes.Buffer{})
-	o.Key = bytes.Repeat([]byte{8}, KeySize)
+	o.Key = credential.NewSecret(strings.Repeat("\x08", KeySize))
 	if _, err := Open(o); !errors.Is(err, errWrongKey) {
 		t.Errorf("key: %v", err)
 	}
@@ -644,7 +645,7 @@ func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 		}
 		foreign := powerloss.New()
 		o := options(foreign, &bytes.Buffer{})
-		o.Key = bytes.Repeat([]byte{8}, KeySize)
+		o.Key = credential.NewSecret(strings.Repeat("\x08", KeySize))
 		b, err := Open(o)
 		if err != nil {
 			t.Fatal(err)
@@ -875,9 +876,39 @@ func TestExpiryDuringARequest(t *testing.T) {
 	}
 }
 
+// TestNotAcknowledgedWhenHoldingFails: what cannot be written to the held
+// stream stays in the buffer.
+func TestNotAcknowledgedWhenHoldingFails(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	d.Hook = func(_, name string) error {
+		if strings.Contains(name, heldSuffix) {
+			return errors.New("no space left")
+		}
+		return nil
+	}
+	if res, err := b.Flush(ctx, &core{off: true, calls: 1}, 0); err == nil || res.Held != 0 {
+		t.Fatalf("the failure was not reported: %+v, %v", res, err)
+	}
+	d.Hook = nil
+	_ = b.Close()
+	b, _ = mustOpen(t, d)
+	defer func() { _ = b.Close() }()
+	if b.Depth() != 1 || b.Held() != 0 {
+		t.Fatalf("after a restart: depth %d, held %d", b.Depth(), b.Held())
+	}
+	c := &core{}
+	if err := drain(b, c); err != nil || !c.has(0) {
+		t.Fatalf("not delivered afterwards: %v, %v", c.got, err)
+	}
+}
+
 // TestKeyIsNotKept: only the cipher has it once the buffer is open.
 func TestKeyIsNotKept(t *testing.T) {
-	if b, _ := mustOpen(t, powerloss.New()); b.opts.Key != nil {
+	if b, _ := mustOpen(t, powerloss.New()); !b.opts.Key.Empty() {
 		t.Fatal("the options still hold the key")
 	}
 }
@@ -1065,7 +1096,7 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 	for range 2 {
 		var log bytes.Buffer
 		o := options(d, &log)
-		o.Key = bytes.Repeat([]byte{8}, KeySize)
+		o.Key = credential.NewSecret(strings.Repeat("\x08", KeySize))
 		if b, err = Open(o); err != nil || log.Len() != 0 {
 			t.Fatalf("%v, %s", err, log.String())
 		}
@@ -1166,7 +1197,7 @@ func TestSetAsideIsDurable(t *testing.T) {
 // changed and without waiting for it.
 func TestDirectoriesOnDisk(t *testing.T) {
 	base := t.TempDir()
-	o := Options{Dir: filepath.Join(base, "a", "buffer"), Key: bytes.Repeat([]byte{7}, KeySize)}
+	o := Options{Dir: filepath.Join(base, "a", "buffer"), Key: credential.NewSecret(strings.Repeat("\x07", KeySize))}
 	b, err := Open(o)
 	if err != nil {
 		t.Fatal(err)
