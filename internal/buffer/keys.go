@@ -27,7 +27,8 @@ import (
 // A key is changed in four steps, and Open finishes what was interrupted:
 //
 //  1. The new key is written durably under the next number.
-//  2. Each segment with another key is written again under a temporary name
+//  2. Each segment and position with another key is written again under a
+//     temporary name
 //  3. and renamed over the old one, so at any time it is the old or the new one.
 //  4. When no segment uses them any more, the other keys are deleted.
 //
@@ -124,6 +125,9 @@ func (b *Buffer) settleKeys(all []found, damaged []uint32, temps []string) error
 				opened[seg.key] = true
 			}
 		}
+		if f.position != nil {
+			opened[f.positionKey] = true
+		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(b.keys)) {
 		if failed[n] && !opened[n] {
@@ -207,6 +211,16 @@ func (b *Buffer) rewrite() error {
 					return err
 				}
 			}
+			// A failed call may have left the file with the next number behind
+			// (undo). It would be taken for a loss without its key.
+			if err := b.fs.Remove(s.path(&segment{number: s.next})); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if s.positioned && s.positionKey != b.key.number {
+				if err := s.ack(s.acked); err != nil {
+					return err
+				}
+			}
 			// A deleted segment must not come back after a power loss when its
 			// key is gone.
 			if err := b.fs.SyncDir(s.dir()); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -261,7 +275,8 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 }
 
 // renewIdleKey changes a key older than a day while there is nothing to write
-// again; before all streams are loaded that is not known. A failure is no reason to stop: the old key still works.
+// again; before all streams are loaded that is not known. A failure is no
+// reason to stop: the old key still works.
 func (b *Buffer) renewIdleKey() {
 	if !b.started || !b.opts.OwnKeys || b.opts.Clock.Now().Sub(b.key.made) < maxKeyAge {
 		return

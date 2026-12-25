@@ -118,20 +118,25 @@ func TestRekey(t *testing.T) {
 	if k := keysOn(d); !slices.Equal(k, []string{"key-2"}) || b.used != used {
 		t.Fatalf("keys %v, %v bytes, were %v", k, b.used, used)
 	}
-	n := 0
+	n, positions := 0, 0
 	for name, content := range d.Files() {
 		if strings.HasSuffix(name, segmentSuffix) {
 			n++
-			if _, err := openHeader(b.keys, content); err != nil {
+			if _, err := openHeader(b.keys, segmentText, content); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
-			if _, err := openHeader(b.keys, old[name]); !errors.Is(err, errWrongKey) {
+			if _, err := openHeader(b.keys, segmentText, old[name]); !errors.Is(err, errWrongKey) {
 				t.Errorf("old %s: %v", name, err)
+			}
+		} else if path.Base(name) == positionName {
+			positions++
+			if _, err := openHeader(b.keys, positionText, content); err != nil {
+				t.Errorf("%s: %v", name, err)
 			}
 		}
 	}
-	if n != 4 {
-		t.Fatalf("%d segments", n)
+	if n != 4 || positions != 2 {
+		t.Fatalf("%d segments, %d positions", n, positions)
 	}
 	c := &core{} // without a restart
 	if err := drain(b, c); err != nil || len(c.got) != inFourParts {
@@ -172,7 +177,8 @@ func rekeyLoss(n int, seed uint64, hook func(op, name string) error) (over bool,
 	return over, complete(d.After(r), clk, inFourParts)
 }
 
-// eachSegmentOpens says whether each segment on d, old or new, has its key there.
+// eachSegmentOpens says whether each segment and position on d, old or new, has
+// its key there.
 func eachSegmentOpens(d *powerloss.Disk) error {
 	b := &Buffer{opts: Options{Dir: dirOnDisk}, fs: d, keys: map[uint32]key{}}
 	if damaged, _, err := b.readKeys(); err != nil || len(damaged) > 0 {
@@ -180,7 +186,12 @@ func eachSegmentOpens(d *powerloss.Disk) error {
 	}
 	for name, content := range d.Files() {
 		if strings.HasSuffix(name, segmentSuffix) {
-			if _, err := openHeader(b.keys, content); err != nil {
+			if _, err := openHeader(b.keys, segmentText, content); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		if path.Base(name) == positionName {
+			if _, err := openHeader(b.keys, positionText, content); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
@@ -322,6 +333,32 @@ func TestRekeyFails(t *testing.T) {
 	}
 }
 
+// TestRekeyAfterAFailedCall: the file that a failed call left behind goes
+// before its key, and is not taken for a loss.
+func TestRekeyAfterAFailedCall(t *testing.T) {
+	d, clk := powerloss.New(), newClock()
+	b, _ := openOwn(t, d, clk)
+	d.Hook = func(op, name string) error {
+		if op == "remove" || op == "syncdir" && strings.HasSuffix(filepath.ToSlash(name), "/main") {
+			return syscall.EIO
+		}
+		return nil
+	}
+	if err := b.Enqueue(ctx, numbered(0, 2)); !errors.Is(err, syscall.EIO) {
+		t.Fatal(err)
+	}
+	d.Hook = nil
+	if n := len(d.Files()); n != 2 {
+		t.Fatalf("%d files, want the key and the leftover", n)
+	}
+	if err := b.Rekey(); err != nil {
+		t.Fatal(err)
+	}
+	if err := complete(d, clk, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestRewriteKeepsDamageInItsPlace: a damaged record stays one lost
 // observation, and the ones around it stay readable, also without a restart.
 func TestRewriteKeepsDamageInItsPlace(t *testing.T) {
@@ -401,6 +438,42 @@ func TestLostKey(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// TestDamagedKeyOfAnEmptyBuffer: it is not used only because no segment shows
+// that it is wrong.
+func TestDamagedKeyOfAnEmptyBuffer(t *testing.T) {
+	for _, raw := range [][]byte{nil, make([]byte, KeySize-1), make([]byte, KeySize), bytes.Repeat([]byte{1}, KeySize+1)} {
+		d, clk := powerloss.New(), newClock()
+		openOwn(t, d, clk)
+		d.Put(dirOnDisk+"/key-1", raw)
+		b, log := openOwn(t, d, clk)
+		if !slices.Equal(keysOn(d), []string{"key-2"}) || b.Corrupt() != 0 || log.Len() == 0 {
+			t.Fatalf("%d bytes: keys %v, corrupt %d, %s", len(raw), keysOn(d), b.Corrupt(), log.String())
+		}
+	}
+}
+
+// TestPositionProvesTheKey: the key that opens a position is not set aside for
+// a segment it does not open.
+func TestPositionProvesTheKey(t *testing.T) {
+	d, other, clk := powerloss.New(), powerloss.New(), newClock()
+	b, _ := openOwn(t, d, clk)
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 1)), drain(b, &core{})); err != nil {
+		t.Fatal(err)
+	}
+	o, _ := openOwn(t, other, clk)
+	if err := o.Enqueue(ctx, numbered(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range other.Files() {
+		if strings.HasSuffix(name, segmentSuffix) {
+			d.Put(path.Join(path.Dir(filepath.ToSlash(name)), segmentName(2)), content)
+		}
+	}
+	if b, _ = openOwn(t, d, clk); !slices.Equal(keysOn(d), []string{"key-1"}) || b.Corrupt() != 1 {
+		t.Fatalf("keys %v, corrupt %d", keysOn(d), b.Corrupt())
 	}
 }
 

@@ -3,13 +3,16 @@ package buffer
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -500,7 +503,7 @@ func segments(t *testing.T) (*powerloss.Disk, []string) {
 // TestMissingOrDamagedSegment: a segment in the middle that is gone or
 // unreadable is counted to the record, and the ones around it are delivered.
 func TestMissingOrDamagedSegment(t *testing.T) {
-	for _, what := range []string{"missing", "header", "length", "swapped", "short"} {
+	for _, what := range []string{"missing", "header", "length", "swapped", "short", "stub", "huge"} {
 		t.Run(what, func(t *testing.T) {
 			d, names := segments(t)
 			raw := d.Files()[names[1]]
@@ -527,6 +530,12 @@ func TestMissingOrDamagedSegment(t *testing.T) {
 				copy(a, b)
 				copy(b, x)
 				lost = 2
+			case "stub":
+				raw = raw[:100]
+				aside = 1
+			case "huge":
+				raw = append(raw, make([]byte, maxFile)...)
+				aside = 1
 			case "short":
 				raw = raw[:len(raw)-1]
 				lost = 1
@@ -616,8 +625,8 @@ func TestLeftoverThatCannotBeDeleted(t *testing.T) {
 }
 
 // TestDamagedHeaderOfTheOnlySegment: nothing else proves the key, and still it
-// is not taken for a wrong one. A segment of another key is refused when it is
-// alone, and is one that cannot be read when the key opens others.
+// is not taken for a wrong one. For an intact one see
+// TestSegmentOfAnotherKeyIsRefused.
 func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
@@ -632,30 +641,6 @@ func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 			if b, _ := mustOpen(t, d); b.Corrupt() != 1 || b.Depth() != 0 {
 				t.Fatalf("byte %d: corrupt %d, depth %d", i, b.Corrupt(), b.Depth())
 			}
-		}
-		foreign := powerloss.New()
-		o := options(foreign, &bytes.Buffer{})
-		o.Key = bytes.Repeat([]byte{8}, KeySize)
-		b, err := Open(o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
-			t.Fatal(err)
-		}
-		d.Put(name, foreign.Files()[name])
-		if _, err := Open(options(d, &bytes.Buffer{})); !errors.Is(err, errWrongKey) {
-			t.Fatalf("alone: %v", err)
-		}
-		d.Put(name, content)
-		b, _ = mustOpen(t, d)
-		ct, _ := b.Named("ct")
-		if err := ct.Enqueue(ctx, numbered(1, 1)); err != nil {
-			t.Fatal(err)
-		}
-		d.Put(name, foreign.Files()[name])
-		if b, _ = mustOpen(t, d); b.Corrupt() != 1 || b.Depth() != 0 || b.streams["ct"].Depth() != 1 {
-			t.Fatalf("beside others: corrupt %d", b.Corrupt())
 		}
 	}
 }
@@ -870,5 +855,466 @@ func TestExpiryDuringARequest(t *testing.T) {
 func TestKeyIsNotKept(t *testing.T) {
 	if b, _ := mustOpen(t, powerloss.New()); b.opts.Key != nil {
 		t.Fatal("the options still hold the key")
+	}
+}
+
+// deliverAll opens the buffer again and returns what it delivers.
+func deliverAll(t *testing.T, d *powerloss.Disk) ([]int, *Buffer, *bytes.Buffer) {
+	t.Helper()
+	b, log := mustOpen(t, d)
+	c := &core{}
+	if err := drain(b, c); err != nil {
+		t.Fatal(err)
+	}
+	return c.got, b, log
+}
+
+// TestLeftoverOfAFailedSync: a call fills a segment and fails in the directory
+// sync of the next one, when that file already has its name. It must go: later
+// calls use lower numbers and grow past it. When it cannot go, the numbers go
+// on after the segments before it, and it is replaced.
+func TestLeftoverOfAFailedSync(t *testing.T) {
+	for _, stays := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stays %t", stays), func(t *testing.T) { leftoverOfAFailedSync(t, stays) })
+	}
+}
+
+func leftoverOfAFailedSync(t *testing.T, stays bool) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	d.Hook = func(op, _ string) error {
+		if op == "syncdir" {
+			return syscall.EMFILE
+		}
+		if op == "remove" && stays {
+			stays = false // only the first time
+			return syscall.EIO
+		}
+		return nil
+	}
+	if err := b.Enqueue(ctx, numbered(100, 14)); !errors.Is(err, syscall.EMFILE) {
+		t.Fatal(err)
+	}
+	d.Hook = nil
+	want := []int{0}
+	for i := 100; i < 100+b.Depth()-1; i++ { // what could not be taken back
+		want = append(want, i)
+	}
+	for i := 1; i <= 20; i++ {
+		if err := b.Enqueue(ctx, numbered(i, 1)); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, i)
+	}
+	if got, b, log := deliverAll(t, d); !slices.Equal(got, want) || b.Corrupt() != 0 || log.Len() != 0 {
+		t.Fatalf("delivered %v, corrupt %d, %s", got, b.Corrupt(), log.String())
+	}
+}
+
+// TestNewestSegmentWithoutARecord: whatever makes it unreadable, it is counted
+// and set aside, because the next segment gets the same number. What is written
+// after that stays when the older ones are delivered.
+func TestNewestSegmentWithoutARecord(t *testing.T) {
+	for what, spoil := range map[string]func([]byte) []byte{
+		"frame":       func(b []byte) []byte { b[headerSize] ^= 1; return b },
+		"empty":       func([]byte) []byte { return nil },
+		"in header":   func(b []byte) []byte { return b[:100] },
+		"only header": func(b []byte) []byte { return b[:headerSize] },
+		"in record":   func(b []byte) []byte { return b[:headerSize+50] },
+		"zeros":       func(b []byte) []byte { clear(b[headerSize:]); return b },
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %t", what, restart), func(t *testing.T) {
+				d, names := segments(t)
+				last := names[len(names)-1]
+				first, _ := segmentNumber(path.Base(last))
+				d.Put(last, spoil(d.Files()[last]))
+				b, log := mustOpen(t, d)
+				if b.Corrupt() != 1 || log.Len() == 0 {
+					t.Fatalf("corrupt %d, %s", b.Corrupt(), log.String())
+				}
+				if err := b.Enqueue(ctx, numbered(50, 2)); err != nil {
+					t.Fatal(err)
+				}
+				if restart {
+					b, _ = mustOpen(t, d)
+				}
+				c := &core{}
+				if err := drain(b, c); err != nil {
+					t.Fatal(err)
+				}
+				if len(c.got) != int(first)+1 || !c.has(50) || !c.has(51) { //nolint:gosec // small
+					t.Fatalf("delivered %v", c.got)
+				}
+			})
+		}
+	}
+}
+
+// TestCutEndIsReported: it may have been confirmed, so it is not passed over in
+// silence; it is not counted, because after a power loss it was not.
+func TestCutEndIsReported(t *testing.T) {
+	for what, spoil := range map[string]func([]byte) []byte{
+		"cut":   func(b []byte) []byte { return b[:len(b)-1] },
+		"zeros": func(b []byte) []byte { clear(b[(len(b)-1)/512*512:]); return b }, // whole sectors
+	} {
+		d, names := segments(t)
+		last := names[len(names)-1]
+		d.Put(last, spoil(d.Files()[last]))
+		var log bytes.Buffer
+		o := options(d, &log)
+		o.Log = slog.New(slog.NewTextHandler(&log, nil))
+		b, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Corrupt() != 0 || strings.Count(log.String(), "level=WARN") != 1 || !strings.Contains(log.String(), "file="+path.Base(last)+" bytes=") {
+			t.Fatalf("%s: corrupt %d, %s", what, b.Corrupt(), log.String())
+		}
+	}
+}
+
+// TestSegmentOfAnotherKeyIsRefused: an intact segment that the key from the
+// credentials does not open stops the buffer, also when others open: the right
+// key exists somewhere, and the file must not be thrown away.
+func TestSegmentOfAnotherKeyIsRefused(t *testing.T) {
+	d, names := segments(t)
+	other := powerloss.New()
+	o := options(other, &bytes.Buffer{})
+	o.Key = bytes.Repeat([]byte{8}, KeySize)
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 45)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		good := d.Files()[name]
+		d.Put(name, other.Files()[name])
+		before := d.Files()
+		if _, err := Open(options(d, &bytes.Buffer{})); !errors.Is(err, errWrongKey) || !strings.Contains(err.Error(), path.Base(name)) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !maps.EqualFunc(before, d.Files(), bytes.Equal) {
+			t.Fatalf("%s: the disk changed", name)
+		}
+		d.Put(name, good)
+	}
+	if b, log := mustOpen(t, d); b.Depth() != 45 || log.Len() != 0 {
+		t.Fatalf("depth %d, %s", b.Depth(), log.String())
+	}
+}
+
+// TestImpossibleNumbers: a file with a number no stream reaches is damage and
+// does not move the numbers on.
+func TestImpossibleNumbers(t *testing.T) {
+	for _, n := range []uint64{maxNumber + 1, 1<<64 - 1} {
+		d, _ := segments(t)
+		d.Put(filepath.Join(dirOnDisk, mainStream, segmentName(n)), []byte("x"))
+		b, _ := mustOpen(t, d)
+		if b.Corrupt() != 1 || b.Depth() != 45 {
+			t.Fatalf("%d: corrupt %d, depth %d", n, b.Corrupt(), b.Depth())
+		}
+		if err := b.Enqueue(ctx, numbered(50, 2)); err != nil {
+			t.Fatal(err)
+		}
+		if got, b, _ := deliverAll(t, d); len(got) != 47 || b.Corrupt() != 0 {
+			t.Fatalf("%d: delivered %v, corrupt %d", n, got, b.Corrupt())
+		}
+	}
+}
+
+// TestPositionBelongsToItsStream: one that was made up, or comes from another
+// stream or owner, is not used, so nothing that waits is taken for delivered.
+func TestPositionBelongsToItsStream(t *testing.T) {
+	d, _ := segments(t)
+	b, _ := mustOpen(t, d)
+	seal := func(h header) []byte {
+		raw, err := sealHeader(b.key.aead, positionText, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	good := header{stream: mainStream, number: 40, epoch: b.epoch, owner: b.owner}
+	place, owner, number := good, good, good
+	place.stream, owner.owner, number.number = "ct", b.epoch, maxNumber+1
+	plain := fsutil.Stamp(positionText, formatNumber)
+	plain = addCRC(append(plain, seal(good)[fsutil.StampSize:headerSize-4]...))
+	plain[len(plain)-5] ^= 1 // the tag, with a right checksum
+	plain = addCRC(plain[:headerSize-4])
+	segment, err := sealHeader(b.key.aead, segmentText, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, c := range map[string]struct {
+		raw   []byte
+		depth int
+	}{
+		"good": {seal(good), 5}, "other stream": {seal(place), 45}, "other owner": {seal(owner), 45},
+		"too high": {seal(number), 45}, "not sealed": {plain, 45}, "header of a segment": {segment, 45},
+	} {
+		d, _ := segments(t)
+		d.Put(filepath.Join(dirOnDisk, mainStream, positionName), c.raw)
+		if b, log := mustOpen(t, d); b.Depth() != c.depth || (log.Len() == 0) != (what == "good") {
+			t.Errorf("%s: depth %d, want %d; %s", what, b.Depth(), c.depth, log.String())
+		}
+	}
+	// With nothing waiting it is not needed, and a new key may be used.
+	d = powerloss.New()
+	b, _ = mustOpen(t, d)
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 1)), drain(b, &core{})); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var log bytes.Buffer
+		o := options(d, &log)
+		o.Key = bytes.Repeat([]byte{8}, KeySize)
+		if b, err = Open(o); err != nil || log.Len() != 0 {
+			t.Fatalf("%v, %s", err, log.String())
+		}
+		if err := b.Enqueue(ctx, numbered(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b.Depth() != 2 {
+		t.Fatalf("depth %d", b.Depth())
+	}
+}
+
+// TestMissingPositionIsReported: delivered observations may be sent again.
+func TestMissingPositionIsReported(t *testing.T) {
+	d, names := segments(t)
+	if err := d.Remove(names[0]); err != nil {
+		t.Fatal(err)
+	}
+	if b, log := mustOpen(t, d); b.Corrupt() != 0 || !strings.Contains(log.String(), "position is missing") {
+		t.Fatalf("corrupt %d, %s", b.Corrupt(), log.String())
+	}
+}
+
+// TestAnotherEpochIsRefused: see TestAnotherOwnerOrKeyIsRefused.
+func TestAnotherEpochIsRefused(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	b.epoch[0] ^= 1
+	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(options(d, &bytes.Buffer{})); !errors.Is(err, ErrOtherOwner) {
+		t.Fatal(err)
+	}
+}
+
+// TestNoncesDiffer: with a repeated nonce, AES-GCM protects nothing. The same
+// observation is written over and over, with restarts.
+func TestNoncesDiffer(t *testing.T) {
+	d, seen, n := powerloss.New(), map[string]bool{}, 0
+	note := func(b []byte) { seen[string(b[:nonceSize])] = true; n++ }
+	for range 4 {
+		b, _ := mustOpen(t, d)
+		for range 5 {
+			if err := b.Enqueue(ctx, append(numbered(0, 1), numbered(0, 1)...)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := b.ack(b.acked + 1); err != nil {
+			t.Fatal(err)
+		}
+		note(d.Files()[path.Join(dirOnDisk, mainStream, positionName)][fieldsSize:])
+	}
+	for name, raw := range d.Files() {
+		if !strings.HasSuffix(name, segmentSuffix) {
+			continue
+		}
+		note(raw[fieldsSize:])
+		for off := int64(headerSize); off < int64(len(raw)); {
+			size, _, _, err := frame(bytes.NewReader(raw), off, int64(len(raw)))
+			if err != nil || size == 0 {
+				t.Fatal(size, err)
+			}
+			note(raw[off+frameSize:])
+			off += frameSize + size
+		}
+	}
+	if n < 40 || len(seen) != n || seen[string(make([]byte, nonceSize))] {
+		t.Fatalf("%d different nonces of %d", len(seen), n)
+	}
+}
+
+// TestSetAsideIsDurable: after a power loss the file is there, and only there.
+func TestSetAsideIsDurable(t *testing.T) {
+	d, names := segments(t)
+	raw := d.Files()[names[1]]
+	raw[100] ^= 1
+	d.Put(names[1], raw)
+	mustOpen(t, d)
+	for seed := range uint64(50) {
+		n := 0
+		for name, content := range d.After(rand.New(rand.NewPCG(1, seed))).Files() { //nolint:gosec // reproducible on purpose
+			if bytes.Equal(content, raw) {
+				n++
+				if !strings.Contains(name, unreadableDir) {
+					t.Fatalf("seed %d: still at %s", seed, name)
+				}
+			}
+		}
+		if n != 1 {
+			t.Fatalf("seed %d: %d files", seed, n)
+		}
+	}
+}
+
+// TestDirectoriesOnDisk runs on the real file system: new directories are
+// private, and a link or anything but a regular file is refused, with nothing
+// changed and without waiting for it.
+func TestDirectoriesOnDisk(t *testing.T) {
+	base := t.TempDir()
+	o := Options{Dir: filepath.Join(base, "a", "buffer"), Key: bytes.Repeat([]byte{7}, KeySize)}
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(o.Dir, mainStream)
+	for _, dir := range []string{filepath.Dir(o.Dir), o.Dir, main} {
+		if fi, err := os.Stat(dir); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v, %v", dir, fi, err)
+		}
+	}
+	refused := func(name, why string) {
+		t.Helper()
+		if _, err := Open(o); err == nil || !strings.Contains(err.Error(), name+" is "+why) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, name := range []string{mainStream, mainStream + heldSuffix, "ct", unreadableDir} {
+		p := filepath.Join(o.Dir, name)
+		elsewhere := filepath.Join(base, "elsewhere-"+name)
+		if name == mainStream {
+			err = os.Rename(p, elsewhere)
+		} else {
+			err = os.Mkdir(elsewhere, 0o700)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, p); err != nil {
+			t.Skip("no links here: ", err)
+		}
+		refused(p, "a link")
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if name == mainStream {
+			if err := os.Rename(elsewhere, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range []string{segmentName(9), positionName} {
+		p := filepath.Join(main, name)
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		refused(p, "not a regular file")
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err = Open(o); err != nil || b.Depth() != 3 {
+		t.Fatalf("afterwards: %v", err)
+	}
+}
+
+// TestLossCountsOnce: damage is reported at one start, not at all of them, and
+// does not take up the buffer once everything else is delivered.
+func TestLossCountsOnce(t *testing.T) {
+	for _, damaged := range [][]int{{0, 1, 2}, {0}, {1}, {2}} {
+		d := powerloss.New()
+		b, _ := mustOpen(t, d)
+		if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+			t.Fatal(err)
+		}
+		for name, raw := range d.Files() {
+			for _, i := range damaged {
+				raw[b.pending[i].off+nonceSize] ^= 1
+			}
+			d.Put(name, raw)
+		}
+		got, b, _ := deliverAll(t, d)
+		if len(got) != 3-len(damaged) || b.Corrupt() != len(damaged) || b.used != [2]int64{} {
+			t.Fatalf("%v: delivered %v, corrupt %d, %v bytes", damaged, got, b.Corrupt(), b.used)
+		}
+		if b, _ = mustOpen(t, d); b.Corrupt() != 0 {
+			t.Fatalf("%v: %d counted again", damaged, b.Corrupt())
+		}
+	}
+}
+
+// TestLossBeforeALostEnd: the numbers go on after a segment that was set aside,
+// so what is missing or unreadable before the last one is counted too.
+func TestLossBeforeALostEnd(t *testing.T) {
+	d, names := segments(t)
+	n := len(names)
+	missing, _ := segmentNumber(path.Base(names[n-2]))
+	last, _ := segmentNumber(path.Base(names[n-1]))
+	if err := d.Remove(names[n-2]); err != nil {
+		t.Fatal(err)
+	}
+	d.Put(names[n-1], []byte("x"))
+	b, _ := mustOpen(t, d)
+	if want := int(last - missing + 1); b.Corrupt() != want { //nolint:gosec // small
+		t.Fatalf("corrupt %d, want %d", b.Corrupt(), want)
+	}
+	d, _ = segments(t)
+	for _, name := range names {
+		d.Put(name, []byte("x"))
+	}
+	if b, _ = mustOpen(t, d); b.Corrupt() != int(last) || b.next != last { //nolint:gosec // small
+		t.Fatalf("corrupt %d, next %d; the last segment began with %d", b.Corrupt(), b.next, last)
+	}
+}
+
+// TestSpaceAfterAFailedCall: a call that filled a segment and failed in the
+// next one leaves nothing that is counted after everything is delivered.
+func TestSpaceAfterAFailedCall(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	d.Hook = func(op, _ string) error {
+		if op == "create" {
+			return syscall.ENOSPC
+		}
+		return nil
+	}
+	if err := b.Enqueue(ctx, numbered(100, 14)); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatal(err)
+	}
+	d.Hook = nil
+	c := &core{}
+	if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0}) || b.used != [2]int64{} {
+		t.Fatalf("%v, delivered %v, %v bytes", err, c.got, b.used)
+	}
+}
+
+// TestLengthOfARecord: one no record can have is damage, also when its checksum
+// is right and the file ends before.
+func TestLengthOfARecord(t *testing.T) {
+	const smallest = nonceSize + tagSize
+	for length, broken := range map[uint32]bool{0: true, smallest - 1: true, smallest: false, maxRecord: false, maxRecord + 1: true, 1<<32 - 1: true} {
+		raw := append(addCRC(binary.BigEndian.AppendUint32(nil, length)), bytes.Repeat([]byte{1}, 2*smallest)...)
+		n, _, bad, err := frame(bytes.NewReader(raw), 0, int64(len(raw)))
+		if err != nil || bad != broken || !broken && n != int64(length) {
+			t.Errorf("%d: %d, broken %t, %v", length, n, bad, err)
+		}
 	}
 }

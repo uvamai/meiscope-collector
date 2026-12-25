@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +35,10 @@ import (
 // header, so no record can be moved, not within its segment either.
 //
 // The checksums tell damage from a wrong key; the key protects against changes.
+//
+// The position file is a header alone, with a text of its own and the last
+// delivered record as the number. So it is bound to its stream and owner too;
+// an older copy of itself is all that can be put in its place.
 const (
 	segmentText   = "MSCPSEGM"
 	positionText  = "MSCPPOSN"
@@ -49,7 +52,10 @@ const (
 	headerSize    = fieldsSize + nonceSize + tagSize + 4
 	frameSize     = 8
 	recordExtra   = frameSize + nonceSize + tagSize
-	positionSize  = fsutil.StampSize + 8 + 4
+	// maxNumber leaves room to count on; no stream gets there.
+	maxNumber = 1 << 62
+	// maxFile is more than a segment can have: one record of the largest size.
+	maxFile = 2 * maxRecord
 )
 
 var errWrongKey = errors.New("not encrypted with this key")
@@ -81,9 +87,9 @@ func checkCRC(b []byte) bool {
 	return binary.BigEndian.Uint32(b[n:]) == crc32.ChecksumIEEE(b[:n])
 }
 
-func sealHeader(aead cipher.AEAD, h header) ([]byte, error) {
+func sealHeader(aead cipher.AEAD, text string, h header) ([]byte, error) {
 	b := make([]byte, 0, headerSize)
-	b = append(b, fsutil.Stamp(segmentText, formatNumber)...)
+	b = append(b, fsutil.Stamp(text, formatNumber)...)
 	b = append(b, h.stream...)
 	b = append(b, make([]byte, maxStreamName-len(h.stream))...)
 	b = binary.BigEndian.AppendUint64(b, h.number)
@@ -99,11 +105,11 @@ func sealHeader(aead cipher.AEAD, h header) ([]byte, error) {
 }
 
 // openHeader returns fsutil.ErrUnsupported, fsutil.ErrDamaged or errWrongKey
-// when b is not the header of a readable segment. With errWrongKey, which is
-// also for a key that is not in keys, the header is what the file says.
-func openHeader(keys map[uint32]key, b []byte) (header, error) {
+// when b is not the header of a readable file. With errWrongKey, which is also
+// for a key that is not in keys, the header is what the file says.
+func openHeader(keys map[uint32]key, text string, b []byte) (header, error) {
 	var h header
-	if err := fsutil.CheckStamp(b, segmentText, formatNumber); err != nil {
+	if err := fsutil.CheckStamp(b, text, formatNumber); err != nil {
 		return h, err
 	}
 	if len(b) < headerSize || !checkCRC(b[:headerSize]) {
@@ -210,20 +216,4 @@ func unfinished(f io.ReaderAt, off, end, size int64) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// readPosition returns the last delivered sequence number.
-func readPosition(b []byte) (uint64, error) {
-	if err := fsutil.CheckStamp(b, positionText, formatNumber); err != nil {
-		return 0, err
-	}
-	if len(b) != positionSize || !checkCRC(b) {
-		return 0, fsutil.ErrDamaged
-	}
-	return binary.BigEndian.Uint64(b[fsutil.StampSize:]), nil
-}
-
-func writePosition(fsys fsutil.FS, dir string, seq uint64) error {
-	b := binary.BigEndian.AppendUint64(fsutil.Stamp(positionText, formatNumber), seq)
-	return fsutil.Replace(fsys, filepath.Join(dir, positionName), addCRC(b))
 }
