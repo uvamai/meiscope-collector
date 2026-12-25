@@ -71,7 +71,11 @@ honouring `Retry-After` up to five minutes. Default rates: 5 calls a second
 
 With a switch off, those observations are counted as
 `skipped_feature_disabled`, a warning names the switch, and the cursor is
-not advanced. The vendored contract 0.10.1 cannot carry an App Service or App
+not advanced. If the core's own switch for store observations is still off, it
+rejects Defender's. With `MEISCOPE_BUFFER_DIR` the collector keeps those without a
+time limit; without it, it keeps none and reads Defender again. Either way they
+are sent once the core's switch is on ([adapters.md](adapters.md), "When the core
+has store and file observations switched off"). The vendored contract 0.10.1 cannot carry an App Service or App
 Gateway host name as a `host_port_sni` target: adapter evidence is required
 with method `adapter` and is allowed only with store and file targets, so
 bindings travel as `adapter.bindings` of the cloud resource instead.

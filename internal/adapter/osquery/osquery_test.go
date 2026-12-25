@@ -89,8 +89,20 @@ func submitAll(t *testing.T, obs []submit.Observation) {
 	if err != nil {
 		t.Fatalf("%v; core errors %v", err, core.Errors())
 	}
-	if res.Accepted != len(obs) || len(res.Rejected) != 0 {
-		t.Fatalf("accepted %d of %d, rejected %+v", res.Accepted, len(obs), res.Rejected)
+	// osquery on Windows lists some certificates of a store more than once. The
+	// core stores one of them; all others must be the same to the last byte, or
+	// something the adapter read would be missing at the core.
+	distinct := map[string]bool{}
+	for _, o := range obs {
+		b, err := json.Marshal(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		distinct[string(b)] = true
+	}
+	if res.Accepted != len(distinct) || res.Duplicates != len(obs)-len(distinct) || len(res.Rejected) != 0 {
+		t.Fatalf("accepted %d and %d duplicates of %d observations, %d of them distinct; rejected %+v",
+			res.Accepted, res.Duplicates, len(obs), len(distinct), res.Rejected)
 	}
 }
 

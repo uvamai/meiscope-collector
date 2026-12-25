@@ -132,6 +132,10 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
+      - name: licence files
+        run: |
+          sh scripts/licence-check.test.sh
+          sh scripts/licence-check.sh
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -162,6 +166,16 @@ jobs:
               --provenance=false --sbom=false -t "meiscope-collector:pr-$arch" .
           done
           docker run --rm meiscope-collector:pr-amd64 version
+      - name: The licence files are in the image
+        run: |
+          for arch in amd64 arm64; do
+            c="$(docker create --platform "linux/$arch" "meiscope-collector:pr-$arch")"
+            for f in LICENSE NOTICE THIRD-PARTY-NOTICES; do
+              docker cp "$c:/usr/share/doc/meiscope-collector/$f" "$RUNNER_TEMP/$arch-$f"
+              cmp "$f" "$RUNNER_TEMP/$arch-$f"
+            done
+            docker rm "$c"
+          done
 
   gitleaks:
     name: gitleaks

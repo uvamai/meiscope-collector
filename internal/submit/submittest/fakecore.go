@@ -2,8 +2,10 @@ package submittest
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +13,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 )
+
+// LocalStoreDisabledMessage is, word for word, what the core answers (with
+// code invalid_target) for a local-store observation while its own switch
+// for them is off. The contract fixes only the start, up to the colon.
+const LocalStoreDisabledMessage = "local_store_disabled: this core does not accept store or file targets or adapter evidence yet"
 
 // SpecPath returns the path of the vendored api/collector.yaml.
 //
@@ -41,7 +49,8 @@ func ProposedSpecPath() string {
 // Core is a fake core. Each observations request must be gzip JSON that
 // validates as an ObservationBatch; an invalid request gets 400 and is
 // recorded in Errors. Observations that break a rule the contract states in
-// prose (see rejection) are answered in rejected, as the core does.
+// prose (see rejection) are answered in rejected, as the core does, and one
+// it has stored already is counted as a duplicate (see identity).
 // GET /collector/v1/owned-domains answers with the domains of SetDomains.
 type Core struct {
 	*httptest.Server
@@ -54,6 +63,11 @@ type Core struct {
 	forced   []int
 	codes    []string
 	domains  []string
+	// localStoreOff is the core's switch for local-store observations.
+	localStoreOff bool
+	stored        map[string]bool
+	accepted      []json.RawMessage
+	duplicates    int
 }
 
 // Rejection is an observation the fake core refused (schema Rejection).
@@ -86,7 +100,7 @@ func NewCoreWithSpec(path string) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Core{spec: spec}
+	c := &Core{spec: spec, stored: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /collector/v1/observations", c.handle)
 	mux.HandleFunc("GET /collector/v1/owned-domains", c.handleDomains)
@@ -109,6 +123,14 @@ func (c *Core) RejectNext(codes ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.codes = append(c.codes, codes...)
+}
+
+// SetLocalStore turns the core's switch for local-store observations (store
+// and file targets, adapter evidence) on or off; a new fake core has it on.
+func (c *Core) SetLocalStore(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.localStoreOff = !on
 }
 
 // SetDomains sets the owned domains GET /collector/v1/owned-domains returns.
@@ -188,30 +210,48 @@ func (c *Core) handle(w http.ResponseWriter, r *http.Request) {
 	var batch struct {
 		Observations []observation `json:"observations"`
 	}
+	var raws struct {
+		Observations []json.RawMessage `json:"observations"`
+	}
 	if err := json.Unmarshal(body, &batch); err != nil {
 		fail(err.Error())
 		return
 	}
+	if err := json.Unmarshal(body, &raws); err != nil {
+		fail(err.Error())
+		return
+	}
 	rejected := []Rejection{}
+	accepted, duplicates := 0, 0
 	c.mu.Lock()
 	for i, o := range batch.Observations {
 		if code, msg := rejection(o); code != "" {
 			rejected = append(rejected, Rejection{Index: i, Code: code, Message: msg})
+		} else if c.localStoreOff && localStore(o) {
+			rejected = append(rejected, Rejection{Index: i, Code: "invalid_target", Message: LocalStoreDisabledMessage})
 		} else if len(c.codes) > 0 {
 			rejected = append(rejected, Rejection{Index: i, Code: c.codes[0], Message: "rejected by the test"})
 			c.codes = c.codes[1:]
+		} else if k := identity(o); c.stored[k] {
+			duplicates++
+		} else {
+			accepted++
+			c.stored[k] = true
+			c.accepted = append(c.accepted, raws.Observations[i])
 		}
 	}
+	c.duplicates += duplicates
 	c.batches = append(c.batches, body)
 	c.rejected = append(c.rejected, rejected...)
 	c.mu.Unlock()
-	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(batch.Observations) - len(rejected), "duplicates": 0, "rejected": rejected})
+	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": accepted, "duplicates": duplicates, "rejected": rejected})
 }
 
 // observation holds the fields the prose rules of collector.yaml refer to.
 type observation struct {
 	Target struct {
 		Kind  string `json:"kind"`
+		Host  string `json:"host"`
 		SNI   string `json:"sni"`
 		Port  int    `json:"port"`
 		Store string `json:"store"`
@@ -220,16 +260,40 @@ type observation struct {
 		Provider   string `json:"provider"`
 		ResourceID string `json:"resource_id"`
 	} `json:"target"`
-	Method      string   `json:"method"`
-	Outcome     string   `json:"outcome"`
-	ServedChain []string `json:"served_chain"`
+	Method      string    `json:"method"`
+	ObservedAt  time.Time `json:"observed_at"`
+	Outcome     string    `json:"outcome"`
+	ServedChain []string  `json:"served_chain"`
 	CTEntry     *struct {
 		LogID string `json:"log_id"`
 	} `json:"ct_entry"`
 	Adapter *struct {
-		Certificate *struct{} `json:"certificate"`
-		File        *struct{} `json:"file"`
+		Certificate *struct {
+			SHA1 string `json:"sha1"`
+		} `json:"certificate"`
+		File *struct{} `json:"file"`
 	} `json:"adapter"`
+}
+
+// localStore reports whether o is a local-store observation of contract
+// 0.9.0, which the core refuses while its switch for them is off.
+func localStore(o observation) bool {
+	return o.Adapter != nil || o.Target.Kind == "store" || o.Target.Kind == "file"
+}
+
+// identity is what makes two observations the same one to the core
+// (POST /observations: "the same target, method and observed_at"). As at
+// the core, a target in a certificate store or CT log is one certificate of it.
+func identity(o observation) string {
+	cert := ""
+	if o.Target.Kind == "store" || o.Target.Kind == "ct_log" {
+		if len(o.ServedChain) > 0 {
+			cert = fmt.Sprintf("%x", sha256.Sum256([]byte(o.ServedChain[0])))
+		} else if o.Adapter != nil && o.Adapter.Certificate != nil {
+			cert = o.Adapter.Certificate.SHA1
+		}
+	}
+	return fmt.Sprintf("%q %s %s %s", fmt.Sprint(o.Target), cert, o.Method, o.ObservedAt.UTC().Format(time.RFC3339Nano))
 }
 
 // rejection applies the rules collector.yaml states in its descriptions
@@ -295,6 +359,21 @@ func (c *Core) Rejected() []Rejection {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]Rejection(nil), c.rejected...)
+}
+
+// Accepted returns the observations the fake core stored, each once, in the
+// order they arrived.
+func (c *Core) Accepted() []json.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]json.RawMessage(nil), c.accepted...)
+}
+
+// Duplicates returns how many observations arrived that were stored already.
+func (c *Core) Duplicates() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.duplicates
 }
 
 // Batches returns the decompressed bodies of the accepted batches.

@@ -36,8 +36,8 @@ info:
     No schema in this file may carry private-key material (NFR-SEC-002):
     observations carry certificates, never keys.
   license:
-    name: Apache-2.0
-    identifier: Apache-2.0
+    name: Meiscope Collector Licence 1.0
+    identifier: LicenseRef-Meiscope-Collector-1.0
 servers:
   - url: /collector/v1
 tags:

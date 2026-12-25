@@ -21,8 +21,8 @@ meiscope-collector repository, you agree to the following.
    rights to your work, you have permission to contribute on its behalf.
 4. **No obligation.** UVAMAI is not required to use your contribution. You
    provide it "as is", without warranties of any kind.
-5. **Outbound licence.** Contributions are distributed to the public under
-   the Apache License 2.0.
+5. **Outbound licence.** UVAMAI decides under which licence it distributes
+   your contribution, today the Meiscope Collector Licence (LICENSE).
 
 ## How to sign
 
