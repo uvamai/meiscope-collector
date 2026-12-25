@@ -15,8 +15,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
 
-// The private-key guard below mirrors the core's NFR-SEC-002 CI guard
-// (internal/schema/privatekey.go in the core): no schema property name,
+// The private-key guard below mirrors the core's CI guard: no schema property name,
 // pattern, example or enum may look like private-key material.
 var (
 	keyPropertyName = regexp.MustCompile(`(?i)(private[_-]?key|priv[_-]?key|pem[_-]?key|key[_-]?pem|pkcs[_-]?8|pkcs[_-]?12|^pfx$|^p12$|pfx[_-]?(data|blob|file|bytes)|passw|secret|keystore[_-]?pass|alias)`)

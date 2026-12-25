@@ -13,7 +13,7 @@ import (
 // file that was checked and read: nothing is written or removed.
 var errTokenFileChanged = errors.New("the token file was replaced after it was read; nothing was wiped")
 
-// tokenFile is a --token-file that passed the checks (AC-G3-13). The checked
+// tokenFile is a --token-file that passed the checks. The checked
 // handle stays open from the read to the wipe, so its inode cannot be reused
 // and the wipe can prove it is writing to the same file.
 type tokenFile struct {

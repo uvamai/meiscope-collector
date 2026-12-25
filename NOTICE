@@ -22,7 +22,7 @@ The following third-party components are linked into the collector:
   - certificate-transparency-go (github.com/google/certificate-transparency-go)
     Copyright 2016 Google LLC. All Rights Reserved.
     Licensed under the Apache License, Version 2.0.
-    Used by the Certificate Transparency poller (WP0.4).
+    Used by the Certificate Transparency poller.
 
   - Go Protocol Buffers (google.golang.org/protobuf), a dependency of
     certificate-transparency-go/client
@@ -37,7 +37,7 @@ The following third-party components are linked into the collector:
   - age (filippo.io/age) v1.3.2
     Copyright 2019 The age Authors; Copyright 2019 Google LLC.
     Licensed under the BSD 3-Clause License.
-    Used for the age-encrypted credential file (WP1.1).
+    Used for the age-encrypted credential file.
 
   - HPKE for Go (filippo.io/hpke) v0.4.0, a dependency of age
     Copyright 2009 The Go Authors.
@@ -52,15 +52,3 @@ Used in tests only (not linked into the binary):
   - yaml.v3 (gopkg.in/yaml.v3)
     Copyright 2011-2016 Canonical Ltd.; portions Copyright (c) 2006-2010 Kirill Simonov.
     Licensed under the MIT License and the Apache License, Version 2.0.
-
-The following components are planned dependencies (work package WP0.3). They
-are NOT imported yet; this list is kept so their notices are carried from the
-first release that includes them:
-
-  - tlsx (github.com/projectdiscovery/tlsx)
-    Copyright (c) 2022 ProjectDiscovery
-    Licensed under the MIT License.
-
-  - naabu (github.com/projectdiscovery/naabu/v2)
-    Copyright (c) 2021 ProjectDiscovery, Inc.
-    Licensed under the MIT License.

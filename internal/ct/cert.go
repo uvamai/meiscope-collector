@@ -83,7 +83,7 @@ type parsedCert struct {
 }
 
 // parseCert parses a certificate or precertificate leniently (CT holds
-// certificates that crypto/x509 rejects; design review finding 25) and
+// certificates that crypto/x509 rejects) and
 // returns its DNS names (SAN dNSName and CN) and serial.
 func parseCert(der []byte) (parsedCert, error) {
 	c, err := ctx509.ParseCertificate(der)
@@ -116,7 +116,7 @@ func msToTime(ms uint64) time.Time {
 }
 
 // fingerprint is the lowercase hex SHA-256 of a DER certificate: the dedupe
-// key (FR-DISC-020).
+// key.
 func fingerprint(der []byte) string {
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:])

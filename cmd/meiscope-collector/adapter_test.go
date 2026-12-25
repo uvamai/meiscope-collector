@@ -123,7 +123,7 @@ func TestLoadAdapterConfigs(t *testing.T) {
 	}
 }
 
-// TestFixturesHoldNoSecrets is the credential leak test (WP1.1): no
+// TestFixturesHoldNoSecrets is the credential leak test: no
 // fixture, pack or configuration example under the adapter test data
 // contains key material or tokens.
 func TestFixturesHoldNoSecrets(t *testing.T) {

@@ -171,7 +171,7 @@ func TestEnrolRefusedWhenDeviceDiffers(t *testing.T) {
 	}
 }
 
-// AC-G3-14: a 307/308 is not followed; the second host never sees a request.
+// A 307/308 is not followed; the second host never sees a request.
 func TestEnrolDoesNotFollowRedirects(t *testing.T) {
 	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {
 		var second atomic.Int32
@@ -195,7 +195,7 @@ func TestEnrolDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
-// AC-G3-14: a redirect to the same host (another path) is refused too; the
+// A redirect to the same host (another path) is refused too; the
 // core sees exactly one request and the body is never re-sent.
 func TestEnrolDoesNotFollowSameHostRedirect(t *testing.T) {
 	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {

@@ -11,8 +11,7 @@ import (
 )
 
 // within runs fn and fails the test if it has not returned after d: a FIFO
-// opened without O_NONBLOCK would block forever (F11, collector #28
-// Sentinel Low-4).
+// opened without O_NONBLOCK would block forever.
 func within(t *testing.T, d time.Duration, fn func() error) error {
 	t.Helper()
 	done := make(chan error, 1)

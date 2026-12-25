@@ -116,7 +116,7 @@ type booking struct {
 
 // release gives back a reservation whose connection never started (the
 // wait was cancelled, or a pause or the window closed meanwhile), so the
-// next target in the network does not wait for an unused slot (S-25). Only
+// next target in the network does not wait for an unused slot. Only
 // the latest booking is given back: rewinding past a later booking would
 // let two starts share a slot and exceed the rate.
 func (p *pacer) release(a netip.Addr, b booking) {

@@ -1,5 +1,4 @@
-// Package egress builds the collector's outbound HTTP transport
-// (FR-DISC-033): HTTPS through a forward proxy with CONNECT, from explicit
+// Package egress builds the collector's outbound HTTP transport: HTTPS through a forward proxy with CONNECT, from explicit
 // configuration or the standard environment variables, with an optional
 // extra CA bundle (for a TLS-inspecting proxy or a private core CA).
 //
@@ -66,7 +65,7 @@ type Options struct {
 	// nil uses http.ProxyFromEnvironment.
 	EnvProxy func(*http.Request) (*url.URL, error)
 	// PinnedOnly trusts the CA bundle and nothing else: the system roots are
-	// not added, and no bundle is an error (AC-G3-14). The bundle is the
+	// not added, and no bundle is an error. The bundle is the
 	// file in Config.CABundle, or PinnedPEM when that is empty.
 	PinnedOnly bool
 	// PinnedPEM is the bundle for PinnedOnly when Config.CABundle is empty

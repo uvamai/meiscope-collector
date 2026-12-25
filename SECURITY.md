@@ -44,17 +44,22 @@ the code-signing certificate exists.
   identity they refuse to submit, and a state directory that cannot be read
   is an error, never "not enrolled". Submitting without an identity exists
   only in development builds (`-tags devcredentials`).
-- Private keys never leave the host; credentials come from the customer's
-  vault (WP3.4) or the collector's age-encrypted credential file, and are
-  never written to disk in clear text, logs or observations.
+- Private keys never leave the host. Credentials come from the collector's
+  age-encrypted credential file. The collector does not write them to disk in
+  clear text, to logs or to observations. The key of the collector's own
+  certificate, and the key that opens the encrypted file, are separate files
+  on the same host that only the collector and root can read. Encryption
+  therefore protects a copied credential file, not a host that is taken over.
 - Probes never authenticate to a target.
 - Adapters read data from systems the customer already runs; they never scan
   networks or connect to arbitrary hosts. Observations carry public
-  certificate data and file metadata (path, size, times, owner, mode,
-  SHA-256) only, never private keys, keystore passwords or key-alias
-  secrets. Keystore containers (.p12, .pfx, .jks, .kdb) are reported as
-  `keystore_not_parsed` and never opened; the collector never guesses,
-  defaults or brute-forces a password.
+  certificate data, where it was found (including the Windows user ID for a
+  user's own store), file details (path, size, modification time, owner,
+  mode, SHA-256), and whether a private key is present. For Entra ID they
+  can carry the ID and expiry date of an app password. They never carry
+  private keys, passwords or key-alias secrets. Keystore containers (.p12,
+  .pfx, .jks, .kdb) are reported as `keystore_not_parsed` and never opened;
+  the collector never guesses, defaults or brute-forces a password.
 - The environment-variable credential source exists only in development
   builds (`-tags devcredentials`); release builds refuse to start when
   `MEISCOPE_DEV_CREDENTIAL_*` is set.
@@ -62,5 +67,7 @@ the code-signing certificate exists.
   a configured private address, requires a bearer token, limits requests to
   1 MiB and a rate, and treats pushed content as untrusted data (see
   docs/install.md). It expects a customer-controlled TLS terminator in front.
-- The local observation buffer is encrypted (AES-256-GCM) and bounded to 72
-  hours and a size limit.
+- The local buffer for adapter observations, when switched on, is encrypted
+  (AES-256-GCM) and limited in size. Observations that wait there for the
+  core expire after 72 hours; observations of a kind the core has switched
+  off are kept until its switch is on.

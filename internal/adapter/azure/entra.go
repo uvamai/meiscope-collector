@@ -48,7 +48,7 @@ func init() {
 
 // Entra reads the certificate credentials (keyCredentials) of Entra ID
 // application registrations, and the expiry of their password credentials
-// without any value (FR-DISC-026), through the Microsoft Graph delta query.
+// without any value, through the Microsoft Graph delta query.
 // Permission: Microsoft Graph application permission Application.Read.All.
 type Entra struct{ base }
 

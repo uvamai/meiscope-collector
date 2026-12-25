@@ -33,7 +33,7 @@ func init() {
 }
 
 // AppService reads Microsoft.Web certificates and the web apps' SSL
-// host-name bindings (FR-DISC-025). Permission: Reader on the
+// host-name bindings. Permission: Reader on the
 // subscriptions (Microsoft.Web/certificates/read, Microsoft.Web/sites/read).
 type AppService struct{ base }
 
