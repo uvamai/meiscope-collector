@@ -18,7 +18,7 @@ import (
 // while Reload reads. identity.pem is read first, so Reload finds either the
 // old certificate, which it does not take, or the new one with everything
 // that was written before it: never the new certificate with an old CA bundle
-// or a scope-signing key that the core has retired (Sentinel C44-E1). A FIFO
+// or a scope-signing key that the core has retired. A FIFO
 // in place of one of the other files holds Reload at that file.
 func TestReloadDuringARenewalNeverMixesOldAndNew(t *testing.T) {
 	const url = "https://core.example"

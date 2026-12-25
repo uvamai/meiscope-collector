@@ -2,8 +2,8 @@
 
 An adapter reads certificate data from a system the customer already runs
 (osquery or Fleet, a cloud API, a scanner export) and maps it to observations
-with `method: adapter`. Adapters implement ADR-0016: leverage what is
-deployed instead of adding an endpoint agent.
+with `method: adapter`. Adapters use what is already deployed instead of
+adding an endpoint agent.
 
 Rules for every adapter:
 
@@ -168,8 +168,8 @@ when the core answers 401 or its own has expired (docs/install.md).
 | `MEISCOPE_ADAPTER_STATE_FILE` | where adapter cursors are kept |
 | `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `MEISCOPE_CA_BUNDLE` | egress (below) |
 
-The command is a minimal local runner. Scheduling from signed jobs arrives
-with the job loop (WP0.3).
+The command is a local runner. Start it from a scheduler at the interval you
+need, or let it repeat with `--every`.
 
 ## Local buffer
 
@@ -188,8 +188,7 @@ write resends one batch, which the core counts as duplicates. Observations the
 core rejects individually are acknowledged, since resending cannot succeed, with
 one exception, described next.
 Each cycle logs `collector heartbeat` with `buffer_depth`, `buffer_held` and
-`buffer_expired`; the version is in every log line (the core heartbeat endpoint
-arrives with WP0.3).
+`buffer_expired`; the version is in every log line.
 
 ### Damaged files, other versions and a new key
 

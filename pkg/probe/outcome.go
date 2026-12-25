@@ -35,7 +35,7 @@ func (e *PhaseError) Error() string {
 
 func (e *PhaseError) Unwrap() error { return e.Err }
 
-// Outcomes of one probe attempt (D1). A scanner reports every attempt with
+// Outcomes of one probe attempt. A scanner reports every attempt with
 // its outcome so that an endpoint that stops answering is noticed.
 const (
 	OutcomeOK              = "ok"               // a certificate chain was captured

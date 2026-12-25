@@ -19,7 +19,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
-// FileSource reads credentials from an age-encrypted file (ADR-0009: the
+// FileSource reads credentials from an age-encrypted file (the
 // secret stays with the customer; nothing outside this package can read a
 // value). The file holds one JSON object {"reference": "value"} encrypted to
 // the X25519 recipient of the collector's own identity file (the collector's
@@ -30,7 +30,7 @@ import (
 // command). The identity file protects the credential file only against
 // copies of the credential file taken without the identity file; protect the
 // identity file with file permissions and, where the platform allows, a
-// hardware-backed or vault-backed source (WP3.4).
+// hardware-backed or vault-backed source.
 type FileSource struct {
 	// Path is the encrypted credential file. Set creates it; reading a file
 	// that does not exist is an error (ErrNoFile).

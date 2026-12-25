@@ -323,7 +323,7 @@ func TestTrackerRefusesReplay(t *testing.T) {
 	}
 }
 
-// FS-2: a failed durable write must not be masked by a later call at the
+// A failed durable write must not be masked by a later call at the
 // same version silently succeeding without ever retrying the persist, or a
 // crash after that call would leave the on-disk tracker stale (reopening
 // the replay window) even though the scope kept running from memory.

@@ -13,7 +13,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
-// startClock is a fake clock for pacing tests (S-25). Now stays at t0, so
+// startClock is a fake clock for pacing tests. Now stays at t0, so
 // every reservation's start is t0 plus the wait the pacer asked for, and
 // Sleep records that start. Like clock.System, a sleep that would outlast
 // the context's real deadline fails with the context's error instead of
@@ -47,7 +47,7 @@ func (c *startClock) sortedStarts() []time.Time {
 	return s
 }
 
-// The CAT-01 failure (S-25): 20 endpoints in one /24 at the default policy
+// The failure this guards against: 20 endpoints in one /24 at the default policy
 // (1 start per second, burst 1, 5 s timeout) with 16 workers. Pacing must
 // not run inside the connect timeout: every target is attempted, none is
 // "not run", and the connection starts are at least 1 s apart.

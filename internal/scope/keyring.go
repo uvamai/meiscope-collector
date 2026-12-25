@@ -119,7 +119,7 @@ func (t *Tracker) Accept(sc *Scope, payload []byte) error {
 		}
 	}
 	// t.seen is only committed once the durable write (if any) has
-	// succeeded (FS-2): committing it first let a write failure be masked
+	// succeeded: committing it first let a write failure be masked
 	// forever, because the next call at the same version short-circuited
 	// above and never retried the persist, leaving the on-disk file stale
 	// across a restart while every in-process check kept accepting it.

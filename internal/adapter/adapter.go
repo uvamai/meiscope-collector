@@ -1,6 +1,5 @@
-// Package adapter is the framework for read-only adapters (FR-DISC-022): an
-// adapter reads certificate data from a system the customer already runs
-// (ADR-0016) and maps it to observations with method adapter. Adapters never
+// Package adapter is the framework for read-only adapters: an
+// adapter reads certificate data from a system the customer already runs and maps it to observations with method adapter. Adapters never
 // scan networks or connect to hosts other than the system they are
 // configured to read.
 //
@@ -71,7 +70,7 @@ type Adapter interface {
 type Env struct {
 	// HTTP is the client for adapter API calls (proxy-aware, see egress).
 	HTTP *http.Client
-	// Creds resolves credential references just in time (ADR-0009).
+	// Creds resolves credential references just in time.
 	Creds credential.Source
 	Clock clock.Clock
 	Log   *slog.Logger

@@ -54,7 +54,7 @@ func init() {
 	})
 }
 
-// KeyVault reads the certificates of Key Vaults (FR-DISC-024).
+// KeyVault reads the certificates of Key Vaults.
 //
 // Permissions: certificates/list and certificates/get; with include_pem_pfx_entries
 // (default true) also secrets/list, and with read_pem_entries (default
@@ -385,7 +385,7 @@ func (a *KeyVault) pemSecret(ctx context.Context, c *client, id string) (*submit
 // (json.Unmarshal into a Go string): a Go string is immutable and cannot be
 // scrubbed, so a secret decoded that way would sit on the heap for the rest
 // of the process's life regardless of any clear() done on a later copy of
-// it (FS-8). Nothing here ever holds the secret in a string, not even
+// it. Nothing here ever holds the secret in a string, not even
 // transiently: hex digits of a \uXXXX escape are read and summed as
 // individual bytes, never via strconv on a substring.
 func unquoteJSON(raw json.RawMessage) []byte {

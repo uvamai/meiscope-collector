@@ -59,7 +59,7 @@ var lockWait = 10 * time.Second
 // current together. Reload in another process takes the four files as soon as
 // it sees a later certificate, and only then: a file written after
 // identity.pem could be missed, and a scope-signing key that the core has
-// retired would stay trusted (Sentinel C44-E1 on collector #44).
+// retired would stay trusted.
 var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
 
 // DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
@@ -249,7 +249,7 @@ func openStateDir(dir string, vet func(*os.Root) error) (stateFiles, error) {
 	// read from it and every file is created, handed over and renamed through
 	// it. A directory that another user swaps for a link after this point is
 	// not followed: root keeps writing into the directory it opened, for the
-	// owner it read there (Sentinel P40-4 on collector #40). dir itself may
+	// owner it read there. dir itself may
 	// be a link: systemd makes it one for a dynamic user's state directory.
 	root, err := statedir.OpenRoot(dir, true)
 	if err != nil {

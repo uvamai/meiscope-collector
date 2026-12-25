@@ -1,5 +1,4 @@
-# Release of the public collector from a protected v* tag (cicd-pipeline.md
-# sections 1 and 5, ADR-0015): binaries, nFPM deb/rpm, CycloneDX SBOM, cosign
+# Release of the public collector from a protected v* tag: binaries, nFPM deb/rpm, CycloneDX SBOM, cosign
 # keyless signatures, build provenance, GitHub release, and the container
 # image ghcr.io/uvamai/meiscope-collector (linux/amd64 and linux/arm64,
 # cosign-signed by digest, CycloneDX SBOM attestation).
@@ -37,7 +36,7 @@ jobs:
       - name: Install nFPM
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_VERSION}
       - name: Require the Meiscope CA bundle
-        # Enrol trusts only the CA bundle built into the package (AC-G3-14).
+        # Enrol trusts only the CA bundle built into the package.
         # A release without one would ship a collector that cannot enrol
         # with Meiscope's service: refuse it. The test also checks that the
         # bundle holds CA certificates only and matches its reviewed pin.
@@ -79,7 +78,7 @@ jobs:
         if: vars.AUTHENTICODE_ENABLED != 'true'
         shell: bash
         run: |
-          echo "::warning title=Authenticode skipped::The Windows binary is NOT Authenticode-signed. The code-signing certificate does not exist yet (open-questions D-03). Set repository variable AUTHENTICODE_ENABLED=true once it does."
+          echo "::warning title=Authenticode skipped::The Windows binary is NOT Authenticode-signed. The code-signing certificate does not exist yet. Set repository variable AUTHENTICODE_ENABLED=true once it does."
           echo "### Authenticode skipped" >> "$GITHUB_STEP_SUMMARY"
           echo "The Windows binary in this release is not Authenticode-signed (no certificate yet)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -91,7 +90,7 @@ jobs:
         if: vars.AUTHENTICODE_ENABLED == 'true'
         shell: bash
         run: |
-          # To be implemented with the certificate (WP0.1 skeleton): signtool sign
+          # To be implemented with the certificate: signtool sign
           # /fd sha256 /tr <RFC 3161 TSA> /td sha256 release/meiscope-collector_windows_amd64.exe
           echo "::error::Authenticode signing is enabled but not implemented yet."
           exit 1

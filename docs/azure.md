@@ -1,17 +1,17 @@
-# Azure, Entra ID and Defender adapters (WP1.2)
+# Azure, Entra ID and Defender adapters
 
 Five read-only adapters read certificate data Microsoft services already
-hold (ADR-0016: leverage first). They call the documented REST APIs with
-plain `net/http` (no SDK), only read, and never scan or connect to anything
-but the Microsoft API hosts named below.
+hold. They call the documented REST APIs with plain `net/http` (no SDK),
+only read, and never scan or connect to anything but the Microsoft API hosts
+named below.
 
-| Adapter | Reads | Minimum permission | Requirement |
-|---|---|---|---|
-| `azure_key_vault` | Key Vault certificates (`GET /certificates`, `GET /certificates/{name}`, REST 7.4); secrets whose content type is `application/x-pem-file` or `application/x-pkcs12` | certificates list + get; secrets list (`include_pem_pfx_entries`, default true); secrets get only with `read_pem_entries=true` | FR-DISC-024 |
-| `azure_app_service` | `Microsoft.Web/certificates` and the SSL host-name bindings of `Microsoft.Web/sites` per subscription (api-version 2023-12-01) | Reader on the subscriptions | FR-DISC-025 |
-| `azure_app_gateway` | `Microsoft.Network/applicationGateways` per subscription: SSL certificates (`publicCertData`) and HTTPS listeners (api-version 2024-05-01) | Reader on the subscriptions | FR-DISC-025 |
-| `entra_id` | Graph `GET /v1.0/applications/delta` with `$select=id,appId,displayName,keyCredentials,passwordCredentials` | Graph application permission `Application.Read.All` | FR-DISC-026 |
-| `defender_tvm` | Graph `POST /v1.0/security/runHuntingQuery` over `DeviceTvmCertificateInfo` (joined with `DeviceInfo` for the device name) | Graph application permission `ThreatHunting.Read.All` | FR-DISC-030 |
+| Adapter | Reads | Minimum permission |
+|---|---|---|
+| `azure_key_vault` | Key Vault certificates (`GET /certificates`, `GET /certificates/{name}`, REST 7.4); secrets whose content type is `application/x-pem-file` or `application/x-pkcs12` | certificates list + get; secrets list (`include_pem_pfx_entries`, default true); secrets get only with `read_pem_entries=true` |
+| `azure_app_service` | `Microsoft.Web/certificates` and the SSL host-name bindings of `Microsoft.Web/sites` per subscription (api-version 2023-12-01) | Reader on the subscriptions |
+| `azure_app_gateway` | `Microsoft.Network/applicationGateways` per subscription: SSL certificates (`publicCertData`) and HTTPS listeners (api-version 2024-05-01) | Reader on the subscriptions |
+| `entra_id` | Graph `GET /v1.0/applications/delta` with `$select=id,appId,displayName,keyCredentials,passwordCredentials` | Graph application permission `Application.Read.All` |
+| `defender_tvm` | Graph `POST /v1.0/security/runHuntingQuery` over `DeviceTvmCertificateInfo` (joined with `DeviceInfo` for the device name) | Graph application permission `ThreatHunting.Read.All` |
 
 ## What they never touch
 

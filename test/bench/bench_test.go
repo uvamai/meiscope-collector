@@ -1,6 +1,6 @@
 //go:build bench
 
-// Package bench is the D1 throughput acceptance: 1,000 listed names × 3
+// Package bench is the throughput acceptance test: 1,000 listed names × 3
 // listed ports (3,000 explicit targets) must finish in under 10 minutes,
 // while the scope's per-/24 rate is never exceeded. All names resolve to
 // loopback, so the whole run sits in one /24 and the scope's maximum rate

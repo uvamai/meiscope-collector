@@ -271,7 +271,7 @@ func (p *Prober) Probe(ctx context.Context, t Target) (*Result, error) {
 	}
 	// t.Timeout covers the lookup, the dial and the handshake, never the
 	// wait in Pace: a scanner's queue for a busy network is not the
-	// target's slowness (S-25).
+	// target's slowness.
 	start := time.Now()
 	rctx, rcancel := context.WithTimeout(ctx, t.Timeout)
 	addr, class, err := p.resolve(rctx, t.Host)

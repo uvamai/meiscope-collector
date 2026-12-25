@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// FS-8: unquoteJSON must decode a JSON string straight to bytes without a
+// unquoteJSON must decode a JSON string straight to bytes without a
 // Go-string round trip. These tests exercise its behaviour through the
 // public encoding/json API (json.Marshal/json.Encoder), not by asserting
 // anything about how the secret is held in memory -- that property is

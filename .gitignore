@@ -29,3 +29,8 @@ node_modules/
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Local instructions for tools; not part of the public repository.
+CLAUDE.md
+CLAUDE.local.md
+.claude/
