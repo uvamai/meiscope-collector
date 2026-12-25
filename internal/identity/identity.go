@@ -51,7 +51,8 @@ const (
 // LockFile is the lock under which the identity files are written.
 const LockFile = "identity.lock"
 
-const lockWait = 10 * time.Second
+// lockWait is how long a writer waits for another one. A variable for tests.
+var lockWait = 10 * time.Second
 
 // identityNames are the files Save and Replace write, in that order:
 // identity.pem last, because its rename makes the new key and certificate
@@ -202,6 +203,12 @@ func Exists(dir string) (bool, error) {
 // Save checks cred against key and writes the identity into dir, creating
 // dir (0700) if needed. core is the core URL the collector enrolled with.
 func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error) {
+	return save(dir, core, key, cred, false)
+}
+
+// save is Save; locked says that the caller holds the lock for the identity
+// files already.
+func save(dir, core string, key crypto.Signer, cred Credentials, locked bool) (*Store, error) {
 	p, err := check(key, cred)
 	if err != nil {
 		return nil, err
@@ -212,7 +219,7 @@ func Save(dir, core string, key crypto.Signer, cred Credentials) (*Store, error)
 	}
 	defer func() { _ = files.Close() }()
 	s := &Store{dir: dir}
-	if err := s.write(files, core, key, cred, p); err != nil {
+	if err := s.write(files, core, key, cred, p, locked); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -272,12 +279,46 @@ const probePrefix = ".enrol-check-"
 // probeSize is more than the identity files take together.
 const probeSize = 32 << 10
 
-// CheckHandOver reports whether Save could keep an identity in dir, before
-// the caller spends anything on it (an enrolment code; Sentinel P40-10 on
-// collector #40, C44-4). It prepares dir as Save does (created if missing,
-// mode 0700), then writes one file of zeros there with the steps Save uses,
-// the hand-over to the directory's owner included, and removes it. It is a
-// check, not a guarantee: Save takes every step again.
+// Reservation is a state directory that Reserve checked, with the lock for
+// the identity files held.
+type Reservation struct {
+	dir  string
+	lock *statedir.Lock
+}
+
+// Save is the function Save for the reserved directory, under the lock that
+// the reservation holds.
+func (r *Reservation) Save(core string, key crypto.Signer, cred Credentials) (*Store, error) {
+	return save(r.dir, core, key, cred, r.lock != nil)
+}
+
+// Release gives the lock back. It may be called more than once.
+func (r *Reservation) Release() error {
+	if r.lock == nil {
+		return nil
+	}
+	lock := r.lock
+	r.lock = nil
+	return lock.Unlock()
+}
+
+// CheckHandOver is Reserve without keeping the lock.
+func CheckHandOver(dir string, ours ...string) error {
+	r, err := Reserve(dir, ours...)
+	if err != nil {
+		return err
+	}
+	return r.Release()
+}
+
+// Reserve reports whether Save could keep an identity in dir, before the
+// caller spends anything on it (an enrolment code). It prepares dir as Save
+// does (created if missing, mode 0700), then writes one file of zeros there
+// with the steps Save uses, the hand-over to the directory's owner included,
+// and removes it. Then it takes the lock under which the identity files are
+// written and keeps it until Release: nobody else who writes or cleans up
+// there can stand in the way of the Save of the reservation. For the files
+// it is a check, not a guarantee: Save takes every step again.
 //
 // Making a directory owner-only locks everybody else out of it, so one that
 // seems to be shared is refused first and left as it is (notShared), and so
@@ -285,7 +326,7 @@ const probeSize = 32 << 10
 // empty shared directory without the sticky bit is not recognised. ours names what the collector may already keep in dir besides the identity.
 // Save has no such check: a renewal must go on working in a directory that
 // is in use already.
-func CheckHandOver(dir string, ours ...string) error {
+func Reserve(dir string, ours ...string) (*Reservation, error) {
 	files, err := openStateDir(dir, func(r *os.Root) error {
 		if err := notShared(r, ours); err != nil {
 			return err
@@ -293,30 +334,33 @@ func CheckHandOver(dir string, ours ...string) error {
 		return noneInTheWay(r)
 	})
 	if errors.Is(err, errInTheWay) {
-		return fmt.Errorf("the state directory %s holds %w, where enrol writes a file: move it away. The enrolment code was not used", dir, err)
+		return nil, fmt.Errorf("the state directory %s holds %w, where enrol writes a file: move it away. The enrolment code was not used", dir, err)
 	}
 	if errors.Is(err, errShared) {
-		return fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
+		return nil, fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
 	}
 	if err != nil {
-		return cannotKeep(dir, err)
+		return nil, cannotKeep(dir, err)
 	}
 	defer func() { _ = files.Close() }()
 	name := probePrefix + rand.Text()
 	if err := fsutil.Replace(files, name, make([]byte, probeSize)); err != nil {
 		if errors.Is(err, statedir.ErrHandOver) {
-			return fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
+			return nil, fmt.Errorf("state directory %s belongs to another user, and the identity files cannot be given to that user (%w): run enrol as root with the CAP_CHOWN capability, or as the directory's owner. The enrolment code was not used", dir, err)
 		}
-		return cannotKeep(dir, err)
+		return nil, cannotKeep(dir, err)
 	}
 	if err := files.Remove(name); err != nil {
-		return cannotKeep(dir, err)
+		return nil, cannotKeep(dir, err)
 	}
 	lock, err := files.lock()
-	if err != nil {
-		return cannotKeep(dir, err)
+	if errors.Is(err, statedir.ErrLocked) {
+		return nil, fmt.Errorf("another enrol or a renewal is writing the identity in the state directory %s (%w): try again when it has ended. The enrolment code was not used", dir, err)
 	}
-	return lock.Unlock()
+	if err != nil {
+		return nil, cannotKeep(dir, err)
+	}
+	return &Reservation{dir: dir, lock: lock}, nil
 }
 
 // lock takes the lock for writing the identity files.
@@ -450,7 +494,7 @@ func cannotKeep(dir string, err error) error {
 // memory. The CA bundle, the scope
 // keys and the metadata are written before identity.pem, whose rename makes
 // the new key and certificate current together.
-func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Credentials, p parsed) error {
+func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Credentials, p parsed, locked bool) error {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return fmt.Errorf("encode private key: %w", err)
@@ -467,11 +511,13 @@ func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Cre
 	if err != nil {
 		return err
 	}
-	lock, err := files.lock()
-	if err != nil {
-		return fmt.Errorf("state directory: %w", err)
+	if !locked {
+		lock, err := files.lock()
+		if err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+		defer func() { _ = lock.Unlock() }()
 	}
-	defer func() { _ = lock.Unlock() }()
 	_ = clean(files.Dir) // not a reason to lose the new identity; the next start tries again and reports it
 	if err := writeFiles(files, map[string][]byte{
 		caFile:        []byte(cred.CABundle),
@@ -651,7 +697,7 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if err != nil {
 		return fmt.Errorf("state directory: %w", err)
 	}
-	return s.write(files, s.CoreURL(), key, cred, p)
+	return s.write(files, s.CoreURL(), key, cred, p, false)
 }
 
 // Reload reads the identity in the store's directory again and makes it

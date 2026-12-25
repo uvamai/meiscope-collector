@@ -120,11 +120,17 @@ func TestTheNumberOfEntriesIsLimited(t *testing.T) {
 	defer func(n int) { entryLimit = n }(entryLimit)
 	entryLimit = 3
 	d, dir := openTest(t)
-	for _, n := range []string{"a", "b", ".c-1"} {
+	for i, n := range []string{"a", "b", ".c-1"} {
 		must(t, os.WriteFile(filepath.Join(dir, n), nil, 0o600))
-	}
-	if entries, err := d.ReadDir("."); err != nil || len(entries) != 3 {
-		t.Errorf("at the limit: %v, %v", entries, err)
+		if i == 0 {
+			continue
+		}
+		// One below the limit, then at it.
+		entries, err := d.ReadDir(".")
+		_, leftErr := d.Leftovers("c")
+		if err := errors.Join(err, leftErr, d.Clean("x")); err != nil || len(entries) != i+1 {
+			t.Errorf("%d entries with a limit of 3: %v, %v", i+1, entries, err)
+		}
 	}
 	must(t, os.WriteFile(filepath.Join(dir, "d"), nil, 0o600))
 	_, readErr := d.ReadDir(".")

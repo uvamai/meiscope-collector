@@ -209,3 +209,101 @@ func TestAFullDirectoryIsRefused(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// lockIsFree reports whether another process could take the lock of the
+// identity files in dir right now.
+func lockIsFree(t *testing.T, dir string) bool {
+	t.Helper()
+	d, err := statedir.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	l, err := d.Lock(context.Background(), identity.LockFile, statedir.Exclusive, 0)
+	if errors.Is(err, statedir.ErrLocked) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
+// TestAReservationHoldsTheLockUntilItIsReleased: between the check of the
+// directory and the writing of the identity an enrolment code is spent, and
+// in that time no other writer and no clean-up may get the lock.
+func TestAReservationHoldsTheLockUntilItIsReleased(t *testing.T) {
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	key, cred := creds(t, ca, scopeKey(t, "k1"))
+	dir := filepath.Join(t.TempDir(), "state")
+	r, err := identity.Reserve(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lockIsFree(t, dir) {
+		t.Fatal("after Reserve the lock is free")
+	}
+	left := filepath.Join(dir, ".identity.pem-LEFT")
+	if err := os.WriteFile(left, []byte("private key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renames := 0
+	restore := identity.OnRename(func(*os.Root, string) {
+		renames++
+		if lockIsFree(t, dir) {
+			t.Error("while the identity is written the lock is free")
+		}
+	})
+	_, err = r.Save("https://core.example", key, cred)
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renames != len(identityFiles) || exists(t, left) {
+		t.Errorf("%d files written; what a crash left is there: %v", renames, exists(t, left))
+	}
+	if lockIsFree(t, dir) {
+		t.Error("after Save and before Release the lock is free")
+	}
+	if err := errors.Join(r.Release(), r.Release()); err != nil {
+		t.Error(err)
+	}
+	if !lockIsFree(t, dir) {
+		t.Error("after Release the lock is held")
+	}
+	if _, err := identity.Load(dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestReserveKeepsTheCodeWhileAnotherWrites: a second enrol, or one during a
+// renewal, waits and then stops before its code is spent. A writer that is
+// done in time is waited for.
+func TestReserveKeepsTheCodeWhileAnotherWrites(t *testing.T) {
+	defer identity.SetLockWait(300 * time.Millisecond)()
+	dir := filepath.Join(t.TempDir(), "state")
+	first, err := identity.Reserve(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = identity.Reserve(dir)
+	if err == nil || !errors.Is(err, statedir.ErrLocked) || !strings.Contains(err.Error(), "another enrol or a renewal") || !strings.Contains(err.Error(), "The enrolment code was not used") {
+		t.Fatalf("%v", err)
+	}
+	restore := identity.SetLockWait(time.Minute)
+	defer restore()
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = first.Release()
+	}()
+	second, err := identity.Reserve(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Release(); err != nil {
+		t.Error(err)
+	}
+}

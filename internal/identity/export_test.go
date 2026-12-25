@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"os"
+	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
@@ -91,3 +92,12 @@ var (
 
 // Current is the certificate, the roots and the generation in effect.
 func (s *Store) Current() (*tls.Certificate, *x509.CertPool, uint64) { return s.current() }
+
+// SetLockWait sets how long a writer of the identity files waits for another
+// one, until the returned function is called. Tests that use it must not run
+// in parallel.
+func SetLockWait(d time.Duration) (restore func()) {
+	prev := lockWait
+	lockWait = d
+	return func() { lockWait = prev }
+}
