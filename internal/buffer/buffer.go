@@ -120,6 +120,11 @@ type Buffer struct {
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
+//
+// The buffer is opened by the service only, which owns the directory, so it
+// reads and writes through plain paths. A command that may run as root and
+// touches the buffer has to go through internal/statedir first: in a
+// directory another user can change, a path is not safe for root.
 func Open(opts Options) (*Buffer, error) {
 	if len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
