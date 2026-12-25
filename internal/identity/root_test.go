@@ -51,7 +51,7 @@ func TestSaveReplacesPlantedLinks(t *testing.T) {
 	if _, err := identity.Load(dir); err != nil {
 		t.Fatalf("the saved identity does not load: %v", err)
 	}
-	if ents, err := os.ReadDir(dir); err != nil || len(ents) != len(identityFiles) {
+	if ents, err := besidesTheLock(dir); err != nil || len(ents) != len(identityFiles) {
 		t.Errorf("state directory holds %d entries (%v), want %d: no temporary file may stay", len(ents), err, len(identityFiles))
 	}
 }
@@ -102,7 +102,7 @@ func TestSaveStaysInTheDirectoryItOpened(t *testing.T) {
 	if ents, err := os.ReadDir(other); err != nil || len(ents) != 0 {
 		t.Errorf("the directory the path was pointed at holds %d entries (%v), want none", len(ents), err)
 	}
-	ents, err := os.ReadDir(moved)
+	ents, err := besidesTheLock(moved)
 	if err != nil || len(ents) != len(identityFiles) {
 		t.Fatalf("the opened directory holds %d entries (%v), want the %d identity files", len(ents), err, len(identityFiles))
 	}

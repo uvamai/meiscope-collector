@@ -50,19 +50,30 @@ jobs:
       - run: go test -race -tags devcredentials -coverprofile=coverage.out ./...
       - name: release tags (no development credential source)
         run: go test -race ./...
-      # The hand-over of the identity to the owner of the state directory is
-      # only exercised by root (internal/identity/handover_unix_test.go, and
-      # enrol without CAP_CHOWN or CAP_FOWNER in cmd/meiscope-collector). The
+      # What root does in the state directory of the service's user, and the
+      # hand-over of files to that user, is only exercised by root
+      # (internal/statedir, internal/credential, internal/identity, and enrol
+      # without CAP_CHOWN or CAP_FOWNER in cmd/meiscope-collector). The
       # step fails when those tests are skipped or missing, not only when they
       # fail. Last in the job, so no later step builds into a Go cache that
       # root has written to; the setup-go post step that saves the cache
       # only reads it, and Go writes its cache files readable by all users.
-      - name: identity tests as root
+      - name: state directory tests as root
         run: |
           out="$RUNNER_TEMP/identity-root.txt"
-          sudo -E env "PATH=$PATH" go test -count=1 -v ./internal/identity/... >"$out" 2>&1 || { cat "$out"; exit 1; }
+          sudo -E env "PATH=$PATH" go test -count=1 -v ./internal/statedir/... ./internal/credential/... ./internal/identity/... >"$out" 2>&1 || { cat "$out"; exit 1; }
           sudo -E env "PATH=$PATH" go test -count=1 -v -run '^TestEnrolWithoutCAP(CHOWN|FOWNER)KeepsTheCode$' ./cmd/meiscope-collector/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
           grep -e '^--- ' -e '^ok' -e '^FAIL' "$out"
+          grep -q -e '^--- PASS: TestRootHandsOverWhatItMakes ' "$out"
+          grep -q -e '^--- PASS: TestOwners ' "$out"
+          grep -q -e '^--- PASS: TestRootInAnOpenDirectoryOfItsOwn ' "$out"
+          grep -q -e '^--- PASS: TestOpenRootOnTheWay ' "$out"
+          grep -q -e '^--- PASS: TestOpenRootThroughStickyDirectories ' "$out"
+          grep -q -e '^--- PASS: TestSwapsWhileRootWorks ' "$out"
+          grep -q -e '^--- PASS: TestASwapWhileRootOpensTheDirectory ' "$out"
+          grep -q -e '^--- PASS: TestRootGivesTheCredentialFilesToTheService ' "$out"
+          grep -q -e '^--- PASS: TestRootDoesNotFollowWhatTheServiceUserPlanted ' "$out"
+          grep -q -e '^--- PASS: TestSetInAPlantedDirectory ' "$out"
           grep -q -e '^--- PASS: TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory ' "$out"
           grep -q -e '^--- PASS: TestSaveAsRootKeepsToTheDirectoryItOpened ' "$out"
           grep -q -e '^--- PASS: TestCheckHandOverAsRootWithoutCAPCHOWN ' "$out"
