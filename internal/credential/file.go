@@ -63,6 +63,9 @@ func (f FileSource) Get(_ context.Context, ref string) (Secret, error) {
 	return NewSecret(v), nil
 }
 
+// ValidRef says whether ref has the form of a credential reference.
+func ValidRef(ref string) bool { return refPattern.MatchString(ref) }
+
 // Refs lists the references the file holds (never the values).
 func (f FileSource) Refs() ([]string, error) {
 	m, err := f.load()
