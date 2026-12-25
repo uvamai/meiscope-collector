@@ -105,17 +105,15 @@ func sealHeader(aead cipher.AEAD, text string, h header) ([]byte, error) {
 }
 
 // openHeader returns fsutil.ErrUnsupported, fsutil.ErrDamaged or errWrongKey
-// when b does not begin with a readable header.
-func openHeader(aead cipher.AEAD, text string, b []byte) (header, error) {
+// when b is not the header of a readable file. With errWrongKey, which is also
+// for a key that is not in keys, the header is what the file says.
+func openHeader(keys map[uint32]key, text string, b []byte) (header, error) {
 	var h header
 	if err := fsutil.CheckStamp(b, text, formatNumber); err != nil {
 		return h, err
 	}
 	if len(b) < headerSize || !checkCRC(b[:headerSize]) {
 		return h, fsutil.ErrDamaged
-	}
-	if _, err := aead.Open(nil, b[fieldsSize:fieldsSize+nonceSize], b[fieldsSize+nonceSize:headerSize-4], b[:fieldsSize]); err != nil {
-		return h, errWrongKey
 	}
 	f := b[fsutil.StampSize:]
 	h.stream = string(bytes.TrimRight(f[:maxStreamName], "\x00"))
@@ -124,6 +122,13 @@ func openHeader(aead cipher.AEAD, text string, b []byte) (header, error) {
 	h.key = binary.BigEndian.Uint32(f[8:])
 	copy(h.epoch[:], f[12:])
 	copy(h.owner[:], f[12+sha256.Size:])
+	k, ok := keys[h.key]
+	if !ok {
+		return h, errWrongKey
+	}
+	if _, err := k.aead.Open(nil, b[fieldsSize:fieldsSize+nonceSize], b[fieldsSize+nonceSize:headerSize-4], b[:fieldsSize]); err != nil {
+		return h, errWrongKey
+	}
 	return h, nil
 }
 
@@ -148,12 +153,20 @@ func (s sealer) seal(b []byte, seq uint64, pt []byte) ([]byte, error) {
 	return s.aead.Seal(b, nonce, pt, s.aad(seq)), nil
 }
 
+// plain returns the plain text of a record.
+func (s sealer) plain(seq uint64, body []byte) ([]byte, error) {
+	if s.aead == nil {
+		return nil, errWrongKey
+	}
+	if len(body) < nonceSize+tagSize {
+		return nil, fmt.Errorf("%w: a record of %d bytes", fsutil.ErrDamaged, len(body))
+	}
+	return s.aead.Open(nil, body[:nonceSize], body[nonceSize:], s.aad(seq))
+}
+
 func (s sealer) open(seq uint64, body []byte) (record, error) {
 	var rec record
-	if len(body) < nonceSize {
-		return rec, errors.New("short record")
-	}
-	pt, err := s.aead.Open(nil, body[:nonceSize], body[nonceSize:], s.aad(seq))
+	pt, err := s.plain(seq, body)
 	if err != nil {
 		return rec, err
 	}

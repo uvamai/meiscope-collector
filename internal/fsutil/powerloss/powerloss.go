@@ -29,6 +29,7 @@ var ErrPower = errors.New("power loss")
 type node struct {
 	dir          bool
 	data, synced []byte
+	made         time.Time
 	// entries is what a directory holds; past has the earlier states of the
 	// names changed since the last SyncDir (nil: no such entry).
 	entries map[string]*node
@@ -54,6 +55,9 @@ type Disk struct {
 	// except ErrLie: one that changes something reports success and does
 	// nothing. Hook must not use the Disk.
 	Hook func(op, name string) error
+
+	// Now, when set, gives new files their time.
+	Now func() time.Time
 
 	mu   sync.Mutex
 	root *node
@@ -87,7 +91,7 @@ func survive(n *node, r *rand.Rand) *node {
 	if !n.dir {
 		b := slices.Clone(n.data)
 		if slices.Equal(n.data, n.synced) {
-			return &node{data: b, synced: b}
+			return &node{data: b, synced: b, made: n.made}
 		}
 		same := 0
 		for same < min(len(n.data), len(n.synced)) && n.data[same] == n.synced[same] {
@@ -102,7 +106,7 @@ func survive(n *node, r *rand.Rand) *node {
 		case 2:
 			clear(b[min(len(b), (cut+511)/512*512):])
 		}
-		return &node{data: b, synced: b}
+		return &node{data: b, synced: b, made: n.made}
 	}
 	out := newDir()
 	names := map[string]bool{}
@@ -235,7 +239,7 @@ func (d *Disk) ReadDir(name string) ([]fs.DirEntry, error) {
 	}
 	var out []fs.DirEntry
 	for base, e := range n.entries {
-		out = append(out, fs.FileInfoToDirEntry(info{base, int64(len(e.data)), e.dir}))
+		out = append(out, fs.FileInfoToDirEntry(info{base, e}))
 	}
 	slices.SortFunc(out, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	return out, nil
@@ -262,6 +266,9 @@ func (d *Disk) CreateTemp(dir, pattern string) (fsutil.File, string, error) {
 	name := filepath.Join(dir, strings.Replace(pattern, "*", strconv.Itoa(d.temp), 1))
 	d.mu.Unlock()
 	n := &node{}
+	if d.Now != nil {
+		n.made = d.Now()
+	}
 	err := d.entry("create", name, func(dir *node, base string) error { dir.set(base, n); return nil })
 	if err != nil {
 		return nil, "", err
@@ -371,24 +378,23 @@ func (f *file) Sync() error {
 func (f *file) Stat() (fs.FileInfo, error) {
 	f.d.mu.Lock()
 	defer f.d.mu.Unlock()
-	return info{filepath.Base(f.name), int64(len(f.n.data)), f.n.dir}, nil
+	return info{filepath.Base(f.name), &node{dir: f.n.dir, data: f.n.data, made: f.n.made}}, nil
 }
 
 func (f *file) Close() error { return nil }
 
 type info struct {
 	name string
-	size int64
-	dir  bool
+	n    *node
 }
 
 func (i info) Name() string       { return i.name }
-func (i info) Size() int64        { return i.size }
-func (i info) IsDir() bool        { return i.dir }
-func (i info) ModTime() time.Time { return time.Time{} }
+func (i info) Size() int64        { return int64(len(i.n.data)) }
+func (i info) IsDir() bool        { return i.n.dir }
+func (i info) ModTime() time.Time { return i.n.made }
 func (i info) Sys() any           { return nil }
 func (i info) Mode() fs.FileMode {
-	if i.dir {
+	if i.n.dir {
 		return fs.ModeDir | 0o700
 	}
 	return 0o600

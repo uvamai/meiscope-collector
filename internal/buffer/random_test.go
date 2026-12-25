@@ -10,6 +10,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
 )
@@ -29,7 +30,8 @@ type model struct {
 }
 
 // randomRun does random calls with faults of one kind and compares what the
-// core got with the model: "none", the name of an operation that fails now and
+// core got with the model; with odd seeds the buffer has its own keys and changes
+// them. The kinds are "none", the name of an operation that fails now and
 // then, "any" for all of them, "loss" for power losses, or "damage" for changed and cut files.
 func randomRun(kind string, seed uint64) error {
 	r := rand.New(rand.NewPCG(seed, uint64(len(kind)))) //nolint:gosec // reproducible on purpose
@@ -46,11 +48,15 @@ func randomRun(kind string, seed uint64) error {
 	d.Hook = hook
 	corrupt := 0
 	var b *Buffer
+	opts, clk := options, newClock()
+	if seed%2 == 1 {
+		opts = func(d *powerloss.Disk, log *bytes.Buffer) Options { return ownKeys(d, clk, log) }
+	}
 	open := func() error {
 		var err error
-		if b, err = Open(options(d, &log)); err != nil && faulty {
+		if b, err = Open(opts(d, &log)); err != nil && faulty {
 			faulty = false
-			b, err = Open(options(d, &log))
+			b, err = Open(opts(d, &log))
 		}
 		if err == nil {
 			corrupt += b.Corrupt()
@@ -72,7 +78,16 @@ func randomRun(kind string, seed uint64) error {
 		if kind == "loss" && r.IntN(6) == 0 {
 			d.LoseAt(1 + r.IntN(12))
 		}
-		switch r.IntN(8) {
+		switch r.IntN(9) {
+		case 8: // refused when the buffer does not make its keys itself
+			if r.IntN(3) == 0 {
+				clk.Advance(9 * time.Hour)
+			}
+			if err := b.Rekey(); err != nil && b.closed && !d.Lost() {
+				if err := open(); err != nil && !d.Lost() {
+					return err
+				}
+			}
 		case 0, 1, 2, 3:
 			n := 1 + r.IntN(4)
 			if r.IntN(3) == 0 {

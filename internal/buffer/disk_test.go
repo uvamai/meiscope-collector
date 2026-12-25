@@ -626,8 +626,8 @@ func TestLeftoverThatCannotBeDeleted(t *testing.T) {
 }
 
 // TestDamagedHeaderOfTheOnlySegment: nothing else proves the key, and still it
-// is not taken for a wrong one. A segment of another key is refused when it is
-// alone, and is one that cannot be read when the key opens others.
+// is not taken for a wrong one. For an intact one see
+// TestSegmentOfAnotherKeyIsRefused.
 func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
@@ -642,30 +642,6 @@ func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 			if b, _ := mustOpen(t, d); b.Corrupt() != 1 || b.Depth() != 0 {
 				t.Fatalf("byte %d: corrupt %d, depth %d", i, b.Corrupt(), b.Depth())
 			}
-		}
-		foreign := powerloss.New()
-		o := options(foreign, &bytes.Buffer{})
-		o.Key = credential.NewSecret(strings.Repeat("\x08", KeySize))
-		b, err := Open(o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
-			t.Fatal(err)
-		}
-		d.Put(name, foreign.Files()[name])
-		if _, err := Open(options(d, &bytes.Buffer{})); !errors.Is(err, errWrongKey) {
-			t.Fatalf("alone: %v", err)
-		}
-		d.Put(name, content)
-		b, _ = mustOpen(t, d)
-		ct, _ := b.Named("ct")
-		if err := ct.Enqueue(ctx, numbered(1, 1)); err != nil {
-			t.Fatal(err)
-		}
-		d.Put(name, foreign.Files()[name])
-		if b, _ = mustOpen(t, d); b.Corrupt() != 1 || b.Depth() != 0 || b.streams["ct"].Depth() != 1 {
-			t.Fatalf("beside others: corrupt %d", b.Corrupt())
 		}
 	}
 }
@@ -1032,6 +1008,38 @@ func TestCutEndIsReported(t *testing.T) {
 	}
 }
 
+// TestSegmentOfAnotherKeyIsRefused: an intact segment that the key from the
+// credentials does not open stops the buffer, also when others open: the right
+// key exists somewhere, and the file must not be thrown away.
+func TestSegmentOfAnotherKeyIsRefused(t *testing.T) {
+	d, names := segments(t)
+	other := powerloss.New()
+	o := options(other, &bytes.Buffer{})
+	o.Key = credential.NewSecret(strings.Repeat("\x08", KeySize))
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 45)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		good := d.Files()[name]
+		d.Put(name, other.Files()[name])
+		before := d.Files()
+		if _, err := Open(options(d, &bytes.Buffer{})); !errors.Is(err, errWrongKey) || !strings.Contains(err.Error(), path.Base(name)) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !maps.EqualFunc(before, d.Files(), bytes.Equal) {
+			t.Fatalf("%s: the disk changed", name)
+		}
+		d.Put(name, good)
+	}
+	if b, log := mustOpen(t, d); b.Depth() != 45 || log.Len() != 0 {
+		t.Fatalf("depth %d, %s", b.Depth(), log.String())
+	}
+}
+
 // TestImpossibleNumbers: a file with a number no stream reaches is damage and
 // does not move the numbers on.
 func TestImpossibleNumbers(t *testing.T) {
@@ -1057,7 +1065,7 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 	d, _ := segments(t)
 	b, _ := mustOpen(t, d)
 	seal := func(h header) []byte {
-		raw, err := sealHeader(b.aead, positionText, h)
+		raw, err := sealHeader(b.key.aead, positionText, h)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1070,7 +1078,7 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 	plain = addCRC(append(plain, seal(good)[fsutil.StampSize:headerSize-4]...))
 	plain[len(plain)-5] ^= 1 // the tag, with a right checksum
 	plain = addCRC(plain[:headerSize-4])
-	segment, err := sealHeader(b.aead, segmentText, good)
+	segment, err := sealHeader(b.key.aead, segmentText, good)
 	if err != nil {
 		t.Fatal(err)
 	}

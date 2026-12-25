@@ -7,7 +7,8 @@
 //	                       Closed at 16 MiB and never changed after that
 //	<stream>/position      the last delivered record, replaced atomically
 //	<stream>.held/         the same for held observations (below)
-//	unreadable/            damaged segments, at most 64 MiB for 72 hours
+//	key-<n>                a key, with Options.OwnKeys (keys.go)
+//	unreadable/            damaged segments and keys, at most 64 MiB for 72 hours
 //
 // Every source of observations can have its own stream (Named); the methods of
 // Buffer itself use the stream "main". There is no compaction: delivered data
@@ -35,8 +36,6 @@ package buffer
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -74,9 +73,11 @@ var (
 	ErrFull = errors.New("observation buffer is full")
 	// ErrOtherOwner is returned by Open when the directory holds observations
 	// of another Owner. They are not sent or changed.
-	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity")
+	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity; nothing was sent or changed. Use the identity that collected them, or move the buffer directory away: then they are not sent")
 
 	errClosed = errors.New("buffer is closed")
+	// errNoOwnKeys is for a system where nothing shows who may read a key file.
+	errNoOwnKeys = errors.New("a buffer cannot keep its own keys on this system: who may read a key file cannot be checked here")
 )
 
 // Options configure a buffer.
@@ -85,6 +86,9 @@ type Options struct {
 	// Key holds the 32-byte AES-256-GCM key (the bytes, not base64); it comes
 	// from the credential source and is never written to disk by the buffer.
 	Key credential.Secret
+	// OwnKeys, instead of Key, lets the buffer make its keys itself and keep
+	// them in Dir.
+	OwnKeys bool
 	// Owner says whose observations these are. It is written into every
 	// segment, and segments of another one are refused.
 	Owner    string
@@ -107,7 +111,6 @@ type Buffer struct {
 	*Stream
 	opts         Options
 	fs           fsutil.FS
-	aead         cipher.AEAD
 	epoch, owner [sha256.Size]byte
 	segmentBytes int64
 	maxBytes     [2]int64 // by Stream.kind
@@ -115,7 +118,12 @@ type Buffer struct {
 	mu      sync.Mutex // for everything below and the streams
 	streams map[string]*Stream
 	used    [2]int64
+	key     key             // the current one
+	keys    map[uint32]key  // all that can be used
+	lastKey uint32          // the highest number of a key file
+	named   map[uint32]bool // numbers that segments name which no key opened
 	closed  bool
+	started bool
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
@@ -125,7 +133,13 @@ type Buffer struct {
 // touches the buffer has to go through internal/statedir first: in a
 // directory another user can change, a path is not safe for root.
 func Open(opts Options) (*Buffer, error) {
-	if len(opts.Key.Reveal()) != KeySize {
+	if opts.OwnKeys && !opts.Key.Empty() {
+		return nil, errors.New("a buffer that makes its own keys takes none")
+	}
+	if opts.OwnKeys && !checksPrivate {
+		return nil, errNoOwnKeys
+	}
+	if !opts.OwnKeys && len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
 	}
 	if opts.MaxAge <= 0 {
@@ -143,17 +157,17 @@ func Open(opts Options) (*Buffer, error) {
 	if opts.fs == nil {
 		opts.fs = fsutil.OS{}
 	}
-	blk, err := aes.NewCipher([]byte(opts.Key.Reveal()))
-	if err != nil {
-		return nil, err
-	}
-	opts.Key = credential.Secret{} // from here on only the cipher needs it
-	aead, err := cipher.NewGCM(blk)
-	if err != nil {
-		return nil, err
+	keys := map[uint32]key{}
+	if !opts.OwnKeys {
+		aead, err := newAEAD([]byte(opts.Key.Reveal()))
+		if err != nil {
+			return nil, err
+		}
+		keys[0] = key{aead: aead}
+		opts.Key = credential.Secret{} // from here on only the cipher needs it
 	}
 	b := &Buffer{
-		opts: opts, fs: opts.fs, aead: aead,
+		opts: opts, fs: opts.fs, keys: keys, key: keys[0], named: map[uint32]bool{},
 		epoch: sha256.Sum256([]byte(epochFull)), owner: sha256.Sum256([]byte(opts.Owner)),
 		// A quarter, so that a small buffer gets space back before it is empty.
 		segmentBytes: min(maxSegment, opts.MaxBytes/4),
@@ -166,9 +180,31 @@ func Open(opts Options) (*Buffer, error) {
 	if err := fsutil.MkdirAll(b.fs, opts.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("buffer dir: %w", err)
 	}
+	if err := b.start(); err != nil {
+		return nil, fmt.Errorf("buffer: %w", err)
+	}
+	return b, nil
+}
+
+// start takes over what is on disk. Until everything was looked at, nothing is
+// changed.
+func (b *Buffer) start() error {
+	var damaged []uint32
+	var temps []string
+	var err error
+	if b.opts.OwnKeys {
+		if damaged, temps, err = b.readKeys(); err != nil {
+			return err
+		}
+	}
 	all, err := b.survey()
 	if err != nil {
-		return nil, fmt.Errorf("buffer: %w", err)
+		return err
+	}
+	if b.opts.OwnKeys {
+		if err := b.settleKeys(all, damaged, temps); err != nil {
+			return err
+		}
 	}
 	b.Stream = b.stream(mainStream)
 	for _, f := range all {
@@ -177,18 +213,22 @@ func Open(opts Options) (*Buffer, error) {
 			s = s.held
 		}
 		if err := s.load(f); err != nil {
-			return nil, fmt.Errorf("buffer: %w", err)
+			return err
 		}
 	}
-	if err := b.pruneUnreadable(); err != nil {
-		return nil, fmt.Errorf("buffer: %w", err)
+	if err := b.rewrite(); err != nil {
+		return fmt.Errorf("key change not finished: %w", err)
 	}
-	return b, nil
+	b.started = true
+	b.renewIdleKey()
+	return b.pruneUnreadable()
 }
 
 var streamName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
-func validStream(name string) bool { return streamName.MatchString(name) && name != unreadableDir }
+func validStream(name string) bool {
+	return streamName.MatchString(name) && name != unreadableDir && !strings.HasPrefix(name, keyPrefix)
+}
 
 // Named returns the stream with this name: up to 48 lower-case letters, digits,
 // "-" and "_".
