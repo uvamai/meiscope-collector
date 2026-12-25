@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return 2
 	}
 	if args[0] != "version" && args[0] != "help" && args[0] != "-h" && args[0] != "--help" {
-		if err := devCredentialGuard(); err != nil {
+		if err := errors.Join(devCredentialGuard(), httpDebugGuard(getenv)); err != nil {
 			fmt.Fprintf(stderr, "meiscope-collector: %v\n", err)
 			return 1
 		}

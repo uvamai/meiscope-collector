@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -69,9 +70,9 @@ var ErrFull = errors.New("observation buffer is full")
 // Options configure a buffer.
 type Options struct {
 	Dir string
-	// Key is the 32-byte AES-256-GCM key; it comes from the credential
-	// source and is never written to disk by the buffer.
-	Key      []byte
+	// Key holds the 32-byte AES-256-GCM key (the bytes, not base64); it comes
+	// from the credential source and is never written to disk by the buffer.
+	Key      credential.Secret
 	MaxAge   time.Duration
 	MaxBytes int64
 	Clock    clock.Clock
@@ -120,7 +121,7 @@ type Buffer struct {
 // Open opens or creates the buffer in opts.Dir, recovering from a torn
 // final record left by a crash and skipping corrupt records (see scan).
 func Open(opts Options) (*Buffer, error) {
-	if len(opts.Key) != KeySize {
+	if len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
 	}
 	if opts.MaxAge <= 0 {
@@ -135,10 +136,11 @@ func Open(opts Options) (*Buffer, error) {
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	blk, err := aes.NewCipher(opts.Key)
+	blk, err := aes.NewCipher([]byte(opts.Key.Reveal()))
 	if err != nil {
 		return nil, err
 	}
+	opts.Key = credential.Secret{} // from here on only the cipher needs it
 	aead, err := cipher.NewGCM(blk)
 	if err != nil {
 		return nil, err

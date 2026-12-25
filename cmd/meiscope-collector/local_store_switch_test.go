@@ -239,7 +239,11 @@ func TestHeldObservationsDoNotBlockTheBuffer(t *testing.T) {
 			s := newSwitchRun(t, true)
 			s.core.Submit.SetLocalStore(false)
 			s.run(t)
-			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, s.deps.creds(s.env), s.deps.clk, quietLog())
+			creds, err := s.deps.creds(s.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, creds, s.deps.clk, quietLog())
 			if err != nil {
 				t.Fatal(err)
 			}

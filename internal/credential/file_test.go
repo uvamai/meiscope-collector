@@ -25,9 +25,6 @@ func newStore(t *testing.T) FileSource {
 
 func TestFileSourceRoundTrip(t *testing.T) {
 	f := newStore(t)
-	if _, err := f.Get(context.Background(), "fleet_api_token"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("empty store: %v", err)
-	}
 	const secret = "synthetic-token-0123456789"
 	if err := f.Set("fleet_api_token", secret); err != nil {
 		t.Fatal(err)
@@ -47,8 +44,40 @@ func TestFileSourceRoundTrip(t *testing.T) {
 	if strings.Contains(string(raw), secret) || strings.Contains(string(raw), "fleet_api_token") {
 		t.Fatal("the credential file is not encrypted")
 	}
+	if _, err := f.Get(context.Background(), "not_stored"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a reference the file does not hold: %v", err)
+	}
 	if _, err := f.Get(context.Background(), "Bad Ref"); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("invalid ref: %v", err)
+	}
+}
+
+// TestMissingFileIsAnError: a configured credential file that does not exist
+// (a wrong path, a volume that is not mounted) is not an empty one. Callers
+// go on without a credential at ErrNotFound, so it must not be that. Only Set
+// creates the file.
+func TestMissingFileIsAnError(t *testing.T) {
+	f := newStore(t)
+	check := func(what string, err error) {
+		t.Helper()
+		if err == nil || errors.Is(err, ErrNotFound) || !errors.Is(err, ErrNoFile) {
+			t.Errorf("%s: %v, want ErrNoFile and not ErrNotFound", what, err)
+		} else if !strings.Contains(err.Error(), f.Path) || !strings.Contains(err.Error(), "credential set") {
+			t.Errorf("%s: the message names neither the file nor what to do: %v", what, err)
+		}
+	}
+	_, err := f.Get(context.Background(), "a_key")
+	check("Get", err)
+	_, err = f.Refs()
+	check("Refs", err)
+	if _, err := os.Stat(f.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reading created the file: %v", err)
+	}
+	if err := f.Set("a_key", "v"); err != nil {
+		t.Fatalf("Set creates the file: %v", err)
+	}
+	if s, err := f.Get(context.Background(), "a_key"); err != nil || s.Reveal() != "v" {
+		t.Fatalf("after Set: %v", err)
 	}
 }
 

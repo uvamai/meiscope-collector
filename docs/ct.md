@@ -107,9 +107,13 @@ The poller works **without a key** at the Cert Spotter free-tier limits
 (a few queries per hour). A key raises the limits. The key is a credential:
 it is read only through the collector's credential source (reference
 `certspotter_api_key`) and used as a bearer token for the request. The key is
-stored in the encrypted credential file (see [install.md](install.md),
-"Credentials") and is never written to logs, state or observations. It
-cannot be read from a vault yet. Do not put it in `collector.env`.
+stored with `credential set` in the encrypted credential file (see
+[install.md](install.md), "Credentials") and is never written to logs, state
+or observations. It cannot be read from a vault yet. Do not put it in
+`collector.env`. If a credential file is configured and cannot be read, the
+poll logs "cert spotter failed" with the reason and does not ask Cert Spotter
+without the key; the crt.sh fallback, if it is on, is used as for any other
+Cert Spotter failure.
 
 Development builds only (`-tags devcredentials`) read the environment
 variable `MEISCOPE_DEV_CREDENTIAL_CERTSPOTTER_API_KEY` when no credential

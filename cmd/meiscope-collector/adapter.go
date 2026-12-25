@@ -35,7 +35,7 @@ const DefaultBufferKeyRef = "buffer_key"
 // adapterDeps are the injectable parts of the adapter command.
 type adapterDeps struct {
 	clk      clock.Clock
-	creds    func(getenv func(string) string) credential.Source
+	creds    credentialSource
 	envProxy func(*http.Request) (*url.URL, error) // nil: HTTPS_PROXY from the process environment
 }
 
@@ -288,7 +288,10 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	creds := deps.creds(getenv)
+	creds, err := deps.creds(getenv)
+	if err != nil {
+		return err
+	}
 	ecfg := egress.LoadConfig(getenv)
 	tr, err := egress.Transport(ecfg, creds, egress.Options{EnvProxy: deps.envProxy})
 	if err != nil {
@@ -401,7 +404,7 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 	if err != nil || len(key) != buffer.KeySize {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
-	return buffer.Open(buffer.Options{Dir: dir, Key: key, Clock: clk, Log: log})
+	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Clock: clk, Log: log})
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One

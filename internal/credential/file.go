@@ -31,11 +31,17 @@ import (
 // identity file with file permissions and, where the platform allows, a
 // hardware-backed or vault-backed source.
 type FileSource struct {
-	// Path is the encrypted credential file.
+	// Path is the encrypted credential file. Set creates it; reading a file
+	// that does not exist is an error (ErrNoFile).
 	Path string
 	// IdentityPath is the age identity file (the collector's keystore).
 	IdentityPath string
 }
+
+// ErrNoFile is returned for a credential file that does not exist. It is not
+// ErrNotFound: a wrong path must not look like a file without the credential,
+// which some callers accept.
+var ErrNoFile = errors.New("the credential file does not exist")
 
 // ErrIdentityPermissions is returned for an identity file others can read.
 var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (chmod 600)")
@@ -92,11 +98,11 @@ func (f FileSource) identities() ([]age.Identity, error) {
 	return ids, nil
 }
 
-// load decrypts the file; a missing file is an empty store.
+// load decrypts the file.
 func (f FileSource) load() (map[string]string, error) {
 	enc, err := os.ReadFile(filepath.Clean(f.Path))
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]string{}, nil
+		return nil, fmt.Errorf("%w: %s; check MEISCOPE_CREDENTIAL_FILE, or create the file with \"meiscope-collector credential set\"", ErrNoFile, f.Path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("credential file: %w", err)
@@ -137,7 +143,8 @@ func InitIdentity(path string) error {
 }
 
 // Set stores value under ref, re-encrypting the whole file to the identity's
-// recipient. The reference must be valid and the value non-empty.
+// recipient. The reference must be valid and the value non-empty. A file that
+// does not exist yet is created.
 func (f FileSource) Set(ref, value string) error {
 	if !refPattern.MatchString(ref) {
 		return fmt.Errorf("invalid credential reference %q", ref)
@@ -146,6 +153,9 @@ func (f FileSource) Set(ref, value string) error {
 		return errors.New("empty credential value")
 	}
 	m, err := f.load()
+	if errors.Is(err, ErrNoFile) {
+		m, err = map[string]string{}, nil
+	}
 	if err != nil {
 		return err
 	}

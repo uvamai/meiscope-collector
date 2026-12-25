@@ -137,7 +137,8 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 			notRun(attempts(jobs[n:]))
 			return rep, r.stopReason(ctx)
 		}
-		// Canary gate (ScanPolicy must obey "canary"). At this point rep.Attempts/rep.Outcomes hold only
+		// Canary gate: a run obeys the "canary" of its ScanPolicy. At this
+		// point rep.Attempts/rep.Outcomes hold only
 		// the canary batch's own results, nothing from rest has run yet.
 		// "Passed" is deliberately lenient -- any attempt that got an answer
 		// at all (cert_seen, reached, even tls_failed) counts, so a canary
