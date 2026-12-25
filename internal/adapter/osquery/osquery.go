@@ -1,4 +1,4 @@
-// Package osquery is the osquery adapter (FR-DISC-023). It ingests the
+// Package osquery is the osquery adapter. It ingests the
 // results of the Meiscope query pack (packs/osquery) from systems the
 // customer already runs: Fleet's API, an osquery log sink (a JSONL
 // directory, filled by osquery's filesystem logger or by PushHandler), or

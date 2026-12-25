@@ -1,9 +1,9 @@
-// Package credential is the collector's only way to obtain a credential
-// (CLAUDE.md: credentials come only through the CredentialSource interface
-// and are never written to disk, logs or observations).
+// Package credential is the collector's only way to obtain a credential:
+// credentials come only through the Source interface and are never written
+// to disk in clear text, to logs or to observations.
 //
-// Production sources lease from the customer's vault and arrive with the
-// adapter framework (WP1.1). The development-only EnvSource exists only in builds with the devcredentials tag (env_dev.go).
+// The source of release builds is the age-encrypted file (file.go). The
+// development-only EnvSource exists only in builds with the devcredentials tag (env_dev.go).
 package credential
 
 import (

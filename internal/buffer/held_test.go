@@ -19,7 +19,7 @@ import (
 )
 
 // The tests in this file are about a core that has its own switch for
-// local-store observations off (CUR-1). obs(i) is one of those.
+// local-store observations off. obs(i) is one of those.
 
 // endpoint and ctEntry are observations that switch does not concern.
 func endpoint(i int) submit.Observation {

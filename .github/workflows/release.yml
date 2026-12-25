@@ -1,5 +1,4 @@
-# Release of the public collector from a protected v* tag (cicd-pipeline.md
-# sections 1 and 5, ADR-0015): binaries, nFPM deb/rpm, CycloneDX SBOM, cosign
+# Release of the public collector from a protected v* tag: binaries, nFPM deb/rpm, CycloneDX SBOM, cosign
 # keyless signatures, build provenance, GitHub release, and the container
 # image ghcr.io/uvamai/meiscope-collector (linux/amd64 and linux/arm64,
 # cosign-signed by digest, CycloneDX SBOM attestation).
@@ -91,7 +90,7 @@ jobs:
         if: vars.AUTHENTICODE_ENABLED == 'true'
         shell: bash
         run: |
-          # To be implemented with the certificate (WP0.1 skeleton): signtool sign
+          # To be implemented with the certificate: signtool sign
           # /fd sha256 /tr <RFC 3161 TSA> /td sha256 release/meiscope-collector_windows_amd64.exe
           echo "::error::Authenticode signing is enabled but not implemented yet."
           exit 1

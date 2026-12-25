@@ -124,8 +124,7 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 
 // renewedSince answers the core's 401 in adapter run --every and ct-poll
 // --every. They load the identity once, at start, so a long-lived one
-// outlives a renewal by the service, whose certificate the core then refuses
-// (Sentinel P43-4). It reads the identity again, once per 401, and reports
+// outlives a renewal by the service, whose certificate the core then refuses. It reads the identity again, once per 401, and reports
 // whether the service renewed the certificate since; the client then
 // presents the renewed one and the command goes on. Otherwise it stops.
 func renewedSince(store *identity.Store, log *slog.Logger) bool {
@@ -146,7 +145,7 @@ func renewedSince(store *identity.Store, log *slog.Logger) bool {
 // the certificate in use has expired the TLS handshake fails, so the core
 // never answers the 401 that renewedSince waits for, and a long-lived
 // command would fail every cycle although the service has renewed the
-// certificate (Sentinel C44-6). It reads the identity again then; Reload
+// certificate. It reads the identity again then; Reload
 // takes only a later certificate of the same collector and core. With none
 // on disk the command goes on as it is and looks again before its next cycle.
 //
@@ -412,8 +411,7 @@ func (w *answerWatch) CloseIdleConnections() {
 
 // noteCoreAnswer follows the answer of the core, status, to an mTLS call
 // made with certificate generation gen: a scope fetch, a submission, an
-// owned-domains fetch or a renewal (Sentinel N-2 on collector #40: until
-// then only scope fetches counted).
+// owned-domains fetch or a renewal.
 //
 // HTTP 401 on an mTLS call is the pinned core's own answer: it does not know
 // this certificate any more (the collector was revoked or retired). Nothing
@@ -541,7 +539,7 @@ type ctPollState struct {
 func (rt *enrolledRuntime) status() enrolledStatus {
 	rs := rt.renewer.Status()
 	// One read of the refusal: a recovery in between would show "refused"
-	// without refused_since (Sentinel P40-12).
+	// without refused_since.
 	rt.mu.Lock()
 	refused, refusedSince := rt.refused, rt.refusedAt
 	rt.mu.Unlock()

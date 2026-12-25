@@ -20,7 +20,7 @@ ENV GOTOOLCHAIN=go1.27.5 CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod ./
 # go.sum does not exist while the module has no dependencies; the wildcard
-# keeps this line valid before and after WP0.3 adds them.
+# keeps this line valid with and without it.
 COPY go.su[m] ./
 RUN go mod download
 COPY . .

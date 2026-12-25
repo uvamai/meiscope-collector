@@ -19,7 +19,7 @@ var (
 // WriteFileAtomic writes b to path durably: a temporary file in the same
 // directory is written, synced and renamed over path, so a crash leaves
 // either the old or the new content, never a torn file. The directory is
-// then fsynced too (FS-15): without that, a crash right after a successful
+// then fsynced too: without that, a crash right after a successful
 // rename can still roll the directory entry back to the old inode on next
 // mount on some POSIX filesystems, silently reverting path to its previous
 // content despite the write having "succeeded".

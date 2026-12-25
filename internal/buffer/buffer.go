@@ -1,5 +1,4 @@
-// Package buffer is the collector's local observation buffer (FR-DISC-033,
-// NFR-AVAIL-003): when the core is unreachable, observations are kept on
+// Package buffer is the collector's local observation buffer: when the core is unreachable, observations are kept on
 // disk, encrypted, for up to 72 hours and replayed in order when it is back.
 //
 // Layout in Dir:

@@ -64,8 +64,7 @@ func stateFiles(t *testing.T, dir string) map[string][]byte {
 
 // A renewal may keep the pinned scope-signing keys or drop one of them,
 // never add or replace one: it is authenticated only by TLS to the core,
-// so it must not re-pin the keys that scopes are verified with (Sentinel
-// High on collector #29). A refused renewal writes nothing.
+// so it must not re-pin the keys that scopes are verified with. A refused renewal writes nothing.
 func TestReplaceKeepsScopeKeysPinned(t *testing.T) {
 	ca := testpki.NewRoot(t, "core CA", time.Now())
 	a, b, c := scopeKey(t, "key-a"), scopeKey(t, "key-b"), scopeKey(t, "key-c")
@@ -164,8 +163,7 @@ func TestReplaceCannotReAddARetiredKey(t *testing.T) {
 	}
 }
 
-// Concurrent renewals are checked and written one at a time (Sentinel
-// Low-1 on #31): a renewal that retires key-b and a stale one that keeps
+// Concurrent renewals are checked and written one at a time: a renewal that retires key-b and a stale one that keeps
 // both must end with key-b retired, whichever runs first, and the identity
 // in memory must be the one on disk.
 func TestConcurrentReplaceIsOneCriticalSection(t *testing.T) {

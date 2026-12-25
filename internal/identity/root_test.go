@@ -60,7 +60,7 @@ func TestSaveReplacesPlantedLinks(t *testing.T) {
 // for a link to another directory while Save is writing (here: right after
 // the first file got its name). Save used to follow the path for every
 // later file, so root wrote the rest of the identity, the private key
-// included, into the other directory (Sentinel P40-4 on collector #40). It
+// included, into the other directory. It
 // now works through one handle on the directory it opened: every file lands
 // there and the other directory gets nothing.
 func TestSaveStaysInTheDirectoryItOpened(t *testing.T) {

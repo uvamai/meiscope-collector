@@ -33,9 +33,8 @@ func ownerOf(t *testing.T, path string) (uint32, uint32) {
 // the service cannot read its own identity. The owner is changed on the
 // temporary file's descriptor, never on a path, so a hard link or a symbolic
 // link that the directory's owner planted under a final name is replaced by
-// the rename and its target keeps its owner and content (Sentinel F-1 on
-// collector #39). Each file must already belong to that owner at the moment
-// it appears under its final name (Sentinel P40-5 on collector #40). Needs
+// the rename and its target keeps its owner and content. Each file must already belong to that owner at the moment
+// it appears under its final name. Needs
 // root (it changes owners): CI runs it in the "unit" job of pr.yml.
 func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -73,7 +72,7 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 	// The owner of each file at the moment it gets its final name, read
 	// through the directory handle Save works with, inside the rename step
 	// itself. A file that is renamed first and given to the owner by name
-	// afterwards (the shape of collector #39, which root could be made to
+	// afterwards (an earlier shape, which root could be made to
 	// apply to a file elsewhere) still belongs to root at that moment.
 	type ids struct{ uid, gid uint32 }
 	atRename := map[string]ids{}
@@ -156,8 +155,7 @@ func TestSaveHandsTheIdentityToTheOwnerOfTheStateDirectory(t *testing.T) {
 // file. The mode and the owner must be taken from, and applied to, the
 // directory Save opened, never through its path: a chmod by path would open
 // the other user's directory and leave the opened one group-readable, and
-// an owner read by path would give the identity to the other user (Sentinel
-// P41-2 on collector #41). Needs root (it changes owners): CI runs it in the
+// an owner read by path would give the identity to the other user. Needs root (it changes owners): CI runs it in the
 // root step of the unit job.
 func TestSaveAsRootKeepsToTheDirectoryItOpened(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -236,7 +234,7 @@ func TestSaveAsRootKeepsToTheDirectoryItOpened(t *testing.T) {
 
 // TestCheckHandOverAsRootWithoutCAPCHOWN: root without CAP_CHOWN cannot give
 // the identity files to the owner of the state directory. enrol checks that
-// before it spends the enrolment code (Sentinel P40-10 on collector #40);
+// before it spends the enrolment code;
 // the check leaves nothing behind either way. Needs root and setpriv: the
 // test runs itself again without the capability.
 func TestCheckHandOverAsRootWithoutCAPCHOWN(t *testing.T) {
@@ -279,8 +277,7 @@ func TestCheckHandOverAsRootWithoutCAPCHOWN(t *testing.T) {
 
 // TestCheckHandOverNeverWidensAnotherUsersDirectory: root makes a directory
 // of another user owner-only, but gives that user no right the directory did
-// not have; the owner stays, and nothing is left behind (Sentinel C44-4 on
-// collector #44). Needs root: CI runs it in the root step of the unit job.
+// not have; the owner stays, and nothing is left behind. Needs root: CI runs it in the root step of the unit job.
 func TestCheckHandOverNeverWidensAnotherUsersDirectory(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")

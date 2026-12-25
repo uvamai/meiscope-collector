@@ -1,5 +1,4 @@
-// Package submit is the collector's client of the core's collector API
-// (ADR-0005): POST /collector/v1/observations with gzip-compressed JSON
+// Package submit is the collector's client of the core's collector API: POST /collector/v1/observations with gzip-compressed JSON
 // batches of at most 1000 observations, GET /collector/v1/owned-domains and
 // GET /collector/v1/scopes, all retried with back-off.
 package submit
@@ -83,7 +82,7 @@ func WithLogger(l *slog.Logger) Option { return func(cl *Client) { cl.log = l } 
 func WithUserAgent(ua string) Option { return func(cl *Client) { cl.userAgent = ua } }
 
 // New returns a client for the core at base (an absolute URL). hc carries the
-// collector's mTLS identity once enrolment exists (WP0.3).
+// collector's mTLS identity once enrolment exists.
 func New(base string, hc *http.Client, opts ...Option) (*Client, error) {
 	u, err := url.Parse(base)
 	if err != nil {

@@ -7,7 +7,7 @@ import (
 )
 
 // Coverage compares what the collector found for a domain with crt.sh's
-// list of unexpired certificates (the WP0.4 acceptance baseline: at least
+// list of unexpired certificates (the acceptance baseline: at least
 // 95 % of names and certificates). Certificates are compared by serial
 // number, because crt.sh merges a precertificate and its certificate into
 // one row and both share the serial.

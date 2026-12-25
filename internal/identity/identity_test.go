@@ -321,7 +321,7 @@ func TestReloadTakesARenewalSavedByAnotherProcess(t *testing.T) {
 // TestReloadRefusesAnotherIdentity: a later certificate that was saved for
 // another collector, or for another core, is not a renewal of this one. A
 // command whose collector was revoked must stop on a host that was enrolled
-// again meanwhile, not go on under the new identity (Sentinel C44-1).
+// again meanwhile, not go on under the new identity.
 func TestReloadRefusesAnotherIdentity(t *testing.T) {
 	const url, id = "https://core.example", "collector-1"
 	ca := testpki.NewRoot(t, "core CA", time.Now())

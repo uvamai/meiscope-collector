@@ -233,7 +233,7 @@ func TestPreremove(t *testing.T) {
 				t.Errorf("stderr %q: the failed stop must not pass in silence", r.stderr)
 			}
 			// The script's own line: it names the unit and says that it may
-			// still be enabled (N-4); the exit code stays 0, nothing is running.
+			// still be enabled; the exit code stays 0, nothing is running.
 			if !strings.Contains(r.stderr, disableFailed) || strings.Contains(r.stderr, "still running") {
 				t.Errorf("stderr %q: want the line about the unit that may still be enabled, and no claim that it is running", r.stderr)
 			}
@@ -245,7 +245,7 @@ func TestPreremove(t *testing.T) {
 			})
 		}
 		// In a chroot or offline mode is-active prints nothing and exits 0:
-		// that is not "still running" (Sentinel F-2 on collector #39).
+		// that is not "still running".
 		t.Run(arg+"/chroot", func(t *testing.T) {
 			r := newHost(t, true).run(name, []string{"STUB_STATE=", "STUB_RC=0"}, arg)
 			want(t, r, 0, stop, isActive)
@@ -270,7 +270,7 @@ func TestPreremove(t *testing.T) {
 
 // TestPostinstall: a first install starts nothing, an upgrade restarts a
 // running collector, and a systemd that cannot be reached never fails the
-// install (Sentinel F-3 on collector #39).
+// install.
 func TestPostinstall(t *testing.T) {
 	const name = "postinstall.sh"
 	for _, c := range []struct {

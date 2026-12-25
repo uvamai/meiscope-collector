@@ -23,7 +23,7 @@ import (
 )
 
 // switchRun is an enrolled host whose core has its own switch for store and
-// file observations (CUR-1), and the recorded osquery outputs (125
+// file observations, and the recorded osquery outputs (125
 // observations). Every call of run is a new process: only files persist.
 type switchRun struct {
 	*enrolledFixture
@@ -82,7 +82,7 @@ func (s *switchRun) wantStored(t *testing.T, accepted, duplicates int) {
 	}
 }
 
-// TestCoreSwitchOffThenOnLosesNothing is CUR-1 end to end: the collector
+// TestCoreSwitchOffThenOnLosesNothing is the core's switch end to end: the collector
 // sends store and file observations to a core that has them switched off,
 // more than once, and everything arrives, once, after the core's switch is
 // on, with and without the local buffer.

@@ -40,7 +40,7 @@ func init() {
 }
 
 // Defender reads the certificate inventory Defender Vulnerability
-// Management keeps for onboarded devices (FR-DISC-030), with the Microsoft
+// Management keeps for onboarded devices, with the Microsoft
 // Graph Advanced Hunting API. Permission: Microsoft Graph application
 // permission ThreatHunting.Read.All. Graph allows about 45 hunting calls a
 // minute; the default rate is one call every two seconds.

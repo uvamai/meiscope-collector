@@ -111,7 +111,7 @@ func TestEnrolEnvBundleOverridesBuiltIn(t *testing.T) {
 	}
 }
 
-// Sentinel Low-1: a bundle from a file gets the same check as the built-in
+// A bundle from a file gets the same check as the built-in
 // one. A leaf certificate or any block other than a CA certificate (a
 // private key above all) is refused before any request.
 func TestEnrolChecksFileBundles(t *testing.T) {
@@ -152,7 +152,7 @@ func TestEnrolChecksFileBundles(t *testing.T) {
 	}
 }
 
-// Sentinel Low-1/2: enrol says which bundle it trusts and its
+// Enrol says which bundle it trusts and its
 // fingerprints; a MEISCOPE_CA_BUNDLE also gets a note to unset it.
 func TestEnrolPrintsTrustSource(t *testing.T) {
 	core := enroltest.NewCore(t)

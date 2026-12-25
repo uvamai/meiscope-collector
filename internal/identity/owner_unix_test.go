@@ -19,11 +19,10 @@ import (
 // TestSaveMakesAnExistingStateDirectoryOwnerOnly: a state directory that
 // exists with group access (0750) is set to 0700 by Save, so that Load,
 // which refuses anything else, can read the identity just written. Every
-// other test hands Save a directory that is 0700 already (Sentinel D-1 on
-// collector #42).
+// other test hands Save a directory that is 0700 already.
 //
 // Save does this whatever else the directory holds: only the check before an
-// enrolment refuses a directory that seems to be shared (Sentinel C44-D2).
+// enrolment refuses a directory that seems to be shared.
 func TestSaveMakesAnExistingStateDirectoryOwnerOnly(t *testing.T) {
 	ca := testpki.NewRoot(t, "core CA", time.Now())
 	for _, mode := range []os.FileMode{0o750, 0o700 | os.ModeSticky} {
@@ -129,8 +128,7 @@ func TestCheckHandOverStaysInTheDirectoryItOpened(t *testing.T) {
 // TestCheckHandOverReportsAFailedWrite: a state directory whose file system
 // is full is found out by the check, before the code is spent. The probe is
 // at least as large as an identity that was really saved, so a file system
-// with less room than that cannot pass, and it is gone afterwards (Sentinel
-// C44-D1 on collector #44).
+// with less room than that cannot pass, and it is gone afterwards.
 func TestCheckHandOverReportsAFailedWrite(t *testing.T) {
 	_, saved := enrolled(t, enroltest.NewCore(t))
 	ents, err := os.ReadDir(saved)
@@ -175,8 +173,7 @@ func TestCheckHandOverReportsAFailedWrite(t *testing.T) {
 
 // TestCheckHandOverKnowsOnlyItsOwnNames: in a directory that is not
 // owner-only yet, an entry is the collector's by its whole name, or as a
-// temporary file of such a name; a similar name is somebody else's (Sentinel
-// C44-E2).
+// temporary file of such a name; a similar name is somebody else's.
 func TestCheckHandOverKnowsOnlyItsOwnNames(t *testing.T) {
 	const other, mine = "belongs to others", "is the collector's"
 	for name, want := range map[string]string{
@@ -229,7 +226,7 @@ func TestCheckHandOverLeavesAnOwnerOnlyDirectoryAlone(t *testing.T) {
 
 // TestCheckHandOverRestoresTheCallersOwnDirectory: the rule that a directory
 // is never opened up is about another user's; the caller's own is set to
-// 0700 whatever it was (Sentinel C44-D4 on collector #44).
+// 0700 whatever it was.
 func TestCheckHandOverRestoresTheCallersOwnDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(dir, 0o500); err != nil {
@@ -249,8 +246,7 @@ func TestCheckHandOverRestoresTheCallersOwnDirectory(t *testing.T) {
 
 // TestCheckHandOverRefusesADirectoryInPlaceOfAFile: Save cannot replace a
 // directory by one of its files, whichever it is, so the check says so
-// before the code is spent. A link of that name is replaced, not followed
-// (Sentinel C44-D5 on collector #44). The names are those of a saved
+// before the code is spent. A link of that name is replaced, not followed. The names are those of a saved
 // identity.
 func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
 	_, saved := enrolled(t, enroltest.NewCore(t))
@@ -272,7 +268,7 @@ func TestCheckHandOverRefusesADirectoryInPlaceOfAFile(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "holds a directory named "+e.Name()+", where enrol writes a file: move it away.") || !strings.Contains(err.Error(), "The enrolment code was not used") {
 				t.Fatalf("check: %v, want an error that names %s", err, e.Name())
 			}
-			// A directory that is refused stays as it was (Sentinel C44-E5).
+			// A directory that is refused stays as it was.
 			if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
 				t.Errorf("mode %v (%v), want 0755 as before the check", st.Mode().Perm(), err)
 			}
@@ -306,8 +302,7 @@ func (d brokenDir) Readdirnames(n int) ([]string, error) {
 }
 
 // TestStateDirectoryStepsReportAFailure: a directory or an entry that cannot
-// be looked at is an error; it is not taken for one that is in order
-// (Sentinel C44-E2, C44-E5).
+// be looked at is an error; it is not taken for one that is in order.
 func TestStateDirectoryStepsReportAFailure(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // a directory that is not owner-only yet, so that its entries are read
@@ -369,7 +364,7 @@ func TestCheckHandOverNeedsTheOwner(t *testing.T) {
 // TestCheckHandOverNeedsToSeeWhatIsInTheWay: in a directory of the caller's
 // that has no search right the entries can be listed but not looked at. The
 // check stops there and does not guess: a directory in place of ca.pem would
-// otherwise come to light only after the code is spent (Sentinel C44-E5).
+// otherwise come to light only after the code is spent.
 func TestCheckHandOverNeedsToSeeWhatIsInTheWay(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root may look at every entry")

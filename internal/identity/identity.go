@@ -48,7 +48,7 @@ const (
 // current together. Reload in another process takes the four files as soon as
 // it sees a later certificate, and only then: a file written after
 // identity.pem could be missed, and a scope-signing key that the core has
-// retired would stay trusted (Sentinel C44-E1 on collector #44).
+// retired would stay trusted.
 var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
 
 // DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
@@ -221,7 +221,7 @@ func openStateDir(dir string, vet func(*os.Root) error) (*os.Root, *owner, error
 	// read from it and every file is created, handed over and renamed through
 	// it. A directory that another user swaps for a link after this point is
 	// not followed: root keeps writing into the directory it opened, for the
-	// owner it read there (Sentinel P40-4 on collector #40). dir itself may
+	// owner it read there. dir itself may
 	// be a link: systemd makes it one for a dynamic user's state directory.
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -255,8 +255,7 @@ const probePrefix = ".enrol-check-"
 const probeSize = 32 << 10
 
 // CheckHandOver reports whether Save could keep an identity in dir, before
-// the caller spends anything on it (an enrolment code; Sentinel P40-10 on
-// collector #40, C44-4). It prepares dir as Save does (created if missing,
+// the caller spends anything on it (an enrolment code). It prepares dir as Save does (created if missing,
 // mode 0700), then writes one file of zeros there with the steps Save uses,
 // the hand-over to the directory's owner included, and removes it. It is a
 // check, not a guarantee: Save takes every step again.

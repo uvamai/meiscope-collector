@@ -1,5 +1,4 @@
-// Package egress builds the collector's outbound HTTP transport
-// (FR-DISC-033): HTTPS through a forward proxy with CONNECT, from explicit
+// Package egress builds the collector's outbound HTTP transport: HTTPS through a forward proxy with CONNECT, from explicit
 // configuration or the standard environment variables, with an optional
 // extra CA bundle (for a TLS-inspecting proxy or a private core CA).
 //

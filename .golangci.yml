@@ -1,4 +1,4 @@
-# golangci-lint v2 configuration (engineering-standards.md section 2).
+# golangci-lint v2 configuration.
 version: "2"
 
 run:
@@ -18,8 +18,8 @@ linters:
     depguard:
       rules:
         public-repo:
-          # The public collector imports no module from the private core repository
-          # (project-structure.md section 4). The trailing slash keeps
+          # The public collector imports no module from the private core
+          # repository. The trailing slash keeps
           # github.com/uvamai/meiscope-collector allowed.
           deny:
             - pkg: github.com/uvamai/meiscope/

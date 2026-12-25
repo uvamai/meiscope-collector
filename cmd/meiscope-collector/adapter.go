@@ -447,7 +447,7 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 		}
 		totals["withheld"] += rr.Withheld
 	}
-	// Heartbeat fields until the core's heartbeat endpoint exists (WP0.3).
+	// Heartbeat fields until the core's heartbeat endpoint exists.
 	log.Info("adapter run totals", "skipped_oversize", totals["skipped_oversize"], "skipped_excluded", totals["skipped_excluded"],
 		"skipped_limit", totals["skipped_limit"], "skipped_feature_disabled", totals["skipped_feature_disabled"],
 		"withheld", totals["withheld"])
@@ -461,7 +461,7 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 			sw.set(buf.Held() > 0)
 		}
 		res.Add(released)
-		// Heartbeat fields until the core's heartbeat endpoint exists (WP0.3).
+		// Heartbeat fields until the core's heartbeat endpoint exists.
 		log.Info("collector heartbeat", "buffer_depth", buf.Depth(), "buffer_held", buf.Held(), "buffer_expired", buf.Expired(), "sent", res.Sent, "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", res.Rejected, "rejected_reasons", res.Reasons)
 	}
 	if sub == nil && len(dry.obs) > 0 {

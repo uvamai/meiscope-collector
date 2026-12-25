@@ -86,7 +86,7 @@ func enrolWithoutCapability(t *testing.T, capability string, mode os.FileMode) {
 
 // TestEnrolWithoutCAPCHOWNKeepsTheCode: root without CAP_CHOWN cannot give
 // the identity to the owner of the state directory, so enrol stops before it
-// redeems the code (Sentinel P40-10 on collector #40): the core is never
+// redeems the code: the core is never
 // asked and the code stays usable. Needs root and setpriv: the test runs
 // itself again without the capability.
 func TestEnrolWithoutCAPCHOWNKeepsTheCode(t *testing.T) {
@@ -94,15 +94,14 @@ func TestEnrolWithoutCAPCHOWNKeepsTheCode(t *testing.T) {
 }
 
 // TestEnrolWithoutCAPFOWNERKeepsTheCode: root without CAP_FOWNER cannot make
-// another user's directory owner-only. As above, the code is not spent
-// (Sentinel C44-4 on collector #44).
+// another user's directory owner-only. As above, the code is not spent.
 func TestEnrolWithoutCAPFOWNERKeepsTheCode(t *testing.T) {
 	enrolWithoutCapability(t, "fowner", 0o755)
 }
 
 // TestEnrolWithoutRootKeepsTheCode: any other user who cannot create the
 // state directory, or does not own it, keeps the code too, and can enrol
-// with that same code once the directory is right (Sentinel C44-4).
+// with that same code once the directory is right.
 func TestEnrolWithoutRootKeepsTheCode(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into every directory")
@@ -153,12 +152,11 @@ const envTestFileLimit = "MEISCOPE_TEST_FILE_LIMIT"
 // TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten: files in the state
 // directory can be created but not filled, as on a full file system; a limit
 // on the size of the files a process writes brings it about for real. The
-// core is not asked, and the same code works once there is room (Sentinel
-// C44-D1 on collector #44).
+// core is not asked, and the same code works once there is room.
 //
 // The test runs itself again in a child process: the limit holds for a whole
 // process, and SIGXFSZ, once ignored, stays ignored in it even after
-// signal.Reset (Sentinel C44-E6).
+// signal.Reset.
 func TestEnrolKeepsTheCodeWhenTheIdentityCannotBeWritten(t *testing.T) {
 	if os.Getenv(envTestFileLimit) == "" {
 		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v") //nolint:gosec // the test binary itself
@@ -224,12 +222,11 @@ func stateLayout(t *testing.T, base string, mode os.FileMode, entries ...string)
 
 // TestEnrolRefusesASharedStateDirectory: MEISCOPE_STATE_DIR set by mistake
 // to a directory that other programs use. enrol would make it 0700, which as
-// root breaks the host, so it stops before that and keeps the code (Sentinel
-// C44-D2 on collector #44).
+// root breaks the host, so it stops before that and keeps the code.
 //
 // The error shows an entry of that directory, whose name anybody may have
 // chosen, on the terminal of the person who enrols, often root: a name with
-// control characters is escaped (Sentinel C44-E2).
+// control characters is escaped.
 func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 	const hostile = "a\x1b]0;x\a\x1b[2J\n2026 forged \u202ez"
 	type layout struct {
@@ -301,7 +298,7 @@ func TestEnrolRefusesASharedStateDirectory(t *testing.T) {
 // TestEnrolLooksAtEveryEntryOfTheStateDirectory: one foreign entry among
 // many of the collector's own is found wherever the file system lists it. The
 // order differs between file systems (by hash, by age, newest first), so the
-// test reads it and picks a name that is neither the first nor the last (Sentinel C44-E2).
+// test reads it and picks a name that is neither the first nor the last.
 func TestEnrolLooksAtEveryEntryOfTheStateDirectory(t *testing.T) {
 	core := enroltest.NewCore(t)
 	base := t.TempDir()
@@ -420,7 +417,7 @@ func TestEnrolAcceptsEveryStateDirectoryLayout(t *testing.T) {
 
 // TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay: as root or not, enrol does
 // not ask the core when one of the identity's names is a directory, and it
-// leaves the mode of the state directory as it was (Sentinel C44-E5).
+// leaves the mode of the state directory as it was.
 func TestEnrolKeepsTheCodeWhenADirectoryIsInTheWay(t *testing.T) {
 	core := enroltest.NewCore(t)
 	base := t.TempDir()

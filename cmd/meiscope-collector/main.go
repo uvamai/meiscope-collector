@@ -7,7 +7,7 @@
 // Certificate Transparency for the owned domains and serves GET /status. A
 // collector that is not enrolled can instead probe the scope in
 // MEISCOPE_SCOPE_FILE, verified against the pinned keys in
-// MEISCOPE_SCOPE_KEYS, on its rescan schedule (D1), as a dry run: release
+// MEISCOPE_SCOPE_KEYS, on its rescan schedule, as a dry run: release
 // builds send observations to the core only from an enrolled host.
 package main
 

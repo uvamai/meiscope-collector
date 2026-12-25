@@ -1,9 +1,9 @@
-// Package receiver is the optional log-push receiver (decision D4): it takes
+// Package receiver is the optional log-push receiver: it takes
 // result events pushed by a customer's log pipeline (Fluent Bit, Logstash,
 // osquery's TLS logger) and appends them to a spool directory that the
 // osquery adapter's log-sink mode reads.
 //
-// It is the only listener of the collector that accepts data (the WP0.1
+// It is the only listener of the collector that accepts data (the
 // /healthz endpoint serves liveness only), so it is locked down:
 //
 //   - Disabled unless explicitly enabled (Config.Enabled, MEISCOPE_RECEIVER_ENABLED).
