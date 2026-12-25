@@ -241,7 +241,7 @@ func levels(t *testing.T, buf *bytes.Buffer) []string {
 // not logged again (debug), but a fetch that fails for another reason is a
 // warning once, so a network fault that starts while the core refuses the
 // collector is seen. The first fetch that succeeds brings the scopes back,
-// and failures after it are errors again (Sentinel P41-6, P41-7).
+// and failures after it are errors again.
 func TestDropEmptiesTheSetUntilAFetchSucceeds(t *testing.T) {
 	f := newFixture(t)
 	var buf bytes.Buffer
@@ -289,7 +289,7 @@ func TestDropEmptiesTheSetUntilAFetchSucceeds(t *testing.T) {
 
 // TestDroppedWarnsOncePerKindOfFailure: while dropped, failures that differ
 // only in what changes on every attempt (here the local port of the
-// connection) are one kind of failure: one warning (Sentinel P43-5).
+// connection) are one kind of failure: one warning.
 func TestDroppedWarnsOncePerKindOfFailure(t *testing.T) {
 	f := newFixture(t)
 	var buf bytes.Buffer
@@ -316,8 +316,7 @@ func TestDroppedWarnsOncePerKindOfFailure(t *testing.T) {
 
 // TestDroppedWarnsOncePerKindOfNameLookupFailure: a lookup that times out
 // names the local port of its own query in its text; it is one kind of
-// failure all the same. Another outcome of the lookup is another kind
-// (Sentinel C44-7).
+// failure all the same. Another outcome of the lookup is another kind.
 func TestDroppedWarnsOncePerKindOfNameLookupFailure(t *testing.T) {
 	f := newFixture(t)
 	var buf bytes.Buffer
@@ -346,7 +345,7 @@ func TestDroppedWarnsOncePerKindOfNameLookupFailure(t *testing.T) {
 
 // TestDroppedTellsARefusedProxyFromARefusedCore: both end in "connection
 // refused"; the errors are the ones net/http really returns for a loopback
-// port nobody listens on (Sentinel C44-7).
+// port nobody listens on.
 func TestDroppedTellsARefusedProxyFromARefusedCore(t *testing.T) {
 	f := newFixture(t)
 	var buf bytes.Buffer

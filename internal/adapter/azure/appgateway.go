@@ -37,7 +37,7 @@ func init() {
 }
 
 // AppGateway reads the SSL certificates of Application Gateways and the
-// HTTPS listeners that use them (FR-DISC-025). Permission: Reader on the
+// HTTPS listeners that use them. Permission: Reader on the
 // subscriptions (Microsoft.Network/applicationGateways/read).
 type AppGateway struct{ base }
 

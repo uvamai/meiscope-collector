@@ -1,6 +1,5 @@
-# TLS zoo (D1): test-only servers for the probe, run in CI by `task test:zoo`.
-# Images are pinned by digest (open-source licences, founder approval of
-# 2 Nov 2026). Every port is published on 127.0.0.1 only. Certificates come
+# TLS zoo: test-only servers for the probe, run in CI by `task test:zoo`.
+# Images are pinned by digest (open-source licences). Every port is published on 127.0.0.1 only. Certificates come
 # from test/zoo/gen at run time; no key is committed. SQL Server is not in
 # the zoo: its TDS prelogin is tested against an in-process fake.
 name: meiscope-zoo

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Keystore limits (decision D3). The defaults apply to every scan scope;
+// Keystore limits. The defaults apply to every scan scope;
 // a scope may raise them, never beyond the hard ceilings.
 const (
 	DefaultMaxFileBytes int64 = 10 << 20
@@ -82,7 +82,7 @@ const likeEscape = "!"
 // escapeLikeLiteral escapes the LIKE metacharacters '_' and '%', and the
 // escape character itself, in literal text before it is placed into the
 // boundary clause keystoreQuery and countsQuery AND onto a customer root's
-// query (FS-4). A customer-approved folder name may contain '_', which is
+// query. A customer-approved folder name may contain '_', which is
 // as much a LIKE wildcard as '%': left unescaped anywhere, an approved
 // "key_store" also matches the sibling "key0store" or "keyXstore", folders
 // that were never named, approved or run through the deny list.
@@ -94,7 +94,7 @@ const likeEscape = "!"
 // file was queried without a required column in the WHERE clause" — SQLite
 // only offers a plain, no-ESCAPE LIKE to a virtual table's xBestIndex as a
 // usable constraint). That is what broke every Windows keystore query in CI
-// when FS-4's first attempt escaped those patterns directly; see
+// when a first attempt escaped those patterns directly; see
 // windowsRoots' doc comment.
 func escapeLikeLiteral(s string) string {
 	r := strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_")
@@ -123,7 +123,7 @@ func extCondition() string {
 
 // rootBoundary returns the extra AND condition that keeps a customer root
 // containing '_' from also matching an unapproved sibling folder in the
-// rows a query actually returns (FS-4), or "" for a default root (boundary
+// rows a query actually returns, or "" for a default root (boundary
 // == ""), which needs none. It is independent of likeAny's own patterns, so
 // it never affects whether osquery recognizes those as a usable directory-walk
 // constraint: osquery may still candidate-walk a sibling directory that

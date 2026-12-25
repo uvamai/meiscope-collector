@@ -27,7 +27,7 @@ func TestPinnedOnlyNeedsABundle(t *testing.T) {
 	}
 }
 
-// AC-G3-14: a server certificate the system trusts but the bundle does not is
+// A server certificate the system trusts but the bundle does not is
 // refused when pinned, and accepted when not (the positive control). The
 // system store is faked with SSL_CERT_FILE, which Go reads on Linux only.
 func TestPinnedOnlyIgnoresSystemRoots(t *testing.T) {

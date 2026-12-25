@@ -27,7 +27,7 @@ func renamed(f func()) []string {
 // TestIdentityPEMIsWrittenLast: the rename of identity.pem makes an
 // enrolment or a renewal current for every other process, so the three files
 // that go with it must be in place by then. The order of those three does
-// not matter (Sentinel C44-E1 on collector #44).
+// not matter.
 func TestIdentityPEMIsWrittenLast(t *testing.T) {
 	ca := testpki.NewRoot(t, "core CA", time.Now())
 	k1 := scopeKey(t, "k1")
@@ -63,7 +63,7 @@ func TestIdentityPEMIsWrittenLast(t *testing.T) {
 
 // TestAnIdentityFileWithoutContentIsNotWritten: when the content of one of
 // the four files is missing or empty, whichever it is, the write fails and
-// the files that are there stay as they are (Sentinel C44-E1).
+// the files that are there stay as they are.
 func TestAnIdentityFileWithoutContentIsNotWritten(t *testing.T) {
 	full := map[string][]byte{}
 	for _, n := range identityFiles {

@@ -81,7 +81,7 @@ func TestAnswerThatDoesNotFitTheBatch(t *testing.T) {
 						t.Fatalf("setup: %+v", res)
 					}
 				}
-				depth, held, before := b.Depth(), b.Held(), snapshot(t, dir, buffer.Files()...)
+				depth, held, before := b.Depth(), b.Held(), snapshot(t, dir)
 				used := map[int]uint64{}
 				for name, rejected := range map[string][]submit.Rejection{
 					"2 repeats": repeat(2), "60000 repeats": repeat(60_000), "a final one twice": invalid,
@@ -96,7 +96,7 @@ func TestAnswerThatDoesNotFitTheBatch(t *testing.T) {
 					if err == nil || res.Sent != 0 || res.Held != 0 || b.Depth() != depth || b.Held() != held {
 						t.Fatalf("%s: %+v, %v, depth %d, held %d", name, res, err, b.Depth(), b.Held())
 					}
-					if !maps.EqualFunc(before, snapshot(t, dir, buffer.Files()...), bytes.Equal) {
+					if !maps.EqualFunc(before, snapshot(t, dir), bytes.Equal) {
 						t.Fatalf("%s: a file changed", name)
 					}
 				}

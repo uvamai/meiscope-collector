@@ -29,7 +29,9 @@ task lint
 - Format with `gofumpt`; `task lint` must be clean.
 - Never add a probe that authenticates to a target; the TLS handshake stops
   after the server's Certificate message.
-- Credentials and private keys are never written to disk, logs or observations.
+- Credentials are never written to disk in clear text, to logs or to
+  observations. Private keys never leave the host and are never written to
+  logs or observations.
 - Changes to `api/collector.yaml` are additive only within `/v1`. A new request
   field goes into the core first. The collector sends it only after that core is
   live, because the core refuses unknown fields at enrolment and certificate
@@ -43,7 +45,7 @@ task lint
 
 ## Pull requests
 
-- Short-lived branches (`feat/...`, `fix/...`, `docs/...`), squash-merged with a
-  [Conventional Commit](https://www.conventionalcommits.org/) title, for
-  example `feat(probe): add LDAP StartTLS plugin`.
+- Short-lived branches (`feat/...`, `fix/...`, `docs/...`). The title follows
+  [Conventional Commits](https://www.conventionalcommits.org/), for example
+  `feat(probe): add LDAP StartTLS plugin`. We merge with a merge commit.
 - CI (`.github/workflows/pr.yml`) must be green.

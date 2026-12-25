@@ -253,7 +253,7 @@ func TestRunOnceAdvancesCursorOnlyAfterSink(t *testing.T) {
 
 // TestRunOnceKeepsTheCursorWhileWithheld: a sink that does not take the
 // observations because the core has them switched off is no error, and the
-// same delta is offered again until the core takes it (CUR-1).
+// same delta is offered again until the core takes it.
 func TestRunOnceKeepsTheCursorWhileWithheld(t *testing.T) {
 	cur, _ := adapter.LoadCursors("")
 	cfg := adapter.Config{Name: "c1", Adapter: "counter"}

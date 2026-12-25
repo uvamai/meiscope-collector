@@ -19,7 +19,7 @@ const (
 // Config is the collector's runtime configuration, read from the environment.
 type Config struct {
 	// CoreURL is the base URL of the Meiscope core (MEISCOPE_CORE_URL).
-	// Optional in WP0.1: the collector does not contact the core yet.
+	// Optional: without it the collector does not contact the core.
 	CoreURL string
 	// HealthAddr is the local listen address of /healthz (MEISCOPE_HEALTH_ADDR).
 	HealthAddr string

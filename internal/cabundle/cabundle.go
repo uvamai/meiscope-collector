@@ -1,6 +1,6 @@
 // Package cabundle is the Meiscope CA bundle built into the collector: the
 // trust anchors for the core's collector endpoint, which enrol trusts by
-// default and alone (design §5.4, AC-G3-14). It holds public CA certificates
+// default and alone. It holds public CA certificates
 // only, never a private key.
 //
 // Source: meiscope-collector-ca.pem in this directory, committed to git

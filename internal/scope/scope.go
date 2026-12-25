@@ -6,8 +6,7 @@
 // ScanPolicy: rates, windows, deny-list, canary) and who authorised it. The
 // core signs it with its Ed25519 job-signing key; the collector refuses any
 // scope that is unsigned, signed by another key, expired, not yet valid, or
-// missing its authorisation record (security-architecture.md §5,
-// design-review finding 6). Nothing in a scope is trusted before Verify.
+// missing its authorisation record. Nothing in a scope is trusted before Verify.
 package scope
 
 import (

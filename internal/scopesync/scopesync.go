@@ -135,8 +135,7 @@ func (s *Set) Refresh(ctx context.Context) error {
 
 // errorClass tells one kind of fetch failure from another: the text of the
 // innermost wrapped error. The outer text can change on every attempt
-// without the failure changing, e.g. with the local port of the connection
-// (Sentinel P43-5). Two kinds need more than that text (C44-7):
+// without the failure changing, e.g. with the local port of the connection. Two kinds need more than that text:
 //   - a failed name lookup carries the local port of its own query as plain
 //     text, so its class is the name and how the lookup failed;
 //   - a connection to the proxy fails with the same innermost text as one to

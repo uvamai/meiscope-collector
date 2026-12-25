@@ -283,7 +283,7 @@ func TestPauseStopsAtOnce(t *testing.T) {
 	t.Logf("pause took %v with %d connections open", took, before)
 }
 
-// FS-1: a canary batch that fails outright (every attempt refused) must
+// A canary batch that fails outright (every attempt refused) must
 // stop the run instead of being treated as a pass, so the full target list
 // is never scanned. The two canary targets are closed ports; the third
 // target is a real TLS server that must never see a connection.
