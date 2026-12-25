@@ -226,6 +226,7 @@ func (s *Stream) load(f found) error {
 	}
 	s.acked, s.next = acked, acked+1
 	unknown := uint64(0) // damage at the end, where the number of records is not known
+	keyLost := false     // a segment could not be opened, and so not the position either
 	for _, seg := range f.odd {
 		if err := s.b.setAside(s.path(seg), s.name+"-"+segmentName(seg.number)); err != nil {
 			return err
@@ -274,6 +275,7 @@ func (s *Stream) load(f found) error {
 				return err
 			}
 			s.logError("set a segment aside that cannot be read", "number", seg.number, "error", seg.err)
+			keyLost = keyLost || errors.Is(seg.err, errWrongKey)
 			s.next = max(s.next, seg.number, end)
 			continue
 		}
@@ -283,7 +285,12 @@ func (s *Stream) load(f found) error {
 	}
 	if lost := s.next - acked - 1 - uint64(len(s.pending)) + unknown; lost > 0 {
 		s.corrupt = int(lost) //nolint:gosec // a number of records
-		s.logError("records are damaged or missing; their observations are lost", "records", lost)
+		text := "records are damaged or missing; their observations are lost"
+		if keyLost && !s.positioned {
+			// Without the key nothing says how far the first segment was delivered.
+			text = "the key of these records is lost, and their observations with it; at most this many, because some may have been delivered before"
+		}
+		s.logError(text, "records", lost)
 	}
 	if s.passLoss(acked) > acked {
 		return s.ack(acked)

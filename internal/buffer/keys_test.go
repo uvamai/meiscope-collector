@@ -29,6 +29,9 @@ func ownKeys(d *powerloss.Disk, clk clock.Clock, log *bytes.Buffer) Options {
 
 func openOwn(t *testing.T, d *powerloss.Disk, clk clock.Clock) (*Buffer, *bytes.Buffer) {
 	t.Helper()
+	if !checksPrivate {
+		t.Skip("own keys are refused on this system")
+	}
 	var log bytes.Buffer
 	b, err := Open(ownKeys(d, clk, &log))
 	if err != nil {
@@ -422,6 +425,11 @@ func TestLostKey(t *testing.T) {
 			ct, _ := b.Named("ct")
 			if n := b.Corrupt() + ct.Corrupt(); n != inFourParts || log.Len() == 0 {
 				t.Fatalf("%d lost, want %d; %s", n, inFourParts, log.String())
+			}
+			// The positions went with the key, so what was delivered of the
+			// first segments is counted too: the log must not call it exact.
+			if n := strings.Count(log.String(), "at most this many"); n != 4 {
+				t.Fatalf("%d of 4 counts are called an upper bound: %s", n, log.String())
 			}
 			aside, keyKept := 0, false
 			for name, content := range d.Files() {

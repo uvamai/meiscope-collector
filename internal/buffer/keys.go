@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,7 +23,8 @@ import (
 // With Options.OwnKeys the buffer makes its keys itself and keeps each in a
 // file key-<n> beside the streams: 32 random bytes, mode 0600. The highest
 // number is the current one. This protects a copied segment, not the directory:
-// a copy or backup of it holds data and keys together.
+// a copy or backup of it holds data and keys together. One process uses a
+// directory; two that start in it at the same time can replace each other's key.
 //
 // A key is changed in four steps, and Open finishes what was interrupted:
 //
@@ -32,8 +34,9 @@ import (
 //  3. and renamed over the old one, so at any time it is the old or the new one.
 //  4. When no segment uses them any more, the other keys are deleted.
 //
-// Nothing can be sent before the last step. Data under a deleted key cannot be
-// read any more, but deleting a file does not prove that an SSD or a snapshot
+// Nothing can be sent before the last step, and steps 2 and 3 need free space
+// for a copy of the largest segment: on a full disk Open fails until there is
+// room. Data under a deleted key cannot be read any more, but deleting a file does not prove that an SSD or a snapshot
 // has no copy of the key.
 const (
 	keyPrefix = "key-"
@@ -93,10 +96,12 @@ func (b *Buffer) readKeys() (damaged []uint32, temps []string, _ error) {
 		}
 		b.lastKey = max(b.lastKey, number)
 		if size != KeySize || bytes.Equal(raw, make([]byte, KeySize)) {
+			clear(raw)
 			damaged = append(damaged, number)
 			continue
 		}
 		aead, err := newAEAD(raw)
+		clear(raw) // the cipher has its own copy
 		if err != nil {
 			return nil, nil, err
 		}
@@ -108,6 +113,10 @@ func (b *Buffer) readKeys() (damaged []uint32, temps []string, _ error) {
 // settleKeys sets the damaged keys aside, and those that open none of the
 // segments that name them, because their file was replaced. The segments follow
 // in load. Then it chooses the current key or makes one.
+//
+// What is set aside stays for 72 hours, but at most 64 MiB of it, the newest
+// (setAside). Above that the key goes first; the segments cannot be opened
+// without it anyway.
 func (b *Buffer) settleKeys(all []found, damaged []uint32, temps []string) error {
 	for _, t := range temps {
 		if err := b.fs.Remove(t); err != nil {
@@ -120,7 +129,7 @@ func (b *Buffer) settleKeys(all []found, damaged []uint32, temps []string) error
 			switch {
 			case errors.Is(seg.err, errWrongKey):
 				failed[seg.key] = true
-				b.lastKey = max(b.lastKey, seg.key) // a new key gets a number no segment names
+				b.named[seg.key] = true // a new key gets a number no segment names
 			case !errors.Is(seg.err, fsutil.ErrDamaged):
 				opened[seg.key] = true
 			}
@@ -148,13 +157,32 @@ func (b *Buffer) settleKeys(all []found, damaged []uint32, temps []string) error
 	return nil
 }
 
-// newKey makes the next key and the current one. No file is ever overwritten.
+// newKey makes the next key and the current one, under the first number above
+// the key files that no segment names.
+//
+// No key file is overwritten: the name must be free just before the new file
+// gets it. Between that look and the rename another process could still take
+// the name; only the rule of one process for a directory excludes that.
 func (b *Buffer) newKey() error {
-	if b.lastKey == math.MaxUint32 {
-		return errors.New("no key number is left")
+	number := b.lastKey
+	for {
+		if number == math.MaxUint32 {
+			return errors.New("no key number is left")
+		}
+		if number++; !b.named[number] {
+			break
+		}
 	}
-	b.lastKey++
+	path := b.keyPath(number)
+	switch f, err := b.fs.OpenFile(path, os.O_RDONLY, 0); {
+	case err == nil:
+		_ = f.Close()
+		return fmt.Errorf("%s was not there at the start, so another process uses this directory. It was not changed; give each collector a buffer directory of its own", path)
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
 	raw := make([]byte, KeySize)
+	defer clear(raw)
 	if _, err := rand.Read(raw); err != nil {
 		return err
 	}
@@ -162,11 +190,12 @@ func (b *Buffer) newKey() error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.Replace(b.fs, b.keyPath(b.lastKey), raw); err != nil {
+	if err := fsutil.Replace(b.fs, path, raw); err != nil {
 		return err
 	}
-	b.key = key{b.lastKey, aead, b.opts.Clock.Now()}
-	b.keys[b.lastKey] = b.key
+	b.lastKey = number
+	b.key = key{number, aead, b.opts.Clock.Now()}
+	b.keys[number] = b.key
 	return nil
 }
 
@@ -241,7 +270,10 @@ func (b *Buffer) rewrite() error {
 }
 
 // rewriteSegment replaces seg by one with the same records under the current
-// key. A damaged record keeps its place, as one without content.
+// key. A damaged record keeps its place, as one without content. When a record
+// that waits cannot be reached any more, because the file was damaged after
+// the start, nothing is replaced: the file is what shows the damage, and the
+// next Open counts and reports it.
 func (s *Stream) rewriteSegment(seg *segment) error {
 	out, next, err := s.newHeader(seg.number)
 	if err != nil {
@@ -260,6 +292,11 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 	})
 	if err = errors.Join(err, sealErr); err != nil {
 		return err
+	}
+	for _, e := range s.pending {
+		if _, ok := places[e.seq]; e.seg == seg && !ok {
+			return fmt.Errorf("%s: %w: record %d cannot be reached any more; the file was not changed", s.path(seg), fsutil.ErrDamaged, e.seq)
+		}
 	}
 	if err := fsutil.Replace(s.fs(), s.path(seg), out); err != nil {
 		return err

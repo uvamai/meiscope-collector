@@ -76,6 +76,8 @@ var (
 	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity; nothing was sent or changed. Use the identity that collected them, or move the buffer directory away: then they are not sent")
 
 	errClosed = errors.New("buffer is closed")
+	// errNoOwnKeys is for a system where nothing shows who may read a key file.
+	errNoOwnKeys = errors.New("a buffer cannot keep its own keys on this system: who may read a key file cannot be checked here")
 )
 
 // Options configure a buffer.
@@ -116,9 +118,10 @@ type Buffer struct {
 	mu      sync.Mutex // for everything below and the streams
 	streams map[string]*Stream
 	used    [2]int64
-	key     key            // the current one
-	keys    map[uint32]key // all that can be used
-	lastKey uint32         // the highest number seen
+	key     key             // the current one
+	keys    map[uint32]key  // all that can be used
+	lastKey uint32          // the highest number of a key file
+	named   map[uint32]bool // numbers that segments name which no key opened
 	closed  bool
 	started bool
 }
@@ -132,6 +135,9 @@ type Buffer struct {
 func Open(opts Options) (*Buffer, error) {
 	if opts.OwnKeys && !opts.Key.Empty() {
 		return nil, errors.New("a buffer that makes its own keys takes none")
+	}
+	if opts.OwnKeys && !checksPrivate {
+		return nil, errNoOwnKeys
 	}
 	if !opts.OwnKeys && len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
@@ -161,7 +167,7 @@ func Open(opts Options) (*Buffer, error) {
 		opts.Key = credential.Secret{} // from here on only the cipher needs it
 	}
 	b := &Buffer{
-		opts: opts, fs: opts.fs, keys: keys, key: keys[0],
+		opts: opts, fs: opts.fs, keys: keys, key: keys[0], named: map[uint32]bool{},
 		epoch: sha256.Sum256([]byte(epochFull)), owner: sha256.Sum256([]byte(opts.Owner)),
 		// A quarter, so that a small buffer gets space back before it is empty.
 		segmentBytes: min(maxSegment, opts.MaxBytes/4),

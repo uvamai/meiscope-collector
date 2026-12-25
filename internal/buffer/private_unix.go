@@ -8,6 +8,9 @@ import (
 	"syscall"
 )
 
+// checksPrivate says that privateFile can tell who may read a file.
+const checksPrivate = true
+
 // privateFile says whether only this user can read the file and no other name
 // leads to it.
 func privateFile(fi fs.FileInfo) bool {

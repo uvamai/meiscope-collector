@@ -158,6 +158,9 @@ func (s sealer) plain(seq uint64, body []byte) ([]byte, error) {
 	if s.aead == nil {
 		return nil, errWrongKey
 	}
+	if len(body) < nonceSize+tagSize {
+		return nil, fmt.Errorf("%w: a record of %d bytes", fsutil.ErrDamaged, len(body))
+	}
 	return s.aead.Open(nil, body[:nonceSize], body[nonceSize:], s.aad(seq))
 }
 
