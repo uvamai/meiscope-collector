@@ -1251,7 +1251,7 @@ func TestLossCountsOnce(t *testing.T) {
 }
 
 // TestLossBeforeALostEnd: the numbers go on after a segment that was set aside,
-// so the one missing before it is counted too.
+// so what is missing or unreadable before the last one is counted too.
 func TestLossBeforeALostEnd(t *testing.T) {
 	d, names := segments(t)
 	n := len(names)
@@ -1264,6 +1264,13 @@ func TestLossBeforeALostEnd(t *testing.T) {
 	b, _ := mustOpen(t, d)
 	if want := int(last - missing + 1); b.Corrupt() != want { //nolint:gosec // small
 		t.Fatalf("corrupt %d, want %d", b.Corrupt(), want)
+	}
+	d, _ = segments(t)
+	for _, name := range names {
+		d.Put(name, []byte("x"))
+	}
+	if b, _ = mustOpen(t, d); b.Corrupt() != int(last) || b.next != last { //nolint:gosec // small
+		t.Fatalf("corrupt %d, next %d; the last segment began with %d", b.Corrupt(), b.next, last)
 	}
 }
 
