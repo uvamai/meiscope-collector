@@ -53,3 +53,24 @@ func TestRootGivesTheVaultSetupToTheService(t *testing.T) {
 	h.ok("vault", "off", "--yes")
 	check(2)
 }
+
+// TestVaultOffWithoutSudo: what is not to be seen is neither "no vault" nor a
+// damaged setup, and nothing of it is changed.
+func TestVaultOffWithoutSudo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("no directory is closed to root")
+	}
+	h := newVaultHost(t, fullVault)
+	h.ok("vault", "use", h.setup, "--remove-file-values")
+	state := filepath.Dir(h.installed)
+	if err := os.Chmod(state, 0); err != nil {
+		t.Fatal(err)
+	}
+	h.wantErr("Run the command with sudo", "vault", "off", "--yes")
+	if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // as it was
+		t.Fatal(err)
+	}
+	if mark, installed := h.state(); mark == "" || !installed {
+		t.Errorf("mark %q, installed %v", mark, installed)
+	}
+}

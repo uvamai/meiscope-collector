@@ -178,7 +178,7 @@ func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(strin
 	return file.WithLock(ctx, true, func(l *credential.Locked) error {
 		conf, confErr := vault.Load(stateDir(getenv), vaultEnv(getenv))
 		if errors.Is(confErr, fs.ErrPermission) {
-			return confErr
+			return fmt.Errorf("%w; nothing was changed. Run the command with sudo", confErr)
 		}
 		contents, err := fileContents(l)
 		if err != nil {
