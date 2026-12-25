@@ -114,6 +114,28 @@ func TestClean(t *testing.T) {
 	}
 }
 
+// TestTheNumberOfEntriesIsLimited: the owner of the directory can fill it, and
+// root reads the names into its memory.
+func TestTheNumberOfEntriesIsLimited(t *testing.T) {
+	defer func(n int) { entryLimit = n }(entryLimit)
+	entryLimit = 3
+	d, dir := openTest(t)
+	for _, n := range []string{"a", "b", ".c-1"} {
+		must(t, os.WriteFile(filepath.Join(dir, n), nil, 0o600))
+	}
+	if entries, err := d.ReadDir("."); err != nil || len(entries) != 3 {
+		t.Errorf("at the limit: %v, %v", entries, err)
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "d"), nil, 0o600))
+	_, readErr := d.ReadDir(".")
+	_, leftErr := d.Leftovers("c")
+	for what, err := range map[string]error{"ReadDir": readErr, "Leftovers": leftErr, "Clean": d.Clean("c")} {
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "more than 3 entries") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
 func TestLock(t *testing.T) {
 	d, dir := openTest(t)
 	take := func(m Mode, wait time.Duration) (*Lock, error) {

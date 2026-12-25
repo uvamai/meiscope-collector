@@ -12,6 +12,7 @@ package identity
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,6 +47,11 @@ const (
 	scopeKeysFile = "scope-keys.json" // the pinned scope-signing keys
 	metaFile      = "identity.json"   // collector id and core URL
 )
+
+// LockFile is the lock under which the identity files are written.
+const LockFile = "identity.lock"
+
+const lockWait = 10 * time.Second
 
 // identityNames are the files Save and Replace write, in that order:
 // identity.pem last, because its rename makes the new key and certificate
@@ -305,7 +312,49 @@ func CheckHandOver(dir string, ours ...string) error {
 	if err := files.Remove(name); err != nil {
 		return cannotKeep(dir, err)
 	}
-	return nil
+	lock, err := files.lock()
+	if err != nil {
+		return cannotKeep(dir, err)
+	}
+	return lock.Unlock()
+}
+
+// lock takes the lock for writing the identity files.
+func (s stateFiles) lock() (*statedir.Lock, error) {
+	return s.Lock(context.Background(), LockFile, statedir.Exclusive, lockWait)
+}
+
+// clean removes what a crash left of the identity files. The caller holds the
+// lock.
+func clean(d *statedir.Dir) error {
+	var errs []error
+	for _, name := range identityNames {
+		errs = append(errs, d.Clean(name))
+	}
+	return errors.Join(errs...)
+}
+
+// Clean removes the temporary files that an interrupted enrolment or renewal
+// left in dir: one of them can hold a private key. It is called at the start
+// of the service and changes nothing, the lock included, when there are none.
+func Clean(dir string) error {
+	d, err := statedir.Open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if left, err := d.Leftovers(identityNames...); err != nil || !left {
+		return err
+	}
+	lock, err := stateFiles{Dir: d}.lock() // waits for a writer, whose files these may be
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+	return clean(d)
 }
 
 // errInTheWay marks a directory that has the name of an identity file.
@@ -367,21 +416,31 @@ func usedByOthers(d openDir, ours []string) error {
 	if st.Mode().Perm() == 0o700 {
 		return nil
 	}
-	names, err := d.Readdirnames(-1)
-	if err != nil {
-		return err
-	}
-	known := append([]string{"lost+found"}, identityNames...)
+	known := append([]string{"lost+found", LockFile}, identityNames...)
 	known = append(known, ours...)
-	for _, n := range names {
-		if !slices.ContainsFunc(known, func(k string) bool {
-			return n == k || strings.HasPrefix(n, "."+k+".") || strings.HasPrefix(n, "."+k+"-")
-		}) && !strings.HasPrefix(n, probePrefix) && !strings.HasPrefix(n, "."+probePrefix) {
-			return fmt.Errorf("%w (its mode is %v and it holds %q)", errShared, st.Mode(), n)
+	// In parts and up to a limit: another user may have filled the directory.
+	for seen := 0; ; {
+		names, err := d.Readdirnames(namesAtOnce)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		for _, n := range names {
+			if !slices.ContainsFunc(known, func(k string) bool {
+				return n == k || strings.HasPrefix(n, "."+k+".") || strings.HasPrefix(n, "."+k+"-")
+			}) && !strings.HasPrefix(n, probePrefix) && !strings.HasPrefix(n, "."+probePrefix) {
+				return fmt.Errorf("%w (its mode is %v and it holds %q)", errShared, st.Mode(), n)
+			}
+		}
+		if err != nil || len(names) == 0 {
+			return nil
+		}
+		if seen += len(names); seen > statedir.MaxEntries {
+			return fmt.Errorf("%w (it holds more than %d entries)", errShared, statedir.MaxEntries)
 		}
 	}
-	return nil
 }
+
+const namesAtOnce = 1000
 
 func cannotKeep(dir string, err error) error {
 	return fmt.Errorf("the identity cannot be kept in the state directory %s (%w): run enrol as root, or as the user that owns the directory, and check that it is writable and has mode 0700. The enrolment code was not used", dir, err)
@@ -408,6 +467,12 @@ func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Cre
 	if err != nil {
 		return err
 	}
+	lock, err := files.lock()
+	if err != nil {
+		return fmt.Errorf("state directory: %w", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+	_ = clean(files.Dir) // not a reason to lose the new identity; the next start tries again and reports it
 	if err := writeFiles(files, map[string][]byte{
 		caFile:        []byte(cred.CABundle),
 		scopeKeysFile: append(keys, '\n'),

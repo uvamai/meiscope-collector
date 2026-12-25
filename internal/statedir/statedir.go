@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,9 +130,9 @@ func (d *Dir) ReadDir(name string) ([]fs.DirEntry, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	entries, err := f.ReadDir(maxEntries + 1)
-	if len(entries) > maxEntries {
-		return nil, d.refuse(name, fmt.Sprintf("more than %d entries", maxEntries))
+	entries, err := f.ReadDir(entryLimit + 1)
+	if len(entries) > entryLimit {
+		return nil, d.refuse(name, fmt.Sprintf("more than %d entries", entryLimit))
 	}
 	if errors.Is(err, io.EOF) {
 		err = nil
@@ -139,8 +140,11 @@ func (d *Dir) ReadDir(name string) ([]fs.DirEntry, error) {
 	return entries, err
 }
 
-// maxEntries keeps another user from filling root's memory with names.
-const maxEntries = 100_000
+// MaxEntries keeps another user from filling root's memory with names.
+const MaxEntries = 100_000
+
+// entryLimit is MaxEntries; a test lowers it.
+var entryLimit = MaxEntries
 
 // OpenFile implements fsutil.FS. It opens a file that is there, or makes one
 // with O_CREATE and O_EXCL together. When root opens a file in a directory
@@ -324,6 +328,24 @@ func (d *Dir) Read(name string, limit int64) ([]byte, fs.FileMode, error) {
 	return b, st.Mode(), nil
 }
 
+// temporaryFor says whether entry is a temporary name of the file name.
+func temporaryFor(name, entry string) bool {
+	random, ok := strings.CutPrefix(entry, "."+name+"-")
+	return ok && !strings.Contains(random, "-")
+}
+
+// Leftovers reports whether there are temporary files of one of names: from a
+// crash, or of somebody who is writing right now.
+func (d *Dir) Leftovers(names ...string) (bool, error) {
+	entries, err := d.ReadDir(".")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return slices.ContainsFunc(names, func(n string) bool { return temporaryFor(n, e.Name()) })
+	}), nil
+}
+
 // Clean removes the temporary files that a crash left while name was
 // written. The caller holds the lock under which name is written.
 func (d *Dir) Clean(name string) error {
@@ -336,8 +358,7 @@ func (d *Dir) clean(name string, which func(fs.FileInfo) bool) error {
 		return err
 	}
 	for _, e := range entries {
-		random, ok := strings.CutPrefix(e.Name(), "."+name+"-")
-		if !ok || strings.Contains(random, "-") {
+		if !temporaryFor(name, e.Name()) {
 			continue
 		}
 		st, err := d.root.Lstat(e.Name())

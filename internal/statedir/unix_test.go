@@ -306,6 +306,36 @@ func TestOpenRootOnTheWay(t *testing.T) {
 	}
 }
 
+// TestOpenRootThroughStickyDirectories: in a directory such as /tmp everybody
+// can make links. Root follows its own there and nobody else's, only when the
+// directory is root's, and nothing below a directory of another user.
+func TestOpenRootThroughStickyDirectories(t *testing.T) {
+	needsRoot(t)
+	base := t.TempDir()
+	at := func(p string) string { return filepath.Join(base, p) }
+	must(
+		t, os.Mkdir(at("target"), 0o700),
+		os.Mkdir(at("tmp"), 0o700), os.Chmod(at("tmp"), 0o777|os.ModeSticky),
+		os.Symlink(at("target"), at("tmp/roots")), os.Symlink(at("target"), at("tmp/theirs")),
+		os.Lchown(at("tmp/theirs"), serviceUser, serviceGroup),
+		os.Mkdir(at("theirtmp"), 0o700), os.Symlink(at("target"), at("theirtmp/roots")),
+		os.Chmod(at("theirtmp"), 0o777|os.ModeSticky), os.Chown(at("theirtmp"), serviceUser, serviceGroup),
+		os.MkdirAll(at("their/in"), 0o755), os.Symlink(at("target"), at("their/in/roots")),
+		os.Chown(at("their"), serviceUser, serviceGroup),
+	)
+	for path, follow := range map[string]bool{
+		"tmp/roots": true, "tmp/theirs": false, "theirtmp/roots": false, "their/in/roots": false,
+	} {
+		root, err := OpenRoot(at(path), false)
+		if (err == nil) != follow {
+			t.Errorf("%s: followed %v, want %v (%v)", path, err == nil, follow, err)
+		}
+		if err == nil {
+			_ = root.Close()
+		}
+	}
+}
+
 // TestSwapsWhileRootWorks: the service's user exchanges the names for links
 // as fast as it can, while root reads, writes and locks.
 func TestSwapsWhileRootWorks(t *testing.T) {
