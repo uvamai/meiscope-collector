@@ -1,11 +1,12 @@
 package buffer
 
 import (
-	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -23,7 +24,7 @@ func (allWithheld) Submit(_ context.Context, obs []submit.Observation) (submit.R
 // stays in the buffer.
 func TestNotAcknowledgedWhenHoldingFails(t *testing.T) {
 	dir := t.TempDir()
-	opts := Options{Dir: dir, Key: bytes.Repeat([]byte{7}, KeySize)}
+	opts := Options{Dir: dir, Key: credential.NewSecret(strings.Repeat("\x07", KeySize))}
 	b, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)

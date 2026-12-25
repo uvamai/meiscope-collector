@@ -26,7 +26,7 @@ The package installs:
 ```sh
 sudoedit /etc/meiscope-collector/collector.env   # set MEISCOPE_CORE_URL and MEISCOPE_COLLECTOR_NAME
 sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
-                                                  # paste the one-time token, then Enter
+                                                  # paste the one-time token (it is not shown), then Enter
 sudo systemctl enable --now meiscope-collector
 ```
 
@@ -145,8 +145,10 @@ note while it is set.
 
 Give the token through `--token-file PATH` or `--token-file -` (standard
 input) rather than `--token`: command-line arguments are visible to other
-users of the host. The token is never printed or logged. The older `--token
-TOKEN` still works but is deprecated and prints a warning to that effect.
+users of the host. The token is never printed or logged, and `--token-file -`
+does not show it when you type or paste it at a terminal. The older
+`--token TOKEN` still works but is deprecated and prints a warning to that
+effect.
 
 If enrolment fails with "invalid, expired or already used", ask your
 Meiscope admin for a new code (a reissue of the request's code in the
@@ -591,12 +593,13 @@ The image runs `meiscope-collector run` as the distroless `nonroot` user;
 keep the state directory on a volume so the identity survives restarts.
 
 ```sh
-# once: enrol into the volume (the token is read from standard input);
-# a release image carries the Meiscope CA bundle (see "The Meiscope CA
+# once: enrol into the volume. -t lets the collector ask for the token
+# without showing it; to pipe the token in, leave -t out.
+# A release image carries the Meiscope CA bundle (see "The Meiscope CA
 # bundle"), so nothing else is mounted.
 # For another core, add -v "$PWD/core-ca.pem:/etc/meiscope/core-ca.pem:ro"
 # and -e MEISCOPE_CA_BUNDLE=/etc/meiscope/core-ca.pem.
-docker run --rm -i \
+docker run --rm -it \
   -v meiscope-collector-state:/var/lib/meiscope-collector \
   -e MEISCOPE_CORE_URL=https://<core> \
   -e MEISCOPE_COLLECTOR_NAME=<name> \
@@ -659,20 +662,49 @@ Credentials (the Fleet API token, the Cert Spotter key, the proxy login, the
 buffer key) are read from an age-encrypted file; the process environment is
 not a credential source in release builds.
 
+Put both files into the collector's state directory. The packaged service runs
+under a user that systemd picks, and that directory is the only place whose
+files belong to this user; in a directory of another user it cannot read
+them. Add these lines to `/etc/meiscope-collector/collector.env`:
+
+```sh
+MEISCOPE_CREDENTIAL_FILE=/var/lib/meiscope-collector/credentials.age
+# the collector's keystore
+MEISCOPE_CREDENTIAL_KEY_FILE=/var/lib/meiscope-collector/credentials-key.txt
 ```
-export MEISCOPE_CREDENTIAL_FILE=/var/lib/meiscope/credentials.age
-export MEISCOPE_CREDENTIAL_KEY_FILE=/etc/meiscope/identity.txt   # the collector's keystore, mode 0600
-meiscope-collector credential init                              # creates the age identity
-printf '%s\n' "$TOKEN" | meiscope-collector credential set fleet_api_token
+
+Then, in a root shell (`sudo -s`):
+
+```sh
+set -a; . /etc/meiscope-collector/collector.env; set +a
+meiscope-collector credential init                    # creates the age identity
+meiscope-collector credential set fleet_api_token     # asks for the value
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
-meiscope-collector credential list                              # names only, never values
+meiscope-collector credential list                    # names only, never values
+# after every init and set: give the files to the service's user
+cd /var/lib/meiscope-collector/ && chown -h --reference=. credentials.age credentials-key.txt
+systemctl restart meiscope-collector                  # after a change in collector.env
 ```
 
 Keep the identity file and the credential file apart in backups. The values
-never appear in arguments, logs or errors. A release build refuses to start
+never appear in arguments, logs or errors. Typed at a terminal, the value is
+not shown (`credential set` asks for it), and lines pasted after the first are
+dropped. Some terminals, for example Git Bash on Windows, hand the input on as
+a pipe: the collector then cannot ask, and the terminal may show the value.
+If the collector is killed while it asks (SIGKILL, SIGABRT), the terminal may
+go on not showing what you type: enter `stty echo`.
+
+Every command that works with credentials or the network refuses to start
+while `GODEBUG` contains `http2debug`, because that setting writes request
+headers to the log. A release build refuses to start
 when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds
-(`task build:dev`, tag `devcredentials`) accept them. Vault-backed sources
-(HashiCorp Vault, Azure Key Vault, CyberArk) arrive with WP3.4.
+(`task build:dev`, tag `devcredentials`) accept them. There is no
+other credential source in this release: credentials cannot be read from a
+vault yet.
+
+Set both variables or neither: with only one of them every command that
+needs credentials stops with an error. A credential file that does not exist
+is an error too, not an empty one: only `credential set` creates it.
 
 ## Local buffer
 
@@ -719,3 +751,20 @@ refused (413), more than 1000 events per request or events above 512 KiB are
 refused, and pushed content is parsed only as data: events must be osquery
 result events of the Meiscope pack's queries and are stored as JSON lines.
 Binding to a non-private address is not supported; ask before changing that.
+
+**Changing the token.** The receiver keeps the bearer token in memory for up
+to one minute. Until then the old token is still accepted and the new one is
+refused with 401, and some senders do not repeat a push after a 401. So:
+
+1. store the new token with `credential set`,
+2. wait one minute,
+3. change the token in the sender at once: from now on the old one is refused.
+
+To lose no push at all, stop the sender before step 1 and start it after
+step 3.
+
+If the old token has leaked, restart the receiver right after step 1: the old
+token then ends at once.
+
+If the token cannot be read, pushes are refused with 503. The log says why,
+and the credential is read again 15 seconds later.
