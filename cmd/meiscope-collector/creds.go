@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +15,27 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/vault"
 )
+
+// showRef is a name from the credential file as a command prints it. The
+// service's user can write the file, and root reads the output at a terminal:
+// nothing in a name may control it.
+func showRef(r string) string {
+	if credential.ValidRef(r) {
+		return r
+	}
+	return strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
+}
+
+// showRefs is a list of such names.
+func showRefs(refs []string) string {
+	shown := make([]string, len(refs))
+	for i, r := range refs {
+		shown[i] = showRef(r)
+	}
+	return strings.Join(shown, ", ")
+}
 
 // Credential file settings: MEISCOPE_CREDENTIAL_FILE is the age-encrypted
 // credential file, MEISCOPE_CREDENTIAL_KEY_FILE the collector's age identity
@@ -134,16 +155,19 @@ func readLine(r io.Reader) (string, error) {
 
 // credentialCmd manages the credential file: init creates the identity,
 // set stores one value read from standard input (never from an argument,
-// which would land in shell history), list prints the references only.
-func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
+// which would land in shell history), delete removes one, list prints the
+// references only, and vault names the credentials that come from a vault.
+func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
 	fs := flag.NewFlagSet("credential", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if len(args) == 0 {
-		return errors.New("usage: credential init | set REF (value on stdin) | list")
+		return errors.New("usage: credential init | set REF (value on stdin) | delete REF | list")
 	}
 	sub, rest := args[0], args[1:]
-	if err := fs.Parse(rest); err != nil {
-		return err
+	if sub != "vault" { // it has flags of its own
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
 	}
 	src, ok, err := fileSource(getenv)
 	if err != nil {
@@ -163,30 +187,68 @@ func credentialCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, get
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
+		if err := notFromVault(getenv, fs.Arg(0)); err != nil { // before the value is typed
+			return err
+		}
 		value, err := readValue(stdin, stderr, "value for "+fs.Arg(0))
 		if err != nil {
 			return fmt.Errorf("%w; nothing was stored", err)
 		}
-		if err := src.Set(fs.Arg(0), value); err != nil {
+		err = src.WithLock(ctx, true, func(l *credential.Locked) error {
+			if err := notFromVault(getenv, fs.Arg(0)); err != nil {
+				return err
+			}
+			return l.Set(fs.Arg(0), value)
+		})
+		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "stored credential %s\n", fs.Arg(0))
 		return nil
+	case "delete":
+		if fs.NArg() != 1 {
+			return errors.New("usage: credential delete REF")
+		}
+		err := src.WithLock(ctx, false, func(l *credential.Locked) error {
+			c, err := l.Contents()
+			if err != nil {
+				return err
+			}
+			v, _ := c.Get(fs.Arg(0))
+			if err := notTheBufferKey(getenv, fs.Arg(0), v); err != nil {
+				return err
+			}
+			return l.Delete(fs.Arg(0))
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "deleted credential %s\n", fs.Arg(0))
+		return nil
+	case "vault":
+		return vaultCmd(ctx, rest, stdout, stderr, getenv, src)
 	case "list":
 		refs, err := src.Refs()
 		if err != nil {
 			return err
 		}
 		for _, r := range refs {
-			// The service's user can write the file, and root reads the list at
-			// a terminal: nothing in a name may control it.
-			if !credential.ValidRef(r) {
-				r = strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
-			}
-			fmt.Fprintln(stdout, r)
+			fmt.Fprintln(stdout, showRef(r))
 		}
 		return nil
 	default:
 		return fmt.Errorf("unknown credential subcommand %q", sub)
 	}
+}
+
+// notFromVault refuses a name that the installed vault setup lists.
+func notFromVault(getenv func(string) string, ref string) error {
+	conf, err := vault.Load(stateDir(getenv), vaultEnv(getenv))
+	if err != nil {
+		return nil //nolint:nilerr // no setup, or one that cannot be used: then the mark in the credential file counts
+	}
+	if _, listed := conf.Credentials[ref]; listed {
+		return fmt.Errorf("credential %s comes from the vault: change it there, or take it out of the vault setup first", ref)
+	}
+	return nil
 }

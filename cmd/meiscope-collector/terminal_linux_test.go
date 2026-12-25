@@ -93,7 +93,7 @@ func TestCredentialSetDoesNotShowTheTypedValue(t *testing.T) {
 	dir := t.TempDir()
 	getenv := credEnv(dir)
 	var out, errb bytes.Buffer
-	if err := credentialCmd([]string{"init"}, nil, &out, &errb, getenv); err != nil {
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, &out, &errb, getenv); err != nil {
 		t.Fatal(err)
 	}
 	keyboard, terminal := openPTY(t)
@@ -101,7 +101,9 @@ func TestCredentialSetDoesNotShowTheTypedValue(t *testing.T) {
 		t.Fatal("a new terminal shows what is typed; this one does not")
 	}
 	done := make(chan error, 1)
-	go func() { done <- credentialCmd([]string{"set", "api_token"}, terminal, &out, &errb, getenv) }()
+	go func() {
+		done <- credentialCmd(context.Background(), []string{"set", "api_token"}, terminal, &out, &errb, getenv)
+	}()
 	waitHidden(t, terminal)
 	if _, err := keyboard.WriteString(value + "\n"); err != nil {
 		t.Fatal(err)
@@ -132,13 +134,15 @@ func TestCredentialSetRefusesAValueATerminalMayCut(t *testing.T) {
 	dir := t.TempDir()
 	getenv := credEnv(dir)
 	var out, errb bytes.Buffer
-	if err := credentialCmd([]string{"init"}, nil, &out, &errb, getenv); err != nil {
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, &out, &errb, getenv); err != nil {
 		t.Fatal(err)
 	}
 	for length, ok := range map[int]bool{999: true, 1000: false, 3000: false} {
 		keyboard, terminal := openPTY(t)
 		done := make(chan error, 1)
-		go func() { done <- credentialCmd([]string{"set", "api_token"}, terminal, &out, &errb, getenv) }()
+		go func() {
+			done <- credentialCmd(context.Background(), []string{"set", "api_token"}, terminal, &out, &errb, getenv)
+		}()
 		waitHidden(t, terminal)
 		if _, err := keyboard.WriteString(strings.Repeat("x", length) + "\n"); err != nil {
 			t.Fatal(err)
@@ -159,13 +163,15 @@ func TestCredentialSetInterruptedGivesTheTerminalBack(t *testing.T) {
 	dir := t.TempDir()
 	getenv := credEnv(dir)
 	var out, errb bytes.Buffer
-	if err := credentialCmd([]string{"init"}, nil, &out, &errb, getenv); err != nil {
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, &out, &errb, getenv); err != nil {
 		t.Fatal(err)
 	}
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		_, terminal := openPTY(t)
 		done := make(chan error, 1)
-		go func() { done <- credentialCmd([]string{"set", "api_token"}, terminal, &out, &errb, getenv) }()
+		go func() {
+			done <- credentialCmd(context.Background(), []string{"set", "api_token"}, terminal, &out, &errb, getenv)
+		}()
 		waitHidden(t, terminal)
 		if t.Failed() {
 			return // no prompt: the signal would end the test process
@@ -288,7 +294,7 @@ type typedCommand struct {
 func TestTerminalRoles(t *testing.T) {
 	switch os.Getenv(envRole) {
 	case "command":
-		if err := credentialCmd([]string{"set", "api_token"}, os.Stdin, os.Stdout, os.Stderr, os.Getenv); err != nil {
+		if err := credentialCmd(context.Background(), []string{"set", "api_token"}, os.Stdin, os.Stdout, os.Stderr, os.Getenv); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -323,7 +329,7 @@ func startTyped(t *testing.T, prepare func(terminal *os.File)) *typedCommand {
 	t.Helper()
 	dir := t.TempDir()
 	c := &typedCommand{getenv: credEnv(dir)}
-	if err := credentialCmd([]string{"init"}, nil, io.Discard, io.Discard, c.getenv); err != nil {
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, io.Discard, io.Discard, c.getenv); err != nil {
 		t.Fatal(err)
 	}
 	c.keyboard, c.terminal = openPTY(t)

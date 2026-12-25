@@ -28,6 +28,7 @@ func credEnv(dir string) func(string) string {
 	return envOf(map[string]string{
 		"MEISCOPE_CREDENTIAL_FILE":     filepath.Join(dir, "c.age"),
 		"MEISCOPE_CREDENTIAL_KEY_FILE": filepath.Join(dir, "id.txt"),
+		envStateDir:                    filepath.Join(dir, "state"),
 	})
 }
 
@@ -38,7 +39,7 @@ func TestCredentialCmdInProcess(t *testing.T) {
 	call := func(stdin string, args ...string) error {
 		out.Reset()
 		errb.Reset()
-		return credentialCmd(args, strings.NewReader(stdin), &out, &errb, getenv)
+		return credentialCmd(context.Background(), args, strings.NewReader(stdin), &out, &errb, getenv)
 	}
 	if err := call("", "init"); err != nil || !strings.Contains(out.String(), "identity file") {
 		t.Fatalf("init: %v %s", err, out.String())
@@ -70,7 +71,7 @@ func TestCredentialCmdInProcess(t *testing.T) {
 		t.Error("an empty value was stored")
 	}
 	// Not configured.
-	if err := credentialCmd([]string{"list"}, strings.NewReader(""), &out, &errb, envOf(nil)); err == nil || !strings.Contains(err.Error(), "MEISCOPE_CREDENTIAL_FILE") {
+	if err := credentialCmd(context.Background(), []string{"list"}, strings.NewReader(""), &out, &errb, envOf(nil)); err == nil || !strings.Contains(err.Error(), "MEISCOPE_CREDENTIAL_FILE") {
 		t.Errorf("unconfigured: %v", err)
 	}
 }
@@ -261,12 +262,12 @@ func TestCredentialSetReadsPipesAndFiles(t *testing.T) {
 	dir := t.TempDir()
 	getenv := credEnv(dir)
 	var out, errb bytes.Buffer
-	if err := credentialCmd([]string{"init"}, nil, &out, &errb, getenv); err != nil {
+	if err := credentialCmd(context.Background(), []string{"init"}, nil, &out, &errb, getenv); err != nil {
 		t.Fatal(err)
 	}
 	set := func(f *os.File) (string, error) {
 		errb.Reset()
-		if err := credentialCmd([]string{"set", "api_token"}, f, &out, &errb, getenv); err != nil {
+		if err := credentialCmd(context.Background(), []string{"set", "api_token"}, f, &out, &errb, getenv); err != nil {
 			return "", err
 		}
 		src, _, _ := fileSource(getenv)
@@ -340,29 +341,10 @@ func TestCredentialListControlsNoTerminal(t *testing.T) {
 	if err := errors.Join(credential.InitIdentity(f.IdentityPath), f.Set("api_token", "v")); err != nil {
 		t.Fatal(err)
 	}
-	key, err := os.ReadFile(f.IdentityPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids, err := age.ParseIdentities(bytes.NewReader(key))
-	if err != nil {
-		t.Fatal(err)
-	}
 	names := map[string]string{"api_token": "v", "\x1b]0;title\x07": "v", "a\nb": "v", "c\u202ed\u009b": "v", strings.Repeat("x", 5000): "v"}
-	plain, err := json.Marshal(names)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var enc, out bytes.Buffer
-	w, err := age.Encrypt(&enc, ids[0].(*age.X25519Identity).Recipient())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = w.Write(plain)
-	if err := errors.Join(err, w.Close(), os.WriteFile(f.Path, enc.Bytes(), 0o600)); err != nil {
-		t.Fatal(err)
-	}
-	if err := credentialCmd([]string{"list"}, strings.NewReader(""), &out, io.Discard, getenv); err != nil {
+	plantCredentialFile(t, f, names)
+	var out bytes.Buffer
+	if err := credentialCmd(context.Background(), []string{"list"}, strings.NewReader(""), &out, io.Discard, getenv); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
@@ -373,5 +355,32 @@ func TestCredentialListControlsNoTerminal(t *testing.T) {
 		if len(l) > 200 || strings.ContainsFunc(l, func(r rune) bool { return r < ' ' || r > '~' }) {
 			t.Errorf("%.80q", l)
 		}
+	}
+}
+
+// plantCredentialFile writes entries into the credential file as its owner
+// can with the key, without the checks of the commands.
+func plantCredentialFile(t *testing.T, f credential.FileSource, entries map[string]string) {
+	t.Helper()
+	key, err := os.ReadFile(f.IdentityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enc bytes.Buffer
+	w, err := age.Encrypt(&enc, ids[0].(*age.X25519Identity).Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.Write(plain)
+	if err := errors.Join(err, w.Close(), os.WriteFile(f.Path, enc.Bytes(), 0o600)); err != nil {
+		t.Fatal(err)
 	}
 }

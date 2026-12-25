@@ -179,7 +179,7 @@ func TestSetRefusesWhatCouldNotBeReadAgain(t *testing.T) {
 	if err := f.Set("api_token", "one"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Set("other_token", strings.Repeat("x", 1<<20)); err == nil || !strings.Contains(err.Error(), "nothing was stored") {
+	if err := f.Set("other_token", strings.Repeat("x", 1<<20)); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Errorf("%v", err)
 	}
 	if refs, err := f.Refs(); err != nil || len(refs) != 1 {

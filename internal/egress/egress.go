@@ -125,7 +125,7 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 		}
 		ref := cfg.CredentialRef
 		t.GetProxyConnectHeader = func(ctx context.Context, proxyURL *url.URL, _ string) (http.Header, error) {
-			s, err := creds.Get(ctx, ref)
+			s, err := credential.For(creds, credential.UserProxy).Get(ctx, ref)
 			if err != nil {
 				return nil, fmt.Errorf("proxy %s: credential %s: %w", proxyURL.Host, ref, err)
 			}

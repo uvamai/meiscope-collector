@@ -1,0 +1,234 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/egress"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
+	"github.com/uvamai/meiscope-collector/internal/vault"
+)
+
+const envBufferKeyRef = "MEISCOPE_BUFFER_KEY_REF"
+
+// newVaultReader builds the reader for a vault setup; tests replace it. This
+// version has none, so no setup can be installed with it.
+var newVaultReader = func(*vault.Config) (vault.Reader, error) { return nil, vault.ErrNoReader }
+
+// vaultEnv is what a vault setup must fit on this host.
+func vaultEnv(getenv func(string) string) vault.Env {
+	e := egress.LoadConfig(getenv)
+	env := vault.Env{ProxyURL: e.ProxyURL, ProxyRef: e.CredentialRef, OwnRefs: []string{bufferKeyRef(getenv)}}
+	if env.ProxyURL == "" {
+		for _, k := range []string{"HTTPS_PROXY", "https_proxy"} {
+			if env.ProxyURL == "" {
+				env.ProxyURL = strings.TrimSpace(getenv(k))
+			}
+		}
+	}
+	return env
+}
+
+// withVault puts the vault setup of this host, if there is one, in front of
+// the local source. file is nil when no credential file is set up.
+func withVault(getenv func(string) string, file *credential.FileSource, other credential.Source) credential.Source {
+	return vault.Open(stateDir(getenv), vaultEnv(getenv), file, other, nil)
+}
+
+const vaultUsage = "usage: credential vault use FILE [--remove-file-values] | off [--yes]"
+
+// vaultCmd installs or removes the vault setup.
+func vaultCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, file credential.FileSource) error {
+	if len(args) == 0 {
+		return errors.New(vaultUsage)
+	}
+	sub, rest := args[0], args[1:]
+	flags := flag.NewFlagSet("credential vault "+sub, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	remove, yes := new(bool), new(bool)
+	switch sub {
+	case "use":
+		remove = flags.Bool("remove-file-values", false, "remove the values of the listed credentials from the credential file")
+	case "off":
+		yes = flags.Bool("yes", false, "do it")
+	default:
+		return errors.New(vaultUsage)
+	}
+	// The flag may stand before or after FILE.
+	if err := flags.Parse(rest); err != nil {
+		return err
+	}
+	names := flags.Args()
+	if len(names) > 1 {
+		if err := flags.Parse(names[1:]); err != nil {
+			return err
+		}
+		names = append(names[:1:1], flags.Args()...)
+	}
+	switch {
+	case sub == "use" && len(names) == 1:
+		return vaultUse(ctx, names[0], *remove, stdout, getenv, file)
+	case sub == "off" && len(names) == 0:
+		return vaultOff(ctx, *yes, stdout, getenv, file)
+	}
+	return errors.New(vaultUsage)
+}
+
+// vaultUse installs the setup in path. Nothing is written or removed before
+// every listed credential has been read from the vault.
+func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, getenv func(string) string, file credential.FileSource) error {
+	env := vaultEnv(getenv)
+	conf, err := vault.ReadFile(path, env)
+	if err != nil {
+		return err // it names the file
+	}
+	installed, err := conf.Install(filepath.Dir(path), env)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	reader, err := newVaultReader(conf)
+	if err != nil {
+		return err
+	}
+	failed := 0
+	for _, name := range conf.Names() {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		v, err := reader.Read(ctx, name, conf.Credentials[name])
+		cancel()
+		if err == nil && v.Empty() {
+			err = errors.New("the value is empty")
+		}
+		if err != nil {
+			failed++
+			fmt.Fprintf(stdout, "%s: FAILED: %v\n", name, err)
+			continue
+		}
+		fmt.Fprintf(stdout, "%s: works\n", name)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d credentials cannot be read from the vault; nothing was changed", failed, len(conf.Credentials))
+	}
+	return file.WithLock(ctx, true, func(l *credential.Locked) error {
+		contents, err := fileContents(l)
+		if err != nil {
+			return err
+		}
+		var inFile []string
+		for _, name := range conf.Names() {
+			v, ok := contents.Get(name)
+			if !ok {
+				continue
+			}
+			if err := notTheBufferKey(getenv, name, v); err != nil {
+				return err
+			}
+			inFile = append(inFile, name)
+		}
+		if len(inFile) > 0 && !remove {
+			return fmt.Errorf("the credential file still has a value for %s; nothing was changed. Run the command again with --remove-file-values to remove it there", strings.Join(inFile, ", "))
+		}
+		state, err := statedir.Create(stateDir(getenv))
+		if err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+		defer func() { _ = state.Close() }()
+		if err := vault.Apply(state, l, installed, conf.Names()); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "these credentials now come from the vault only: %s\n", strings.Join(conf.Names(), ", "))
+		var left []string
+		for _, n := range contents.VaultNames {
+			if _, listed := conf.Credentials[n]; !listed {
+				left = append(left, n)
+			}
+		}
+		if len(left) > 0 {
+			fmt.Fprintf(stdout, "these credentials are no longer in the vault setup and have no value now: %s\n", showRefs(left))
+		}
+		fmt.Fprintln(stdout, "restart the collector: systemctl restart meiscope-collector")
+		if len(inFile) > 0 {
+			fmt.Fprintln(stdout, "delete old backups of the credential file: they still hold the values that were removed")
+		}
+		return nil
+	})
+}
+
+// fileContents reads the credential file for a command that can also work
+// without one, and repairs a damaged mark.
+func fileContents(l *credential.Locked) (credential.Contents, error) {
+	c, err := l.Contents()
+	if errors.Is(err, credential.ErrNoFile) || errors.Is(err, credential.ErrVaultNames) {
+		err = nil
+	}
+	return c, err
+}
+
+// vaultOff removes the setup. It also works when the setup is damaged or
+// only the mark in the credential file is left.
+func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(string) string, file credential.FileSource) error {
+	return file.WithLock(ctx, true, func(l *credential.Locked) error {
+		conf, confErr := vault.Load(stateDir(getenv), vaultEnv(getenv))
+		if errors.Is(confErr, fs.ErrPermission) {
+			return fmt.Errorf("%w; nothing was changed. Run the command with sudo", confErr)
+		}
+		contents, err := fileContents(l)
+		if err != nil {
+			return err
+		}
+		installed, marked := !errors.Is(confErr, fs.ErrNotExist), contents.VaultNames != nil
+		if !installed && !marked {
+			return errors.New("no vault is set up")
+		}
+		without, again := namesAfterOff(conf, installed && !marked, contents)
+		if len(without) > 0 {
+			fmt.Fprintf(stdout, "without the vault these credentials have no value: %s\n", showRefs(without))
+		}
+		if len(again) > 0 {
+			fmt.Fprintf(stdout, "without the vault the value in the credential file is used again, which may be an old one, for: %s\n", showRefs(again))
+		}
+		if !yes {
+			return errors.New("nothing was changed; run the command again with --yes to stop using the vault")
+		}
+		state, err := statedir.Create(stateDir(getenv))
+		if err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+		defer func() { _ = state.Close() }()
+		if err := vault.Remove(state, l, installed, marked); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "the vault is no longer used; restart the collector: systemctl restart meiscope-collector")
+		return nil
+	})
+}
+
+// namesAfterOff says what the end of the vault means for each name: it has no
+// value, or the one in the file counts again. conf is nil when the setup cannot
+// be used; if there is no mark either (unfinished), no name of the file is used
+// now, so every one counts again.
+func namesAfterOff(conf *vault.Config, unfinished bool, c credential.Contents) (without, again []string) {
+	names := slices.Clone(c.VaultNames)
+	if conf != nil {
+		names = append(names, conf.Names()...)
+	} else if unfinished {
+		names = append(names, c.Refs()...)
+	}
+	slices.Sort(names)
+	for _, n := range slices.Compact(names) {
+		if _, ok := c.Get(n); !ok {
+			without = append(without, n)
+		} else if !credential.Reserved(n) {
+			again = append(again, n)
+		}
+	}
+	return without, again
+}

@@ -63,7 +63,7 @@ func NewCertSpotter(base string, rt http.RoundTripper, clk clock.Clock, p Polite
 // the pagination to the end. It returns the issuances and the new cursor.
 // Cert Spotter returns unexpired certificates only.
 func (c *CertSpotter) Issuances(ctx context.Context, domain, after string) ([]Issuance, string, error) {
-	key, err := c.creds.Get(ctx, CertSpotterKeyRef)
+	key, err := credential.For(c.creds, credential.UserCT).Get(ctx, CertSpotterKeyRef)
 	if err != nil && !errors.Is(err, credential.ErrNotFound) {
 		return nil, after, fmt.Errorf("cert spotter credential: %w", err)
 	}

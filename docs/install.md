@@ -677,6 +677,7 @@ meiscope-collector credential init                    # creates the age identity
 meiscope-collector credential set fleet_api_token     # asks for the value
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
 meiscope-collector credential list                    # names only, never values
+meiscope-collector credential delete fleet_api_token  # removes one
 systemctl restart meiscope-collector                  # after a change in collector.env
 ```
 
@@ -688,14 +689,31 @@ it: the message names the file. A credential file that an older version left
 as root's is put right by the next `credential set`; for such a key file run
 `chown -h --reference=. credentials-key.txt` in that directory once.
 
-Two commands that store a value at the same time wait for each other, for up
-to 10 seconds; then the second one stops with "in use by another process" and
-stores nothing. They use the file `credentials.lock` beside the credential
-file. It is empty and stays there: do not delete it while the collector runs.
+Two commands that change the credential file at the same time wait for each
+other, for up to 10 seconds; then the second one stops with "in use by another
+process" and changes nothing. They use the file `credentials.lock` beside the
+credential file. It is empty and stays there: do not delete it while the
+collector runs.
 `identity.lock` in the state directory is the same for `enrol` and the renewal
 of the certificate. If one of these is interrupted, for example by a power
 loss, a temporary file with the new private key can stay behind, readable by
 the collector and root only: the next start of the service removes it.
+
+Some names are kept for the collector's own secrets: `buffer_key` (and the
+name in `MEISCOPE_BUFFER_KEY_REF`), `hostname_key`, `hostname_key_previous`,
+`signin_mark_key`, `vault_secret_id` and `vault_client_secret`. No adapter,
+proxy, CT or receiver setting can use one of them as its credential, and
+`credential delete` refuses the first four, because data that waits on the
+host cannot be read without its key. A command that does not see
+`MEISCOPE_BUFFER_KEY_REF` (the lines above load it from `collector.env`)
+cannot know another name of the buffer key. `credential delete` then refuses
+every value that has the form of one, 32 bytes in base64, and says how to go
+on.
+
+If the credential file "cannot be decrypted with the identity file", put both
+files back from the same backup. Without a backup start again: move both files
+away, run `credential init`, and store the credentials again. Data that waits
+on the host under the old `buffer_key` is then lost.
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is

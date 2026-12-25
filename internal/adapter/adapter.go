@@ -239,7 +239,7 @@ func (c Config) Credential(ctx context.Context, src credential.Source, purpose s
 	if src == nil {
 		return credential.Secret{}, credential.ErrNotFound
 	}
-	s, err := src.Get(ctx, ref)
+	s, err := credential.For(src, credential.UserAdapter(c.Name)).Get(ctx, ref)
 	if err != nil {
 		return credential.Secret{}, fmt.Errorf("credential %q (reference %s): %w", purpose, ref, err)
 	}
