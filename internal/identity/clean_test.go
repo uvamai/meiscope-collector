@@ -278,7 +278,7 @@ func TestAReservationHoldsTheLockUntilItIsReleased(t *testing.T) {
 		t.Error(err)
 	}
 	// A reservation that was given back does not write: its lock is gone.
-	before, err := os.ReadFile(filepath.Join(dir, "identity.pem"))
+	before, err := os.Lstat(filepath.Join(dir, "identity.pem"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,8 @@ func TestAReservationHoldsTheLockUntilItIsReleased(t *testing.T) {
 	if _, err := r.Save("https://core.example", otherKey, otherCred); err == nil || !strings.Contains(err.Error(), "given back") {
 		t.Errorf("Save after Release: %v", err)
 	}
-	if after, err := os.ReadFile(filepath.Join(dir, "identity.pem")); err != nil || string(after) != string(before) {
+	// A save puts a new file in the place of the old one.
+	if after, err := os.Lstat(filepath.Join(dir, "identity.pem")); err != nil || !os.SameFile(before, after) {
 		t.Errorf("Save after Release wrote the identity (%v)", err)
 	}
 }
