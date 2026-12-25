@@ -98,10 +98,12 @@ type Features struct {
 const EnvLocalStoreV1 = "MEISCOPE_FEATURE_LOCAL_STORE_V1"
 
 // LocalStoreAdvice ends every log message that says EnvLocalStoreV1 is off:
-// when it is safe to turn it on (Sentinel C44-E3 on collector #44). The
-// core's switch has the same name (api/collector.yaml, 0.9.0).
+// when to turn it on, and what becomes of the observations when it is on too
+// early. The core's switch has the same name (api/collector.yaml, 0.9.0).
 const LocalStoreAdvice = "set it to true only after the core's own switch, also named " + EnvLocalStoreV1 +
-	", is on: it needs contract 0.9.0 or later and is off by default, and until it is on the core rejects every store and file observation and the collector does not send it again"
+	", is on: it needs contract 0.9.0 or later and is off by default. Until it is on the core rejects every store and file observation. " +
+	"With MEISCOPE_BUFFER_DIR the collector keeps the rejected ones without a time limit; without it, it keeps none. " +
+	"What it does not keep it reads again from the source, as long as the source still has it. It sends them once the core's switch is on"
 
 // EnvCloudResourceV1 is the environment variable of Features.CloudResourceV1.
 const EnvCloudResourceV1 = "MEISCOPE_FEATURE_CLOUD_RESOURCE_V1"

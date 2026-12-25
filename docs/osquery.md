@@ -105,8 +105,22 @@ so nothing is lost while the flag is off.
 is not enough: the core has a switch of its own for these observations, with
 the same name and off by default. While that is off the core rejects each one
 with `invalid_target` and a message that starts with `local_store_disabled:`
-(`api/collector.yaml`), and the collector does not send it again. Ask whoever
-runs the core whether it is on.
+(`api/collector.yaml`). Ask whoever runs the core whether it is on.
+
+If the flag is on too early, the collector logs one warning and sends the
+observations once the core's switch is on:
+
+- With `MEISCOPE_BUFFER_DIR` it keeps the ones the core rejected, encrypted and
+  without a time limit. While it keeps any, it takes no new ones: the adapter's
+  cursor stays where it was.
+- Without `MEISCOPE_BUFFER_DIR` it keeps none. The cursor stays where it was, and
+  the same data is read again.
+
+What it does not keep is only as safe as its source. Until the core's switch is
+on, do not remove osquery logs or receiver spool files that the adapter has not
+read; Fleet reports only each host's latest result. The limits are in
+[adapters.md](adapters.md), "When the core has store and file observations
+switched off".
 
 ## Deployment
 

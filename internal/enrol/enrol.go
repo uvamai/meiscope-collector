@@ -28,6 +28,7 @@ const (
 	CertificatePath = "/collector/v1/certificate"
 	maxAnswerBytes  = 1 << 20
 	maxProblemBytes = 64 << 10
+	maxProblemText  = 1 << 10 // of the title and of the detail, in errors and logs
 )
 
 // ErrTokenRefused is the core's 401 on POST /enrol: the token is invalid,
@@ -193,7 +194,7 @@ func readError(resp *http.Response) *Error {
 			Detail string `json:"detail"`
 		}
 		if json.Unmarshal(b, &p) == nil {
-			e.Title, e.Detail = p.Title, p.Detail
+			e.Title, e.Detail = platform.Clip(p.Title, maxProblemText), platform.Clip(p.Detail, maxProblemText)
 		}
 	}
 	return e

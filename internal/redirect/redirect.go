@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/uvamai/meiscope-collector/internal/platform"
 )
 
 // ErrRefused is wrapped by every error Check returns.
@@ -47,7 +49,7 @@ func Check(resp *http.Response) error {
 	}
 	target := "an unknown location"
 	if loc, err := resp.Location(); err == nil && loc.Host != "" {
-		target = loc.Scheme + "://" + loc.Host
+		target = platform.Clip(loc.Scheme+"://"+loc.Host, 300)
 	}
 	return fmt.Errorf("HTTP %d redirect to %s not followed: %w; check the configured URL", resp.StatusCode, target, ErrRefused)
 }

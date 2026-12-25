@@ -1,7 +1,9 @@
 package submit
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -144,8 +146,10 @@ type Rejection struct {
 	Index   int    `json:"index"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// Reason is what the observation is counted as rejected under: Code when
-	// this collector knows it, else "unknown:<code>". Set by the Client.
+	// Reason is what the observation is counted as rejected under:
+	// LocalStoreDisabled when Withheld, else Code when this collector knows
+	// it, else "unknown:<code>" (one common reason for the codes after the
+	// first maxUnknownCodes). Set by the Client.
 	Reason string `json:"-"`
 }
 
@@ -154,6 +158,45 @@ type Rejection struct {
 var RejectionCodes = []string{
 	"invalid_target", "invalid_method", "invalid_outcome", "invalid_observed_at",
 	"observed_at_in_future", "invalid_served_chain", "chain_outcome_mismatch", "invalid_ct_entry",
+}
+
+// LocalStoreDisabled starts, followed by a colon, the message of a rejection
+// (code invalid_target) that says nothing about the observation: the core has
+// its switch for local-store observations off (contract 0.9.0, info).
+const LocalStoreDisabled = "local_store_disabled"
+
+// ErrWithheld is returned by a sink that did not take some observations
+// because the core has them switched off. They are not lost as long as the
+// caller keeps its cursor and offers them again.
+var ErrWithheld = errors.New("the core has store and file observations switched off (" + LocalStoreDisabled + ")")
+
+// Withheld reports whether the core refused o, the observation r names, only
+// because its switch for local-store observations is off. Such an observation
+// is kept and sent again; every other rejection is final, also one with that
+// message for an observation the switch does not concern. This is the one place
+// that tells them apart.
+func (r Rejection) Withheld(o *Observation) bool {
+	return r.Code == "invalid_target" && strings.HasPrefix(r.Message, LocalStoreDisabled+":") && o.LocalStore()
+}
+
+// LocalStore reports whether o is a local-store observation as the contract
+// defines it (0.9.0: target kinds store and file, adapter evidence): what a
+// core with that switch off refuses.
+func (o *Observation) LocalStore() bool {
+	return o.Adapter != nil || o.Target.Kind == KindStore || o.Target.Kind == KindFile
+}
+
+// SplitLocalStore separates the local-store observations from the others,
+// keeping the order of each.
+func SplitLocalStore(obs []Observation) (local, others []Observation) {
+	for i := range obs {
+		if obs[i].LocalStore() {
+			local = append(local, obs[i])
+		} else {
+			others = append(others, obs[i])
+		}
+	}
+	return local, others
 }
 
 // Known reports whether the rejection code is one this collector knows.
@@ -172,11 +215,6 @@ type Problem struct {
 	Title  string `json:"title"`
 	Status int    `json:"status"`
 	Detail string `json:"detail,omitempty"`
-}
-
-// OwnedDomainList is the answer of GET /collector/v1/owned-domains.
-type OwnedDomainList struct {
-	Domains []string `json:"domains"`
 }
 
 // Custody.key_custody values (PROPOSED 0.5.0).
