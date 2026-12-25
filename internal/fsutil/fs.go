@@ -79,7 +79,7 @@ func (OS) SyncDir(dir string) error { return syncDir(dir) }
 // Replace writes b to path durably: a temporary file in the same directory is
 // written, synced and renamed over path, so a crash leaves either the old or
 // the new content, never a torn file. The directory is then fsynced too
-//: without that, a power loss right after a successful rename can still
+// without that, a power loss right after a successful rename can still
 // bring the old content back on some POSIX file systems. The temporary name is
 // "." + the name + "-" and random digits; a crash can leave it behind.
 //
