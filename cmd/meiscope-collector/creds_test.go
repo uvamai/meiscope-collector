@@ -3,16 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
@@ -322,5 +327,52 @@ func TestHTTPDebugLogIsRefused(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run(ctx, []string{"adapter", "list"}, &out, &errb, envOf(map[string]string{"GODEBUG": "madvdontneed=1"})); code != 0 {
 		t.Errorf("another GODEBUG setting: exit %d, %s", code, errb.String())
+	}
+}
+
+// TestCredentialListControlsNoTerminal: the service's user can write the file,
+// and root reads the names at a terminal.
+func TestCredentialListControlsNoTerminal(t *testing.T) {
+	getenv := credEnv(t.TempDir())
+	f, _, err := fileSource(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(credential.InitIdentity(f.IdentityPath), f.Set("api_token", "v")); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(f.IdentityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{"api_token": "v", "\x1b]0;title\x07": "v", "a\nb": "v", "c\u202ed\u009b": "v", strings.Repeat("x", 5000): "v"}
+	plain, err := json.Marshal(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enc, out bytes.Buffer
+	w, err := age.Encrypt(&enc, ids[0].(*age.X25519Identity).Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.Write(plain)
+	if err := errors.Join(err, w.Close(), os.WriteFile(f.Path, enc.Bytes(), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := credentialCmd(context.Background(), []string{"list"}, strings.NewReader(""), &out, io.Discard, getenv); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != len(names) || !slices.Contains(lines, "api_token") || !slices.Contains(lines, `"\x1b]0;title\a" (not a credential name)`) {
+		t.Errorf("%q", lines)
+	}
+	for _, l := range lines {
+		if len(l) > 200 || strings.ContainsFunc(l, func(r rune) bool { return r < ' ' || r > '~' }) {
+			t.Errorf("%.80q", l)
+		}
 	}
 }

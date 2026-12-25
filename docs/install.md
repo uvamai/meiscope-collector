@@ -370,7 +370,7 @@ sudo rm -r /root/meiscope-collector-old      # once GET /status shows "enrolled"
 Move only the four identity files (`identity.pem`, `identity.json`, `ca.pem`,
 `scope-keys.json`) out of the state directory. Everything else stays: CT
 progress (`ct-state.json`), the accepted scope versions and a buffer kept
-there go on where they were. Do **not** move or delete the directory itself.
+there go on where they were, and the lock files (`*.lock`) are needed again. Do **not** move or delete the directory itself.
 On a packaged install `/var/lib/meiscope-collector` is a
 link to `/var/lib/private/meiscope-collector`, which systemd manages:
 moving the link away and enrolling leaves two directories, and the service
@@ -698,6 +698,10 @@ other, for up to 10 seconds; then the second one stops with "in use by another
 process" and changes nothing. They use the file `credentials.lock` beside the
 credential file. It is empty and stays there: do not delete it while the
 collector runs.
+`identity.lock` in the state directory is the same for `enrol` and the renewal
+of the certificate. If one of these is interrupted, for example by a power
+loss, a temporary file with the new private key can stay behind, readable by
+the collector and root only: the next start of the service removes it.
 
 Some names are kept for the collector's own secrets: `buffer_key` (and the
 name in `MEISCOPE_BUFFER_KEY_REF`), `hostname_key`, `hostname_key_previous`,

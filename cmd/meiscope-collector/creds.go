@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
@@ -212,6 +214,11 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 			return err
 		}
 		for _, r := range refs {
+			// The service's user can write the file, and root reads the list at
+			// a terminal: nothing in a name may control it.
+			if !credential.ValidRef(r) {
+				r = strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
+			}
 			fmt.Fprintln(stdout, r)
 		}
 		return nil

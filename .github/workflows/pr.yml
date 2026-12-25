@@ -69,6 +69,7 @@ jobs:
           grep -q -e '^--- PASS: TestOwners ' "$out"
           grep -q -e '^--- PASS: TestRootInAnOpenDirectoryOfItsOwn ' "$out"
           grep -q -e '^--- PASS: TestOpenRootOnTheWay ' "$out"
+          grep -q -e '^--- PASS: TestOpenRootThroughStickyDirectories ' "$out"
           grep -q -e '^--- PASS: TestSwapsWhileRootWorks ' "$out"
           grep -q -e '^--- PASS: TestASwapWhileRootOpensTheDirectory ' "$out"
           grep -q -e '^--- PASS: TestRootGivesTheCredentialFilesToTheService ' "$out"
