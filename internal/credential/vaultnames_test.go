@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func setVaultNames(f FileSource, names []string) error {
+	return f.WithLock(context.Background(), true, func(l *Locked) error { return l.SetVaultNames(names) })
+}
 
 func TestVaultNames(t *testing.T) {
 	f := newStore(t)
@@ -16,7 +21,7 @@ func TestVaultNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.SetVaultNames([]string{"api_token"}); err != nil {
+	if err := setVaultNames(f, []string{"api_token"}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := f.Contents()
@@ -52,7 +57,7 @@ func TestVaultNames(t *testing.T) {
 	if c, err := f.Contents(); err != nil || len(c.VaultNames) != 1 {
 		t.Errorf("another change lost the mark: %v", err)
 	}
-	if err := f.SetVaultNames(nil); err != nil {
+	if err := setVaultNames(f, nil); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := f.Contents(); err != nil || c.VaultNames != nil {
@@ -65,22 +70,44 @@ func TestVaultNames(t *testing.T) {
 func TestADamagedMarkIsAnError(t *testing.T) {
 	for _, v := range []string{"x", "null", `{"a":1}`, `[1]`} {
 		f := newStore(t)
-		err := f.change(true, func(m map[string]string, _ []string) error {
-			m[vaultNamesEntry], m["other_token"] = v, "kept"
-			return nil
+		err := f.WithLock(context.Background(), true, func(l *Locked) error {
+			return l.change(true, func(m map[string]string) error {
+				m[vaultNamesEntry], m["other_token"] = v, "kept"
+				return nil
+			})
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.Get(context.Background(), "other_token"); !errors.Is(err, ErrVaultNames) {
+		_, err = f.Get(context.Background(), "other_token")
+		if !errors.Is(err, ErrVaultNames) || !strings.Contains(err.Error(), "vault use") || !strings.Contains(err.Error(), "vault off") {
 			t.Errorf("%s: %v", v, err)
 		}
-		if err := f.SetVaultNames([]string{"api_token"}); err != nil {
+		if err := setVaultNames(f, []string{"api_token"}); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := f.Get(context.Background(), "other_token"); err != nil || got.Reveal() != "kept" {
 			t.Errorf("%s: after the repair: %v", v, err)
 		}
+	}
+}
+
+// TestAFileThatCannotBeDecryptedSaysTheWayOut, and that way works.
+func TestAFileThatCannotBeDecryptedSaysTheWayOut(t *testing.T) {
+	f := newStore(t)
+	if err := errors.Join(f.Set("api_token", "one"), os.WriteFile(f.Path, []byte("damaged"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	_, getErr := f.Get(context.Background(), "api_token")
+	for what, err := range map[string]error{"get": getErr, "set": f.Set("api_token", "two"), "mark": setVaultNames(f, nil)} {
+		if err == nil || !strings.Contains(err.Error(), "move both away") || !strings.Contains(err.Error(), "credential init") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	err := errors.Join(os.Rename(f.Path, f.Path+".old"), os.Rename(f.IdentityPath, f.IdentityPath+".old"),
+		InitIdentity(f.IdentityPath), f.Set("api_token", "two"))
+	if v, getErr := f.Get(context.Background(), "api_token"); err != nil || getErr != nil || v.Reveal() != "two" {
+		t.Errorf("after the steps: %v, %v", err, getErr)
 	}
 }
 
@@ -112,10 +139,10 @@ func TestDelete(t *testing.T) {
 	if err := empty.Delete("api_token"); !errors.Is(err, ErrNoFile) {
 		t.Errorf("delete without a file: %v", err)
 	}
-	if err := empty.SetVaultNames(nil); !errors.Is(err, ErrNoFile) {
+	if err := setVaultNames(empty, nil); !errors.Is(err, ErrNoFile) {
 		t.Errorf("no mark without a file: %v", err)
 	}
-	if err := empty.SetVaultNames([]string{"api_token"}); err != nil {
+	if err := setVaultNames(empty, []string{"api_token"}); err != nil {
 		t.Errorf("mark without a file: %v", err)
 	}
 }

@@ -704,7 +704,16 @@ name in `MEISCOPE_BUFFER_KEY_REF`), `hostname_key`, `hostname_key_previous`,
 `signin_mark_key`, `vault_secret_id` and `vault_client_secret`. No adapter,
 proxy, CT or receiver setting can use one of them as its credential, and
 `credential delete` refuses the first four, because data that waits on the
-host cannot be read without its key.
+host cannot be read without its key. A command that does not see
+`MEISCOPE_BUFFER_KEY_REF` (the lines above load it from `collector.env`)
+cannot know another name of the buffer key. `credential delete` then refuses
+every value that has the form of one, 32 bytes in base64, and says how to go
+on.
+
+If the credential file "cannot be decrypted with the identity file", put both
+files back from the same backup. Without a backup start again: move both files
+away, run `credential init`, and store the credentials again. Data that waits
+on the host under the old `buffer_key` is then lost.
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is

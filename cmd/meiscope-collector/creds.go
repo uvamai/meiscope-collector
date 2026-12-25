@@ -166,16 +166,20 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
-		if conf, err := vault.Load(stateDir(getenv), vaultEnv(getenv)); err == nil {
-			if _, listed := conf.Credentials[fs.Arg(0)]; listed {
-				return fmt.Errorf("credential %s comes from the vault: change it there, or take it out of the vault setup first", fs.Arg(0))
-			}
+		if err := notFromVault(getenv, fs.Arg(0)); err != nil { // before the value is typed
+			return err
 		}
 		value, err := readValue(stdin, stderr, "value for "+fs.Arg(0))
 		if err != nil {
 			return fmt.Errorf("%w; nothing was stored", err)
 		}
-		if err := src.Set(fs.Arg(0), value); err != nil {
+		err = src.WithLock(ctx, true, func(l *credential.Locked) error {
+			if err := notFromVault(getenv, fs.Arg(0)); err != nil {
+				return err
+			}
+			return l.Set(fs.Arg(0), value)
+		})
+		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "stored credential %s\n", fs.Arg(0))
@@ -184,10 +188,18 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		if fs.NArg() != 1 {
 			return errors.New("usage: credential delete REF")
 		}
-		if fs.Arg(0) == bufferKeyRef(getenv) {
-			return fmt.Errorf("credential %s: %w", fs.Arg(0), credential.ErrReserved)
-		}
-		if err := src.Delete(fs.Arg(0)); err != nil {
+		err := src.WithLock(ctx, false, func(l *credential.Locked) error {
+			c, err := l.Contents()
+			if err != nil {
+				return err
+			}
+			v, _ := c.Get(fs.Arg(0))
+			if err := notTheBufferKey(getenv, fs.Arg(0), v); err != nil {
+				return err
+			}
+			return l.Delete(fs.Arg(0))
+		})
+		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "deleted credential %s\n", fs.Arg(0))
@@ -206,4 +218,16 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	default:
 		return fmt.Errorf("unknown credential subcommand %q", sub)
 	}
+}
+
+// notFromVault refuses a name that the installed vault setup lists.
+func notFromVault(getenv func(string) string, ref string) error {
+	conf, err := vault.Load(stateDir(getenv), vaultEnv(getenv))
+	if err != nil {
+		return nil //nolint:nilerr // no setup, or one that cannot be used: then the mark in the credential file counts
+	}
+	if _, listed := conf.Credentials[ref]; listed {
+		return fmt.Errorf("credential %s comes from the vault: change it there, or take it out of the vault setup first", ref)
+	}
+	return nil
 }

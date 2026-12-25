@@ -61,7 +61,12 @@ func (h host) setup(s string) {
 	h.must(os.WriteFile(filepath.Join(h.dir, FileName), []byte(s), 0o600))
 }
 
-func (h host) mark() { h.t.Helper(); h.must(h.file.SetVaultNames([]string{"api_token"})) }
+func (h host) mark() {
+	h.t.Helper()
+	h.must(h.file.WithLock(context.Background(), true, func(l *credential.Locked) error {
+		return l.SetVaultNames([]string{"api_token"})
+	}))
+}
 
 func (h host) open(r Reader) *Source {
 	return Open(h.dir, Env{OwnRefs: []string{"spool_key"}}, &h.file, nil, r)
@@ -77,7 +82,7 @@ func get(s credential.Source, ref string) string {
 		return "a value together with an error"
 	}
 	for word, e := range map[string]error{
-		"none": credential.ErrNotFound, "both": ErrBoth, "setup": ErrSetup, "no reader": ErrNoReader,
+		"none": credential.ErrNotFound, "no access": ErrNoAccess, "both": ErrBoth, "setup": ErrSetup, "no reader": ErrNoReader,
 		"reserved": credential.ErrReserved, "other use": ErrOtherUse, "no file": credential.ErrNoFile,
 	} {
 		if errors.Is(err, e) {
@@ -105,7 +110,7 @@ func TestANameHasOnePlace(t *testing.T) {
 		"value also in the file":      {func(h host) { h.set("api_token", "old"); h.setup(hashi) }, works, "both", "local", "none"},
 		"setup lost":                  {host.mark, works, "setup", "local", "none"},
 		"setup damaged":               {func(h host) { h.mark(); h.setup(hashi[:40]) }, works, "setup", "local", "setup"},
-		"setup damaged, mark lost":    {func(h host) { h.setup("") }, works, "setup", "local", "setup"},
+		"setup damaged, mark lost":    {func(h host) { h.setup("") }, works, "setup", "setup", "setup"},
 		"setup is a directory": {func(h host) {
 			h.mark()
 			h.must(os.Mkdir(filepath.Join(h.dir, FileName), 0o700))
@@ -138,6 +143,68 @@ func TestANameHasOnePlace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAnUnusableSetupWithoutAMark: a finished installation leaves a mark. A
+// setup without one was interrupted, or an older credential file was put
+// back, so the values in the file may be old ones and are not used.
+func TestAnUnusableSetupWithoutAMark(t *testing.T) {
+	for name, c := range map[string]struct {
+		prepare func(h host)
+		env     Env
+	}{
+		"empty":                     {prepare: func(h host) { h.setup("") }},
+		"cut":                       {prepare: func(h host) { h.setup(hashi[:40]) }},
+		"newer":                     {prepare: func(h host) { h.setup(strings.Replace(hashi, `"version":1`, `"version":2`, 1)) }},
+		"no file":                   {prepare: func(h host) { h.must(os.Mkdir(filepath.Join(h.dir, FileName), 0o700)) }},
+		"does not fit the settings": {func(h host) { h.setup(hashi) }, Env{ProxyRef: "api_token"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			h.set("api_token", "old")
+			c.prepare(h)
+			s := Open(h.dir, c.env, &h.file, nil, &fakeReader{})
+			for _, ref := range []string{"api_token", "local_token", "no_token"} {
+				if got := get(s, ref); got != "setup" {
+					t.Errorf("%s: %q", ref, got)
+				}
+			}
+			if v, err := s.Own(context.Background(), "buffer_key"); err != nil || v.Reveal() != "own" {
+				t.Errorf("an own secret: %v", err)
+			}
+		})
+	}
+}
+
+// TestMessagesNameTheCredential: the advice in them needs the name. Right
+// after a change the running service still has the old setup, so the first
+// advice is the restart, not to delete what may be the new value.
+func TestMessagesNameTheCredential(t *testing.T) {
+	for name, c := range map[string]struct {
+		prepare func(h host)
+		want    []string
+	}{
+		"both":      {func(h host) { h.set("api_token", "new"); h.setup(hashi) }, []string{"restart the collector", "credential delete api_token"}},
+		"setup":     {host.mark, []string{"for api_token", "credential vault use", "credential vault off"}},
+		"damaged":   {func(h host) { h.setup("") }, []string{"api_token is not used", "credential vault use", "credential vault off"}},
+		"other use": {func(h host) { h.setup(strings.Replace(hashi, `"token"}`, `"token","for":"ct"}`, 1)) }, []string{"api_token is for ct only"}},
+	} {
+		h := newHost(t)
+		c.prepare(h)
+		_, err := h.open(&fakeReader{}).Get(context.Background(), "api_token")
+		if err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		at := 0
+		for _, w := range c.want {
+			i := strings.Index(err.Error()[at:], w)
+			if i < 0 {
+				t.Errorf("%s: %q is not in its place: %v", name, w, err)
+				break
+			}
+			at += i
+		}
 	}
 }
 
@@ -233,7 +300,10 @@ func TestWithoutACredentialFile(t *testing.T) {
 func TestReadFileRefusesALargeFile(t *testing.T) {
 	h := host{t: t, dir: t.TempDir()}
 	h.setup(hashi + strings.Repeat(" ", MaxFile))
-	if _, err := Load(h.dir, Env{}); err == nil || !strings.Contains(err.Error(), "larger") {
-		t.Errorf("%v", err)
+	if _, err := Load(h.dir, Env{}); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("installed: %v", err)
+	}
+	if _, err := ReadFile(filepath.Join(h.dir, FileName), Env{}); err == nil || !strings.Contains(err.Error(), "larger than 256 KiB") {
+		t.Errorf("the admin's file: %v", err)
 	}
 }

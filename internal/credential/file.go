@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -48,6 +49,8 @@ var ErrNoFile = errors.New("the credential file does not exist")
 // ErrIdentityPermissions is returned for an identity file others can read.
 var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (chmod 600)")
 
+var errNotDecrypted = errors.New(`credential file cannot be decrypted with the identity file. Put both files back from the same backup, or start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault`)
+
 // Get returns the credential for ref or ErrNotFound.
 func (f FileSource) Get(_ context.Context, ref string) (Secret, error) {
 	if !refPattern.MatchString(ref) {
@@ -83,7 +86,10 @@ func (c Contents) Get(ref string) (Secret, bool) { v, ok := c.values[ref]; retur
 // ErrVaultNames means that the list of names that come from a vault is
 // damaged. Contents then still returns the values, so that the list can be
 // written again.
-var ErrVaultNames = errors.New(`credential file: the list of names that come from the vault is damaged: run "credential vault use" again`)
+var ErrVaultNames = errors.New(`credential file: the list of names that come from the vault is damaged: run "credential vault use" again, or "credential vault off" to stop using the vault`)
+
+// Refs returns the names that have a value, sorted.
+func (c Contents) Refs() []string { return slices.Sorted(maps.Keys(c.values)) }
 
 // Contents reads the file once.
 func (f FileSource) Contents() (Contents, error) {
@@ -91,6 +97,10 @@ func (f FileSource) Contents() (Contents, error) {
 	if err != nil {
 		return Contents{}, err
 	}
+	return contents(m)
+}
+
+func contents(m map[string]string) (Contents, error) {
 	c := Contents{values: make(map[string]Secret, len(m))}
 	var damaged error
 	for k, v := range m {
@@ -186,7 +196,7 @@ func (f FileSource) decrypt(enc []byte, err error) (map[string]string, error) {
 	}
 	r, err := age.Decrypt(bytes.NewReader(enc), ids...)
 	if err != nil {
-		return nil, errors.New("credential file cannot be decrypted with the identity file")
+		return nil, errNotDecrypted
 	}
 	plain, err := io.ReadAll(io.LimitReader(r, maxFile))
 	if err != nil {
@@ -218,12 +228,60 @@ func InitIdentity(path string) error {
 	return err
 }
 
-// Set stores value under ref, re-encrypting the whole file to the identity's
-// recipient. The reference must be valid and the value non-empty. A file that
-// does not exist yet is created. Two commands that set values at the same time
-// wait for each other. Set by root, the file belongs to the owner of its
-// directory.
+// Set stores value under ref. A file that does not exist yet is created.
 func (f FileSource) Set(ref, value string) error {
+	return f.WithLock(context.Background(), true, func(l *Locked) error { return l.Set(ref, value) })
+}
+
+// Delete removes ref.
+func (f FileSource) Delete(ref string) error {
+	return f.WithLock(context.Background(), false, func(l *Locked) error { return l.Delete(ref) })
+}
+
+// Store is a directory with the credential file in it; *statedir.Dir is one.
+type Store interface {
+	fsutil.FS
+	Read(name string, limit int64) ([]byte, fs.FileMode, error)
+	Clean(name string) error
+}
+
+// Locked is the credential file while the caller holds its lock: what it reads
+// stays true until it writes. The lock also covers the vault setup of the
+// collector, which has to agree with this file.
+type Locked struct {
+	file FileSource
+	dir  Store
+	name string
+}
+
+// LockedIn returns the file name in dir for a caller that holds the lock.
+func LockedIn(dir Store, name string, f FileSource) *Locked { return &Locked{f, dir, name} }
+
+// WithLock calls do with the lock. Others that want to change the file wait
+// for up to 10 seconds, so do must not wait for anything itself. create makes
+// a missing directory. Files that root writes belong to the owner of their
+// directory.
+func (f FileSource) WithLock(ctx context.Context, create bool, do func(*Locked) error) error {
+	d, name, err := openBeside(f.Path, create)
+	if err != nil {
+		_, err = f.decrypt(nil, err)
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	lock, err := d.Lock(ctx, LockFile, statedir.Exclusive, lockWait)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was changed", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+	if err := d.Clean(name); err != nil {
+		return fmt.Errorf("credential file: %w", err)
+	}
+	return do(LockedIn(d, name, f))
+}
+
+// Set stores value under ref. The reference must be valid and the value
+// non-empty.
+func (l *Locked) Set(ref, value string) error {
 	if !refPattern.MatchString(ref) {
 		return fmt.Errorf("invalid credential reference %q", ref)
 	}
@@ -233,8 +291,8 @@ func (f FileSource) Set(ref, value string) error {
 	if ref == RefSignInMarkKey {
 		return fmt.Errorf("credential %s: %w", ref, ErrReserved)
 	}
-	return f.change(true, func(m map[string]string, vaultNames []string) error {
-		if slices.Contains(vaultNames, ref) {
+	return l.change(true, func(m map[string]string) error {
+		if c, _ := contents(m); slices.Contains(c.VaultNames, ref) { // a damaged list is reported by whoever reads through it
 			return fmt.Errorf("credential %s comes from the vault: change it there, or take it out of the vault setup first", ref)
 		}
 		m[ref] = value
@@ -244,7 +302,7 @@ func (f FileSource) Set(ref, value string) error {
 
 // Delete removes ref. The keys the collector itself needs are refused: without
 // them, data that waits on this host cannot be read any more.
-func (f FileSource) Delete(ref string) error {
+func (l *Locked) Delete(ref string) error {
 	if !refPattern.MatchString(ref) {
 		return fmt.Errorf("invalid credential reference %q", ref)
 	}
@@ -252,7 +310,7 @@ func (f FileSource) Delete(ref string) error {
 	case RefHostnameKey, RefHostnameKeyPrevious, RefBufferKey, RefSignInMarkKey:
 		return fmt.Errorf("credential %s: %w", ref, ErrReserved)
 	}
-	return f.change(false, func(m map[string]string, _ []string) error {
+	return l.change(false, func(m map[string]string) error {
 		if _, ok := m[ref]; !ok {
 			return fmt.Errorf("credential %s: %w", ref, ErrNotFound)
 		}
@@ -263,8 +321,8 @@ func (f FileSource) Delete(ref string) error {
 
 // SetVaultNames marks names as coming from a vault and removes their values,
 // in one replacement of the file. No names removes the mark.
-func (f FileSource) SetVaultNames(names []string) error {
-	return f.change(len(names) > 0, func(m map[string]string, _ []string) error {
+func (l *Locked) SetVaultNames(names []string) error {
+	return l.change(len(names) > 0, func(m map[string]string) error {
 		if len(names) == 0 {
 			delete(m, vaultNamesEntry)
 			return nil
@@ -281,39 +339,34 @@ func (f FileSource) SetVaultNames(names []string) error {
 	})
 }
 
-// change replaces the file with what edit makes of its entries. create allows
-// a file that does not exist yet.
-func (f FileSource) change(create bool, edit func(m map[string]string, vaultNames []string) error) error {
-	d, name, err := openBeside(f.Path, create)
+// Contents is FileSource.Contents under the lock.
+func (l *Locked) Contents() (Contents, error) {
+	m, err := l.load()
 	if err != nil {
-		_, err = f.decrypt(nil, err)
-		return err
+		return Contents{}, err
 	}
-	defer func() { _ = d.Close() }()
-	lock, err := d.Lock(context.Background(), LockFile, statedir.Exclusive, lockWait)
-	if err != nil {
-		return fmt.Errorf("%w; nothing was changed", err)
-	}
-	defer func() { _ = lock.Unlock() }()
-	if err := d.Clean(name); err != nil {
-		return fmt.Errorf("credential file: %w", err)
-	}
-	enc, _, err := d.Read(name, maxFile)
-	m, err := f.decrypt(enc, err)
+	return contents(m)
+}
+
+func (l *Locked) load() (map[string]string, error) {
+	enc, _, err := l.dir.Read(l.name, maxFile)
+	return l.file.decrypt(enc, err)
+}
+
+// change replaces the file with what edit makes of its entries, encrypted to
+// the identity's recipient. create allows a file that does not exist yet.
+func (l *Locked) change(create bool, edit func(m map[string]string) error) error {
+	m, err := l.load()
 	if create && errors.Is(err, ErrNoFile) {
 		m, err = map[string]string{}, nil
 	}
 	if err != nil {
 		return err
 	}
-	var vaultNames []string
-	if v, ok := m[vaultNamesEntry]; ok {
-		_ = json.Unmarshal([]byte(v), &vaultNames) // a damaged list is reported by whoever reads through it
-	}
-	if err := edit(m, vaultNames); err != nil {
+	if err := edit(m); err != nil {
 		return err
 	}
-	ids, err := f.identities()
+	ids, err := l.file.identities()
 	if err != nil {
 		return err
 	}
@@ -343,5 +396,5 @@ func (f FileSource) change(create bool, edit func(m map[string]string, vaultName
 	if buf.Len() > maxFile {
 		return fmt.Errorf("the credential file would be larger than %d KiB; nothing was changed", maxFile>>10)
 	}
-	return fsutil.Replace(d, name, buf.Bytes())
+	return fsutil.Replace(l.dir, l.name, buf.Bytes())
 }

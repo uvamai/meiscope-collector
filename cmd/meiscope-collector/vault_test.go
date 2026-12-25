@@ -3,15 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"filippo.io/age"
 
+	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/vault"
 )
@@ -228,6 +232,10 @@ func TestVaultUseInterrupted(t *testing.T) {
 	if err := h.get("api_token"); !errors.Is(err, vault.ErrBoth) {
 		t.Errorf("name in both places: %v", err)
 	}
+	if out, err := h.run("vault", "off"); err == nil || !strings.Contains(out, "is used again, which may be an old one, for: api_token\n") ||
+		!strings.Contains(out, "have no value: certspotter_api_key\n") {
+		t.Errorf("off does not say what comes back: %v (%s)", err, out)
+	}
 	h.wantErr("comes from the vault", "set", "certspotter_api_key")
 	h.ok("vault", "use", h.setup, "--remove-file-values")
 	if mark, _ := h.state(); mark != "api_token certspotter_api_key" {
@@ -254,6 +262,138 @@ func TestVaultOffWithoutAUsableSetup(t *testing.T) {
 		}
 		if mark, installed := h.state(); mark != "" || installed {
 			t.Errorf("%s: mark %q, installed %v", name, mark, installed)
+		}
+	}
+}
+
+// TestVaultOffNamesEveryValueThatCountsAgain: with a damaged setup and no mark
+// no value of the file is used, and after "off" every one is.
+func TestVaultOffNamesEveryValueThatCountsAgain(t *testing.T) {
+	h := newVaultHost(t, fullVault)
+	if err := errors.Join(h.file.Set("buffer_key", "v"), os.Mkdir(filepath.Dir(h.installed), 0o700), os.WriteFile(h.installed, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.get("local_token"); !errors.Is(err, vault.ErrSetup) {
+		t.Errorf("before: %v", err)
+	}
+	out, err := h.run("vault", "off")
+	if err == nil || !strings.Contains(out, "for: api_token, local_token\n") {
+		t.Errorf("%v (%s)", err, out)
+	}
+	h.ok("vault", "off", "--yes")
+	if err := h.get("local_token"); err != nil {
+		t.Errorf("after: %v", err)
+	}
+}
+
+// TestTheBufferKeyIsNotRemovedByMistake: a command under sudo does not see the
+// service's setting that gives the key another name.
+func TestTheBufferKeyIsNotRemovedByMistake(t *testing.T) {
+	h := newVaultHost(t, fullVault)
+	key := base64.StdEncoding.EncodeToString(make([]byte, buffer.KeySize))
+	if err := h.file.Set("api_token", key); err != nil {
+		t.Fatal(err)
+	}
+	stays := func() {
+		t.Helper()
+		if v, err := h.file.Get(context.Background(), "api_token"); err != nil || v.Reveal() != key {
+			t.Errorf("the key is lost: %v", err)
+		}
+	}
+	h.wantErr("form of the key for the local buffer", "delete", "api_token")
+	h.wantErr("form of the key for the local buffer", "vault", "use", h.setup, "--remove-file-values")
+	if _, installed := h.state(); installed {
+		t.Error("the setup was installed")
+	}
+	stays()
+	getenv := h.getenv
+	named := ""
+	h.getenv = func(k string) string {
+		if k == envBufferKeyRef {
+			return named
+		}
+		return getenv(k)
+	}
+	named = "api_token"
+	h.wantErr("reserved", "delete", "api_token")
+	h.wantErr("reserved", "vault", "use", h.setup, "--remove-file-values")
+	stays()
+	named = DefaultBufferKeyRef // the admin says that the service uses this one
+	h.ok("delete", "api_token")
+}
+
+// lateSetup is a terminal at which the value is typed after somebody else has
+// put a setup in place.
+type lateSetup struct {
+	install func() error
+	r       io.Reader
+}
+
+func (l *lateSetup) Read(p []byte) (int, error) {
+	if l.install != nil {
+		if err := l.install(); err != nil {
+			return 0, err
+		}
+		l.install = nil
+	}
+	return l.r.Read(p)
+}
+
+// TestSetLooksAgainAfterTheValueIsTyped: typing can take minutes, and the lock
+// is not held for so long.
+func TestSetLooksAgainAfterTheValueIsTyped(t *testing.T) {
+	h := newVaultHost(t, fullVault)
+	in := &lateSetup{func() error {
+		return errors.Join(os.Mkdir(filepath.Dir(h.installed), 0o700), os.WriteFile(h.installed, []byte(testSetup), 0o600))
+	}, strings.NewReader("typed\n")}
+	err := credentialCmd(context.Background(), []string{"set", "certspotter_api_key"}, in, io.Discard, io.Discard, h.getenv)
+	if err == nil || !strings.Contains(err.Error(), "comes from the vault") {
+		t.Errorf("%v", err)
+	}
+	if _, err := h.file.Get(context.Background(), "certspotter_api_key"); !errors.Is(err, credential.ErrNotFound) {
+		t.Errorf("the value was stored: %v", err)
+	}
+}
+
+// TestCommandsAtTheSameTime: each reads, changes and writes; without a lock
+// over all of it a deleted value returns or a new one is lost.
+func TestCommandsAtTheSameTime(t *testing.T) {
+	const rounds = 200
+	h := newVaultHost(t, fullVault)
+	both := func(a, b []string) (errA, errB error) {
+		var wg sync.WaitGroup
+		wg.Go(func() { _, errA = h.run(a...) })
+		wg.Go(func() { _, errB = h.run(b...) })
+		wg.Wait()
+		return errA, errB
+	}
+	has := func(ref string) bool {
+		t.Helper()
+		c, err := h.file.Contents()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := c.Get(ref)
+		return ok
+	}
+	for i := range rounds {
+		h.ok("set", "api_token")
+		if err := errors.Join(both([]string{"delete", "api_token"}, []string{"set", "new_token"})); err != nil {
+			t.Fatal(err)
+		}
+		if has("api_token") || !has("new_token") {
+			t.Fatalf("round %d: deleted value there %v, new value there %v", i, has("api_token"), has("new_token"))
+		}
+		h.ok("delete", "new_token")
+	}
+	for i := range rounds {
+		useErr, _ := both([]string{"vault", "use", h.setup, "--remove-file-values"}, []string{"set", "api_token"})
+		if mark, installed := h.state(); useErr != nil || !installed || mark == "" || has("api_token") {
+			t.Fatalf("round %d, use: %v, installed %v, mark %q, value in the file %v", i, useErr, installed, mark, has("api_token"))
+		}
+		offErr, setErr := both([]string{"vault", "off", "--yes"}, []string{"set", "api_token"})
+		if mark, installed := h.state(); offErr != nil || installed || mark != "" || has("api_token") != (setErr == nil) {
+			t.Fatalf("round %d, off: %v, installed %v, mark %q; set: %v, value in the file %v", i, offErr, installed, mark, setErr, has("api_token"))
 		}
 	}
 }

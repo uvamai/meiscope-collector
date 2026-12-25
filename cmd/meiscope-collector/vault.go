@@ -14,7 +14,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
-	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
@@ -78,7 +78,7 @@ func vaultCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	case sub == "use" && len(names) == 1:
 		return vaultUse(ctx, names[0], *remove, stdout, getenv, file)
 	case sub == "off" && len(names) == 0:
-		return vaultOff(*yes, stdout, getenv, file)
+		return vaultOff(ctx, *yes, stdout, getenv, file)
 	}
 	return errors.New(vaultUsage)
 }
@@ -99,16 +99,8 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 	if err != nil {
 		return err
 	}
-	contents, err := file.Contents()
-	if err != nil && !errors.Is(err, credential.ErrNoFile) && !errors.Is(err, credential.ErrVaultNames) {
-		return err
-	}
 	failed := 0
-	var inFile []string
 	for _, name := range conf.Names() {
-		if _, ok := contents.Get(name); ok {
-			inFile = append(inFile, name)
-		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		v, err := reader.Read(ctx, name, conf.Credentials[name])
 		cancel()
@@ -125,84 +117,118 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 	if failed > 0 {
 		return fmt.Errorf("%d of %d credentials cannot be read from the vault; nothing was changed", failed, len(conf.Credentials))
 	}
-	if len(inFile) > 0 && !remove {
-		return fmt.Errorf("the credential file still has a value for %s; nothing was changed. Run the command again with --remove-file-values to remove it there", strings.Join(inFile, ", "))
-	}
-	// The setup comes first. If the command ends between the two steps, the
-	// names are in both places or not marked yet, and the same command
-	// finishes the work; no value is lost before the setup is there.
-	dir := stateDir(getenv)
-	if err := fsutil.MkdirAll(fsutil.OS{}, dir, 0o700); err != nil {
-		return fmt.Errorf("state directory: %w", err)
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(dir, vault.FileName), installed); err != nil {
-		return err
-	}
-	if err := file.SetVaultNames(conf.Names()); err != nil {
-		return fmt.Errorf("the vault setup is written, but the credential file is not changed yet; run the command again: %w", err)
-	}
-	fmt.Fprintf(stdout, "these credentials now come from the vault only: %s\n", strings.Join(conf.Names(), ", "))
-	var left []string
-	for _, n := range contents.VaultNames {
-		if _, listed := conf.Credentials[n]; !listed {
-			left = append(left, n)
+	return file.WithLock(ctx, true, func(l *credential.Locked) error {
+		contents, err := fileContents(l)
+		if err != nil {
+			return err
 		}
+		var inFile []string
+		for _, name := range conf.Names() {
+			v, ok := contents.Get(name)
+			if !ok {
+				continue
+			}
+			if err := notTheBufferKey(getenv, name, v); err != nil {
+				return err
+			}
+			inFile = append(inFile, name)
+		}
+		if len(inFile) > 0 && !remove {
+			return fmt.Errorf("the credential file still has a value for %s; nothing was changed. Run the command again with --remove-file-values to remove it there", strings.Join(inFile, ", "))
+		}
+		state, err := statedir.Create(stateDir(getenv))
+		if err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+		defer func() { _ = state.Close() }()
+		if err := vault.Apply(state, l, installed, conf.Names()); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "these credentials now come from the vault only: %s\n", strings.Join(conf.Names(), ", "))
+		var left []string
+		for _, n := range contents.VaultNames {
+			if _, listed := conf.Credentials[n]; !listed {
+				left = append(left, n)
+			}
+		}
+		if len(left) > 0 {
+			fmt.Fprintf(stdout, "these credentials are no longer in the vault setup and have no value now: %s\n", strings.Join(left, ", "))
+		}
+		fmt.Fprintln(stdout, "restart the collector: systemctl restart meiscope-collector")
+		if len(inFile) > 0 {
+			fmt.Fprintln(stdout, "delete old backups of the credential file: they still hold the values that were removed")
+		}
+		return nil
+	})
+}
+
+// fileContents reads the credential file for a command that can also work
+// without one, and repairs a damaged mark.
+func fileContents(l *credential.Locked) (credential.Contents, error) {
+	c, err := l.Contents()
+	if errors.Is(err, credential.ErrNoFile) || errors.Is(err, credential.ErrVaultNames) {
+		err = nil
 	}
-	if len(left) > 0 {
-		fmt.Fprintf(stdout, "these credentials are no longer in the vault setup and have no value now: %s\n", strings.Join(left, ", "))
-	}
-	fmt.Fprintln(stdout, "restart the collector: systemctl restart meiscope-collector")
-	if len(inFile) > 0 {
-		fmt.Fprintln(stdout, "delete old backups of the credential file: they still hold the values that were removed")
-	}
-	return nil
+	return c, err
 }
 
 // vaultOff removes the setup. It also works when the setup is damaged or
 // only the mark in the credential file is left.
-func vaultOff(yes bool, stdout io.Writer, getenv func(string) string, file credential.FileSource) error {
-	dir := stateDir(getenv)
-	conf, confErr := vault.Load(dir, vaultEnv(getenv))
-	contents, err := file.Contents()
-	if err != nil && !errors.Is(err, credential.ErrNoFile) && !errors.Is(err, credential.ErrVaultNames) {
-		return err
-	}
-	names := slices.Clone(contents.VaultNames)
+func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(string) string, file credential.FileSource) error {
+	return file.WithLock(ctx, true, func(l *credential.Locked) error {
+		conf, confErr := vault.Load(stateDir(getenv), vaultEnv(getenv))
+		if errors.Is(confErr, fs.ErrPermission) {
+			return confErr
+		}
+		contents, err := fileContents(l)
+		if err != nil {
+			return err
+		}
+		installed, marked := !errors.Is(confErr, fs.ErrNotExist), contents.VaultNames != nil
+		if !installed && !marked {
+			return errors.New("no vault is set up")
+		}
+		without, again := namesAfterOff(conf, installed && !marked, contents)
+		if len(without) > 0 {
+			fmt.Fprintf(stdout, "without the vault these credentials have no value: %s\n", strings.Join(without, ", "))
+		}
+		if len(again) > 0 {
+			fmt.Fprintf(stdout, "without the vault the value in the credential file is used again, which may be an old one, for: %s\n", strings.Join(again, ", "))
+		}
+		if !yes {
+			return errors.New("nothing was changed; run the command again with --yes to stop using the vault")
+		}
+		state, err := statedir.Create(stateDir(getenv))
+		if err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+		defer func() { _ = state.Close() }()
+		if err := vault.Remove(state, l, installed, marked); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "the vault is no longer used; restart the collector: systemctl restart meiscope-collector")
+		return nil
+	})
+}
+
+// namesAfterOff says what the end of the vault means for each name: it has no
+// value, or the one in the file counts again. conf is nil when the setup cannot
+// be used; if there is no mark either (unfinished), no name of the file is used
+// now, so every one counts again.
+func namesAfterOff(conf *vault.Config, unfinished bool, c credential.Contents) (without, again []string) {
+	names := slices.Clone(c.VaultNames)
 	if conf != nil {
 		names = append(names, conf.Names()...)
+	} else if unfinished {
+		names = append(names, c.Refs()...)
 	}
 	slices.Sort(names)
-	names = slices.Compact(names)
-	missing := errors.Is(confErr, fs.ErrNotExist)
-	if missing && contents.VaultNames == nil {
-		return errors.New("no vault is set up")
-	}
-	var without []string
-	for _, n := range names {
-		if _, ok := contents.Get(n); !ok {
+	for _, n := range slices.Compact(names) {
+		if _, ok := c.Get(n); !ok {
 			without = append(without, n)
+		} else if !credential.Reserved(n) {
+			again = append(again, n)
 		}
 	}
-	if len(without) > 0 {
-		fmt.Fprintf(stdout, "without the vault these credentials have no value: %s\n", strings.Join(without, ", "))
-	}
-	if !yes {
-		return errors.New("nothing was changed; run the command again with --yes to stop using the vault")
-	}
-	if !missing {
-		disk := fsutil.OS{}
-		if err := disk.Remove(filepath.Join(dir, vault.FileName)); err != nil {
-			return err
-		}
-		if err := disk.SyncDir(dir); err != nil {
-			return err
-		}
-	}
-	if contents.VaultNames != nil {
-		if err := file.SetVaultNames(nil); err != nil {
-			return err
-		}
-	}
-	fmt.Fprintln(stdout, "the vault is no longer used; restart the collector: systemctl restart meiscope-collector")
-	return nil
+	return without, again
 }

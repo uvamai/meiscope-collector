@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // FileName is the installed setup in the state directory.
@@ -26,20 +27,34 @@ type Reader interface {
 var (
 	// ErrNoReader is returned while the program has no reader for the vault.
 	ErrNoReader = errors.New("this version of the collector cannot read a vault yet")
-	// ErrSetup means that a name comes from the vault, but the setup that
-	// says where is missing or cannot be used.
-	ErrSetup = errors.New(`the vault setup is missing or damaged: run "credential vault use" again; if you have just done so, restart the collector`)
+	// ErrSetup means that a name comes from the vault, or may do so, but the
+	// setup that says where is missing or cannot be used.
+	ErrSetup = errors.New("the vault setup is missing or damaged")
+	// ErrNoAccess means that this user cannot see whether there is a setup.
+	ErrNoAccess = errors.New("the collector's state directory cannot be read by this user, so it is not known whether this credential comes from a vault: run the command with sudo")
 	// ErrBoth means that a name is in the vault setup and in the file.
-	ErrBoth = errors.New(`it is in the vault setup and in the credential file, and the file may hold an old value: run "credential delete" for it`)
+	ErrBoth = errors.New("it is in the vault setup and in the credential file, and the file may hold an old value")
 	// ErrOtherUse means that the setup keeps the credential for another part
 	// of the collector.
 	ErrOtherUse = errors.New("the vault setup does not allow this use of it")
 )
 
 // Load reads the installed setup in dir. Without one the error is
-// fs.ErrNotExist.
+// fs.ErrNotExist, and errNotSeen when this user may not open dir.
 func Load(dir string, env Env) (*Config, error) {
-	c, err := ReadFile(filepath.Join(dir, FileName), env)
+	d, err := statedir.Open(dir)
+	if errors.Is(err, fs.ErrPermission) {
+		return nil, fmt.Errorf("vault setup: %w (%w)", errNotSeen, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("vault setup: %w", err)
+	}
+	defer func() { _ = d.Close() }()
+	var c *Config
+	b, _, err := d.Read(FileName, MaxFile)
+	if err == nil {
+		c, err = Parse(b, env)
+	}
 	if err == nil && c.Connection().CAFile != "" {
 		err = errors.New(`it was not installed with "credential vault use"`)
 	}
@@ -49,31 +64,38 @@ func Load(dir string, env Env) (*Config, error) {
 	return c, nil
 }
 
-// ReadFile reads and checks the setup in path.
+var errNotSeen = errors.New("the state directory is closed to this user")
+
+// ReadFile reads and checks the setup in path, a file of the admin.
 func ReadFile(path string, env Env) (*Config, error) {
-	b, err := readRegular(path, MaxFile)
+	b, err := readAdmin(path, MaxFile)
 	if err != nil {
 		return nil, err
 	}
 	return Parse(b, env)
 }
 
-// readRegular reads a file that is not larger than limit. A pipe or a device
-// is refused, because reading it could wait for ever.
-func readRegular(path string, limit int64) ([]byte, error) {
+// readAdmin reads a file the admin names. It decides where the collector's
+// sign-in secret is sent and whom it trusts there, so nobody else may be able
+// to change it. A pipe or a device is refused, because reading it could wait
+// for ever.
+func readAdmin(path string, limit int64) ([]byte, error) {
 	path = filepath.Clean(path)
-	st, err := os.Stat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblock, 0) //nolint:gosec // a file the admin names
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	f, err := os.Open(path) //nolint:gosec // a file the admin names or the collector's own
-	if err != nil {
+	if err := onlyAdmin(path, st); err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
@@ -157,33 +179,42 @@ func (s *Source) Get(ctx context.Context, ref string) (credential.Secret, error)
 		local = c
 	}
 	value, inFile := local.Get(ref)
+	noAccess := errors.Is(s.broken, errNotSeen)
 	switch {
 	case listed && inFile:
-		return credential.Secret{}, ErrBoth
+		return credential.Secret{}, fmt.Errorf(`%w: if you have just changed the vault setup, restart the collector; if not, run "credential delete %s"`, ErrBoth, ref)
 	case listed:
 		return s.read(ctx, ref, entry)
 	case slices.Contains(local.VaultNames, ref):
-		return credential.Secret{}, s.setupError()
+		return credential.Secret{}, s.setupError(ref)
+	case s.broken != nil && local.VaultNames == nil && !noAccess:
+		// The installation of the setup did not finish, or an older
+		// credential file was put back: a value in it may be an old one.
+		return credential.Secret{}, s.setupError(ref)
 	case inFile:
 		return value, nil
 	case s.broken != nil:
-		return credential.Secret{}, s.setupError() // the setup may have listed it
+		return credential.Secret{}, s.setupError(ref) // the setup may have listed it
 	case s.file == nil:
 		return s.other.Get(ctx, ref)
 	}
 	return credential.Secret{}, credential.ErrNotFound
 }
 
-func (s *Source) setupError() error {
-	if s.broken != nil {
-		return fmt.Errorf("%w (%w)", ErrSetup, s.broken)
+func (s *Source) setupError(ref string) error {
+	if errors.Is(s.broken, fs.ErrPermission) {
+		return fmt.Errorf("%w (%w)", ErrNoAccess, s.broken)
 	}
-	return ErrSetup
+	const advice = `run "credential vault use" again, or "credential vault off" to stop using the vault; if you have just done so, restart the collector`
+	if s.broken != nil {
+		return fmt.Errorf("%w (%w), so %s is not used: %s", ErrSetup, s.broken, ref, advice)
+	}
+	return fmt.Errorf("%w for %s: %s", ErrSetup, ref, advice)
 }
 
 func (s *Source) read(ctx context.Context, ref string, e Entry) (credential.Secret, error) {
 	if e.For != "" && e.For != s.user {
-		return credential.Secret{}, ErrOtherUse
+		return credential.Secret{}, fmt.Errorf("%w: %s is for %s only", ErrOtherUse, ref, e.For)
 	}
 	if s.reader == nil {
 		return credential.Secret{}, ErrNoReader

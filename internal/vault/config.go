@@ -17,9 +17,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/platform"
 )
 
 // Limits of the setup.
@@ -125,6 +127,11 @@ func Parse(b []byte, env Env) (*Config, error) {
 	if len(b) > MaxFile {
 		return nil, fmt.Errorf("larger than %d KiB", MaxFile>>10)
 	}
+	for _, mark := range []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"} {
+		if bytes.HasPrefix(b, []byte(mark)) {
+			return nil, errors.New("starts with a byte order mark: save it as UTF-8 without one")
+		}
+	}
 	if err := strictKeys(b); err != nil {
 		return nil, err
 	}
@@ -148,15 +155,23 @@ func jsonError(err error) error {
 	case errors.As(err, &syntax):
 		return fmt.Errorf("not valid JSON at byte %d", syntax.Offset)
 	case errors.As(err, &typ):
-		return fmt.Errorf("%s: wrong type, want %s", typ.Field, typ.Type)
+		return fmt.Errorf("%s: wrong type, want %s", strconv.QuoteToASCII(platform.Clip(typ.Field, 100)), typ.Type)
 	case strings.HasPrefix(err.Error(), "json: unknown field "):
-		return errors.New("unknown field " + strings.TrimPrefix(err.Error(), "json: unknown field "))
+		k, uerr := strconv.Unquote(strings.TrimPrefix(err.Error(), "json: unknown field "))
+		if uerr != nil {
+			return errors.New("unknown field")
+		}
+		return errors.New("unknown field " + quoteKey(k))
 	}
 	return errors.New("not valid JSON")
 }
 
+// quoteKey is a name from the file as a message shows it: a slip of the pen can
+// make a long text or a secret a name.
+func quoteKey(k string) string { return strconv.QuoteToASCII(platform.Clip(k, 40)) }
+
 // strictKeys refuses what encoding/json lets pass: a key given twice, a key in
-// another case, and text after the end.
+// another case, a letter it takes for another one, and text after the end.
 func strictKeys(b []byte) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	if err := walk(d, 0); err != nil {
@@ -188,11 +203,11 @@ func walk(d *json.Decoder, depth int) error {
 				return jsonError(err)
 			}
 			k, _ := t.(string)
-			if k != strings.ToLower(k) {
-				return fmt.Errorf("%q: write names in lower case", k)
+			if strings.ContainsFunc(k, func(c rune) bool { return c >= utf8.RuneSelf || c >= 'A' && c <= 'Z' }) {
+				return fmt.Errorf("%s: write names in lower case, with the letters a to z only", quoteKey(k))
 			}
 			if seen[k] {
-				return fmt.Errorf("%q is there twice", k)
+				return fmt.Errorf("%s is there twice", quoteKey(k))
 			}
 			seen[k] = true
 		}
@@ -214,7 +229,7 @@ func (c *Config) Install(dir string, env Env) ([]byte, error) {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(dir, p)
 		}
-		b, err := readRegular(p, MaxFile/2)
+		b, err := readAdmin(p, MaxFile/2)
 		if err != nil {
 			return nil, fmt.Errorf("ca_file: %w", err)
 		}
@@ -265,7 +280,7 @@ func (c *Config) check(env Env) error {
 	}
 	for _, name := range c.Names() {
 		if err := c.checkEntry(name, c.Credentials[name], env); err != nil {
-			return fmt.Errorf("credentials: %s: %w", strconv.Quote(name), err)
+			return fmt.Errorf("credentials: %s: %w", quoteKey(name), err)
 		}
 	}
 	return c.checkConnection(env)

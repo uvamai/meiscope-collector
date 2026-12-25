@@ -74,6 +74,9 @@ func TestParseRefuses(t *testing.T) {
 			{[2]string{`"version":1`, `"version":2`}, "version"},
 			{[2]string{`"version":1,`, ``}, "version"},
 			{[2]string{`"role_id"`, `"token":"x","role_id"`}, "unknown field"},
+			{[2]string{`"role_id"`, `"addreſs":"https://other.example:1","role_id"`}, "letters a to z"},
+			{[2]string{`"credentials"`, `"credentialſ":{},"credentials"`}, "letters a to z"},
+			{[2]string{`"role_id"`, `"role\u005fid":"x","role_id"`}, "twice"},
 			{[2]string{`"role_id"`, `"ROLE_ID":"x","role_id"`}, "lower case"},
 			{[2]string{`"role_id"`, `"role_id":"x","role_id"`}, "twice"},
 			{[2]string{entry, entry + "," + entry}, "twice"},
@@ -105,6 +108,7 @@ func TestParseRefuses(t *testing.T) {
 			{[2]string{entry, strings.Join(many, ",")}, "1 to 64"},
 			{[2]string{`"api_token"`, `"api-token"`}, "not a credential name"},
 			{[2]string{`"mount":"secret"`, `"mount":"sys"`}, "must not contain"},
+			{[2]string{`"mount":"secret"`, `"mount":"Sys"`}, "must not contain"},
 			{[2]string{`"mount":"secret"`, `"mount":"ns1/sys"`}, "must not contain"},
 			{[2]string{`"mount":"secret"`, `"mount":"auth/token"`}, "must not contain"},
 			{[2]string{`"mount":"secret"`, `"mount":"identity"`}, "must not contain"},
@@ -181,6 +185,31 @@ func TestParseErrorsNameNoContent(t *testing.T) {
 	}
 }
 
+// TestParseErrorsAreShort: a slip of the pen can make a secret or a long text a
+// field name.
+func TestParseErrorsAreShort(t *testing.T) {
+	long := strings.Repeat("s", 200_000)
+	for _, change := range [][2]string{
+		{`"role_id"`, `"` + long + `":"x","role_id"`},
+		{`"role_id"`, `"` + strings.ToUpper(long) + `":"x","role_id"`},
+		{`"role_id"`, `"` + long[:100_000] + `":1,"` + long[:100_000] + `":1,"role_id"`},
+		{`"api_token"`, `"` + long + `"`},
+		{`"api_token":{`, `"` + long + `":{"kv":"x"},"api_token":{`},
+	} {
+		if _, err := Parse([]byte(replace(t, hashi, change)), Env{}); err == nil || len(err.Error()) > 300 {
+			t.Errorf("%.30s: a message of %d characters", change[1], len(fmt.Sprint(err)))
+		}
+	}
+}
+
+func TestParseNamesAByteOrderMark(t *testing.T) {
+	for _, mark := range []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"} {
+		if _, err := Parse([]byte(mark+hashi), Env{}); err == nil || !strings.Contains(err.Error(), "byte order mark") {
+			t.Errorf("%x: %v", mark, err)
+		}
+	}
+}
+
 func TestProxyRules(t *testing.T) {
 	ca := testpki.PEM(testpki.NewRoot(t, "vault", time.Now()).Cert)
 	pem, _ := json.Marshal(ca)
@@ -246,6 +275,31 @@ func TestInstallTakesTheCAIntoTheSetup(t *testing.T) {
 	write(FileName, replace(t, hashi, [2]string{`"role_id"`, `"ca_file":"ca.pem","role_id"`}))
 	if _, err := Load(dir, Env{}); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Errorf("not installed: %v", err)
+	}
+}
+
+// TestInstallChecksWhatItWrites: with its CA inside, a setup can be larger than
+// the next start reads.
+func TestInstallChecksWhatItWrites(t *testing.T) {
+	dir := t.TempDir()
+	ca := testpki.PEM(testpki.NewRoot(t, "vault", time.Now()).Cert)
+	ca = strings.Repeat(ca, MaxFile/2/len(ca))
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), []byte(ca), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	part := strings.Repeat("a", 128)
+	long := strings.Repeat(part+"/", maxParts-1) + part
+	entries := make([]string, 0, MaxEntries)
+	for i := range MaxEntries {
+		entries = append(entries, fmt.Sprintf(`"c%d":{"mount":%q,"kv":2,"path":%q,"field":%q}`, i, long, long, part))
+	}
+	c, err := Parse([]byte(`{"version":1,"hashicorp":{"address":"https://vault.example.com","role_id":"r","ca_file":"ca.pem"},"credentials":{`+
+		strings.Join(entries, ",")+`}}`), Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Install(dir, Env{}); err == nil || !strings.Contains(err.Error(), "larger") {
+		t.Errorf("%v", err)
 	}
 }
 

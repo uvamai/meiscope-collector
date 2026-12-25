@@ -399,14 +399,34 @@ func bufferKeyRef(getenv func(string) string) string {
 	return DefaultBufferKeyRef
 }
 
+// bufferKey decodes s, if it has the form of a buffer key.
+func bufferKey(s credential.Secret) (key []byte, ok bool) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s.Reveal()))
+	return key, err == nil && len(key) == buffer.KeySize
+}
+
+// notTheBufferKey refuses to remove the value v of name when it is the key of
+// the local buffer, or may be: a command started with sudo does not see the
+// service's settings, and with them the name of the key. Every buffer key has a
+// form that hardly any other credential has.
+func notTheBufferKey(getenv func(string) string, name string, v credential.Secret) error {
+	if name == bufferKeyRef(getenv) {
+		return fmt.Errorf("credential %s: %w", name, credential.ErrReserved)
+	}
+	if _, ok := bufferKey(v); !ok || getenv(envBufferKeyRef) != "" {
+		return nil
+	}
+	return fmt.Errorf("the value of %s has the form of the key for the local buffer, and without that key data that waits on this host is lost; nothing was changed. Run the command with %s set as in the settings of the service, or to %s if the service does not set it", name, envBufferKeyRef, DefaultBufferKeyRef)
+}
+
 func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
 	ref := bufferKeyRef(getenv)
 	s, err := credential.Own(ctx, creds, ref)
 	if err != nil {
 		return nil, fmt.Errorf("buffer key (credential %s): %w", ref, err)
 	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s.Reveal()))
-	if err != nil || len(key) != buffer.KeySize {
+	key, ok := bufferKey(s)
+	if !ok {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
 	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Clock: clk, Log: log})
