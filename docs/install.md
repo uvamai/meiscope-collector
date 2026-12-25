@@ -668,8 +668,8 @@ meiscope-collector credential list                              # names only, ne
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. A release build refuses to start
 when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds
-(`task build:dev`, tag `devcredentials`) accept them. Vault-backed sources
-(HashiCorp Vault, Azure Key Vault, CyberArk) arrive with WP3.4.
+(`task build:dev`, tag `devcredentials`) accept them. Credentials cannot be
+read from a vault yet.
 
 ## Local buffer
 

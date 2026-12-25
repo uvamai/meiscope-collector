@@ -106,15 +106,15 @@ queried (for example a single label) is skipped with a warning.
 The poller works **without a key** at the Cert Spotter free-tier limits
 (a few queries per hour). A key raises the limits. The key is a credential:
 it is read only through the collector's credential source (reference
-`certspotter_api_key`), used as a bearer token for the request, and never
-written to disk, logs, state or observations. Do not put it in
-`collector.env`.
+`certspotter_api_key`) and used as a bearer token for the request. The key is
+stored in the encrypted credential file (see [install.md](install.md),
+"Credentials") and is never written to logs, state or observations. It
+cannot be read from a vault yet. Do not put it in `collector.env`.
 
-Vault-backed credential sources arrive with the adapter framework (WP1.1).
-Until then, **for development only**, the environment variable
-`MEISCOPE_DEV_CREDENTIAL_CERTSPOTTER_API_KEY` is read as a fallback.
-Environment variables are visible to other processes of the same user, so do
-not use this in production.
+Development builds only (`-tags devcredentials`) read the environment
+variable `MEISCOPE_DEV_CREDENTIAL_CERTSPOTTER_API_KEY` when no credential
+file is configured. Environment variables are visible to other processes of
+the same user; a release build refuses to start when such a variable is set.
 
 ## Commands
 
