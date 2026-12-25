@@ -354,6 +354,14 @@ func TestRekeyAfterAFailedCall(t *testing.T) {
 	if err := b.Rekey(); err != nil {
 		t.Fatal(err)
 	}
+	// Its deletion is on disk before the key goes: no power loss brings it
+	// back without its key.
+	for seed := range uint64(12) {
+		after := d.After(rand.New(rand.NewPCG(1, seed))) //nolint:gosec // reproducible on purpose
+		if b, log := openOwn(t, after, clk); b.Corrupt() != 0 || log.Len() != 0 {
+			t.Fatalf("seed %d: corrupt %d; %s", seed, b.Corrupt(), log.String())
+		}
+	}
 	if err := complete(d, clk, 0); err != nil {
 		t.Fatal(err)
 	}
