@@ -1,0 +1,41 @@
+# Tests of the tests for Windows: each change of the code must turn a
+# test red. For a single run; this branch is not merged.
+name: windows-mutations
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  mutations:
+    name: mutations (${{ matrix.os }}, part ${{ matrix.shard }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, shard: 0 }
+          - { os: windows-2025, shard: 1 }
+          - { os: windows-2022, shard: 2 }
+          - { os: windows-2025, shard: 3 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+      - name: tests without a change
+        run: go test -count=1 ./internal/buffer ./internal/fsutil ./internal/statedir
+      - name: mutations
+        run: go run ./scripts/winsecmut ${{ matrix.shard }} 4
