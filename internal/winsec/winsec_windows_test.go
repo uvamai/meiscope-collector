@@ -448,6 +448,18 @@ func (a attempt) try() error {
 			return err
 		}
 		return windows.SetNamedSecurityInfo(a.Path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, u.User.Sid, nil, nil, nil)
+	case "mount":
+		return mount(a.Path, a.To)
+	case "link":
+		return os.Link(a.Path, a.To)
+	case "link through a handle":
+		return linkByHandle(a.Path, a.To)
+	case "hold alone":
+		h, err := openShared(a.Path, windows.FILE_LIST_DIRECTORY, 0)
+		if err != nil {
+			return err
+		}
+		return windows.CloseHandle(h)
 	case "MakeDir":
 		return MakeDir(a.Path, ServiceWrites)
 	case "Create", "Create for reading":
