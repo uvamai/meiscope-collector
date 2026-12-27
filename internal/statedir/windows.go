@@ -17,7 +17,8 @@ const nonblock = 0
 // owner is empty on Windows, which has no POSIX owners.
 type owner struct{}
 
-func inspect(*os.Root) (o owner, give, strict bool, err error) { return owner{}, false, false, nil }
+// inspect sets nothing yet: no directory is strict on Windows.
+func (d *Dir) inspect() error { return nil }
 
 func (d *Dir) mayUse(*os.File, use) (why string, err error) { return "", nil }
 

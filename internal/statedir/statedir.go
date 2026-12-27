@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 )
@@ -52,6 +53,8 @@ type Dir struct {
 	// strict: somebody else than the caller can change the directory, and
 	// the caller is root.
 	strict bool
+	// others: more users than its owner and root can change the directory.
+	others bool
 }
 
 // Open opens the directory path.
@@ -76,9 +79,7 @@ func open(path string, create bool) (*Dir, error) {
 // New returns the Dir for a directory that is open. Close closes root.
 func New(root *os.Root) (*Dir, error) {
 	d := &Dir{root: root}
-	var err error
-	d.owner, d.give, d.strict, err = inspect(root)
-	if err != nil {
+	if err := d.inspect(); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -170,6 +171,9 @@ func (d *Dir) OpenFile(name string, flag int, perm fs.FileMode) (fsutil.File, er
 	return f, nil
 }
 
+// maxLook is how long a file that keeps changing is looked at.
+const maxLook = 5 * time.Second
+
 func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, error) {
 	if err := d.entry(name); err != nil {
 		return nil, err
@@ -181,7 +185,8 @@ func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, er
 	if create {
 		return d.create(name, flag, perm)
 	}
-	for range 10 {
+	end := time.Now().Add(maxLook)
+	for try := 0; try < 10 && (try < 2 || time.Now().Before(end)); try++ {
 		// Not waiting: opening a pipe would block until somebody writes to it.
 		f, err := d.root.OpenFile(name, flag|nonblock, 0)
 		if err != nil {

@@ -48,3 +48,26 @@ func TestLockOrder(t *testing.T) {
 		t.Errorf("%d locks are still noted", len(held.locks))
 	}
 }
+
+// TestLockOrderIsOfTheProcess: a process that keeps data.lock while it runs
+// cannot take privacy.lock in any goroutine before it gives data.lock back.
+func TestLockOrderIsOfTheProcess(t *testing.T) {
+	d, _ := openTest(t)
+	inAnother := func() error {
+		done := make(chan error)
+		go func() {
+			l, err := d.Lock(context.Background(), PrivacyLock, Shared, 0)
+			if err == nil {
+				err = l.Unlock()
+			}
+			done <- err
+		}()
+		return <-done
+	}
+	l, err := d.Lock(context.Background(), DataLock, Exclusive, 0)
+	must(t, err)
+	if err := inAnother(); !errors.Is(err, ErrOrder) {
+		t.Errorf("while data.lock is held: %v", err)
+	}
+	must(t, l.Unlock(), inAnother())
+}

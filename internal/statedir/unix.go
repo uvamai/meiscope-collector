@@ -34,24 +34,38 @@ func links(f *os.File) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	s, ok := st.Sys().(*syscall.Stat_t)
-	if !ok {
+	n := nameCount(st)
+	if n == 0 {
 		return 0, errors.ErrUnsupported
 	}
-	return uint64(s.Nlink), nil //nolint:unconvert // its type differs between the systems
+	return n, nil
 }
 
-// settled is longer than the steps in which a system counts file times.
-const settled = 20 * time.Millisecond
+// nameCount is 0 when the system does not say it, or no name is left.
+func nameCount(st fs.FileInfo) uint64 {
+	s, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0
+	}
+	return uint64(s.Nlink) //nolint:unconvert // its type differs between the systems
+}
+
+// How long a change time has to be past before it proves anything: longer
+// than the steps in which the kernel, and in whole seconds some file systems,
+// count it.
+const (
+	settled       = 20 * time.Millisecond
+	settledCoarse = 2 * time.Second
+)
 
 // counted is called when the names of a file were counted; for tests.
 var counted = func() {}
 
 // exchanged reports whether the entry name may have been replaced while the
 // names of the open file f were counted. The count then left the entry out,
-// and the one name that remains is elsewhere. It matters for a file that does
-// not belong to the owner of the directory: that user could have no access to
-// it.
+// and the one name that remains is elsewhere. Only a file of the one user who
+// can change the directory needs no such look: that user has access to it
+// anyway.
 //
 // Each change of the count sets the change time of the file. So nothing was
 // added or removed if that time is still the same at the end, and if it was
@@ -61,11 +75,15 @@ func (d *Dir) exchanged(f *os.File, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if ownerOf(before).uid == d.owner.uid {
+	if !d.others && d.owner.uid != 0 && ownerOf(before).uid == d.owner.uid {
 		return false, nil
 	}
-	if time.Since(changed(before)).Abs() < settled {
-		time.Sleep(settled)
+	wait := settled
+	if changed(before).Nanosecond() == 0 {
+		wait = settledCoarse
+	}
+	if age := time.Since(changed(before)); age.Abs() < wait {
+		time.Sleep(wait - max(age, 0))
 		return true, nil
 	}
 	if n, err := links(f); err != nil || n != 1 {
@@ -93,15 +111,16 @@ func (d *Dir) exchanged(f *os.File, name string) (bool, error) {
 	return !os.SameFile(at, before) || !changed(at).Equal(changed(before)), nil
 }
 
-// inspect looks at the open directory: whose it is, and the fields give and
-// strict of Dir.
-func inspect(root *os.Root) (o owner, give, strict bool, err error) {
-	st, err := root.Stat(".")
+// inspect looks at the open directory and sets what Dir says about it.
+func (d *Dir) inspect() error {
+	st, err := d.root.Stat(".")
 	if err != nil {
-		return owner{}, false, false, err
+		return err
 	}
-	give, strict = shared(st)
-	return ownerOf(st), give, strict, nil
+	d.owner = ownerOf(st)
+	d.give, d.strict = shared(st)
+	d.others = st.Mode().Perm()&0o022 != 0
+	return nil
 }
 
 // mayUse says why the open file must not be used in a strict directory, or
@@ -260,7 +279,9 @@ func OpenRoot(path string, create bool) (*os.Root, error) {
 		if err != nil {
 			return fail(err)
 		}
-		safe = safe && (onlyRoot(here) || sticky && ownerOf(st).uid == 0)
+		// Others can also give a link of root a second name there, but cannot
+		// remove that again, so it shows in the count.
+		safe = safe && (onlyRoot(here) || sticky && ownerOf(st).uid == 0 && (st.Mode()&fs.ModeSymlink == 0 || nameCount(st) == 1))
 		if st.Mode()&fs.ModeSymlink != 0 {
 			if !safe {
 				return fail(refuse(at, name, "it is a link that another user can change"))

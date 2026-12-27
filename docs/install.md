@@ -743,13 +743,14 @@ is an error too, not an empty one: only `credential set` creates it.
 
 Set `MEISCOPE_BUFFER_DIR` (and the `buffer_key` credential) so adapter
 observations survive a core outage: they are kept encrypted for 72 hours and
-replayed in order (docs/adapters.md). Observations that the core has switched off
-are kept there too, without that time limit, until its switch is on. Only one
-process can use the directory at a time: a second one stops with "in use by the
-collector service or another command". Leave the file `data.lock` there. Before
-you unset the variable or install an older version, read the limits in docs/adapters.md, "When the core
-has store and file observations switched off": observations can stay unsent or be
-lost.
+replayed in order (docs/adapters.md). Observations that the core has switched
+off are kept there too, without that time limit, until its switch is on. Only
+one process can use the directory at a time: a second one stops with "in use by
+the collector service or another command". Remove its lock file `data.lock` only
+while no collector process runs. The directory must be on a local file system,
+not on a network share. Before you unset the variable or install an older
+version, read the limits in docs/adapters.md, "When the core has store and file
+observations switched off": observations can stay unsent or be lost.
 
 ## Proxy
 

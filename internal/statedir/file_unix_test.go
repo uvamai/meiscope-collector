@@ -5,6 +5,7 @@ package statedir
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,34 +140,58 @@ func TestEachLockFirstMadeByRoot(t *testing.T) {
 	}
 }
 
-// TestExchanged: a file of somebody else is taken only if its entry was not
-// touched while its names were counted, even if everything looks the same.
+// TestExchanged: a file is taken only if its entry was not touched while its
+// names were counted, even if everything looks the same afterwards.
 func TestExchanged(t *testing.T) {
-	d, dir := openTest(t)
-	d.owner.uid++ // the file belongs to somebody else
-	at, aside := filepath.Join(dir, "x"), filepath.Join(dir, "aside")
-	for name, c := range map[string]struct {
-		meanwhile func() error
-		again     bool
+	system := changed
+	t.Cleanup(func() { changed, counted = system, func() {} })
+	inSeconds := func(st fs.FileInfo) time.Time { return system(st).Truncate(time.Second) }
+	me := os.Geteuid()
+	for kind, k := range map[string]struct {
+		owner  int
+		others bool
+		time   func(fs.FileInfo) time.Time
+		skips  bool // the file needs no look
 	}{
-		"nothing":            {func() error { return nil }, false},
-		"removed and linked": {func() error { return errors.Join(os.Link(at, aside), os.Remove(at), os.Rename(aside, at)) }, true},
-		"another file":       {func() error { return errors.Join(os.WriteFile(aside, nil, 0o600), os.Rename(aside, at)) }, true},
-		"removed":            {func() error { return os.Remove(at) }, true},
+		"of somebody else":            {me + 1, false, system, false},
+		"of somebody else, seconds":   {me + 1, false, inSeconds, false},
+		"of the owner, several users": {me, true, system, false},
+		"of root in root's directory": {0, true, system, false},
+		"of the owner alone":          {me, false, system, me != 0},
 	} {
-		must(t, os.WriteFile(at, nil, 0o600))
-		f, err := os.Open(at) //nolint:gosec // the test's own file
-		must(t, err)
-		if again, err := d.exchanged(f, "x"); err != nil || !again {
-			t.Errorf("%s: a new file was not waited for: %v", name, err)
+		for name, c := range map[string]struct {
+			meanwhile func(at, aside string) error
+			again     bool
+		}{
+			"nothing": {func(_, _ string) error { return nil }, false},
+			"removed and linked": {func(at, aside string) error {
+				return errors.Join(os.Link(at, aside), os.Remove(at), os.Rename(aside, at))
+			}, true},
+			"another file": {func(at, aside string) error {
+				return errors.Join(os.WriteFile(aside, nil, 0o600), os.Rename(aside, at))
+			}, true},
+			"removed": {func(at, _ string) error { return os.Remove(at) }, true},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				d, dir := openTest(t)
+				d.owner.uid, d.others, changed = k.owner, k.others, k.time
+				at, aside := filepath.Join(dir, "x"), filepath.Join(dir, "aside")
+				must(t, os.WriteFile(at, nil, 0o600))
+				f, err := os.Open(at) //nolint:gosec // the test's own file
+				must(t, err)
+				defer func() { _ = f.Close() }()
+				counted = func() {}
+				if again, err := d.exchanged(f, "x"); err != nil || again == k.skips {
+					t.Fatalf("a new file: %v, %v", again, err)
+				}
+				if k.skips {
+					return
+				}
+				counted = func() { must(t, c.meanwhile(at, aside)) }
+				if again, err := d.exchanged(f, "x"); err != nil || again != c.again {
+					t.Errorf("%v, %v", again, err)
+				}
+			})
 		}
-		time.Sleep(settled)
-		counted = func() { must(t, c.meanwhile()) }
-		again, err := d.exchanged(f, "x")
-		counted = func() {}
-		if err != nil || again != c.again {
-			t.Errorf("%s: %v, %v", name, again, err)
-		}
-		must(t, f.Close())
 	}
 }

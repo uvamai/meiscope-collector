@@ -23,7 +23,12 @@ var (
 
 // The locks of the state directory, in the order in which they are taken. Two
 // processes that take them in different orders would wait for each other. The
-// last two are never held together. No lock file is ever removed.
+// last two are never held together. The collector never removes a lock file.
+//
+// The order holds for the process, not for one goroutine. So a process that
+// keeps DataLock while it runs, as a service does, takes PrivacyLock before
+// that or not at all. If it needs PrivacyLock again, it gives DataLock back
+// first.
 const (
 	PrivacyLock     = "privacy.lock"
 	DataLock        = "data.lock" // what is read and not yet delivered: buffer and cursors
@@ -172,10 +177,10 @@ func (d *Dir) openLock(name string) (*os.File, error) {
 	for range 10 {
 		f, err := d.open(name, os.O_RDWR, 0, useLock)
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, fmt.Errorf("%w. If the file belongs to another user, stop the collector, remove the file and start the collector again", err)
+			return nil, fmt.Errorf("%w. If the file belongs to another user, remove the file while no collector process runs, then start the collector again", err)
 		}
 		if errors.Is(err, ErrRefused) {
-			return nil, fmt.Errorf("%w. Stop the collector, remove the file and start the collector again", err)
+			return nil, fmt.Errorf("%w. To repair this, remove the file while no collector process runs, then start the collector again", err)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return f, err

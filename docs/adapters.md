@@ -258,8 +258,10 @@ identical, and the core counts them as duplicates (same target, method and
   `adapter run` with the same directory stops at once with "in use by the
   collector service or another command" and sends nothing. The lock is
   the file `data.lock` in that directory. It stays there when nobody holds it,
-  and it is free again when the process ends, also after a crash: never delete
-  it. The directory must be on a file system with file locks. Version
+  and it is free again when the process ends, also after a crash. Remove a
+  lock file only while no collector process runs, and only if the collector
+  names it in an error. The directory must be on a local file system; network
+  file systems such as NFS or SMB are not supported. Version
   0.4 and older do not know the lock, so do not run one beside this version.
 
 What stays with the adapter is only as safe as its source: keep the osquery logs
