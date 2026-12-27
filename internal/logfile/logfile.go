@@ -61,9 +61,7 @@ func openFile(path string, maxBytes int64, keep int, c clock.Clock) (*File, erro
 		keep = DefaultKeep
 	}
 	f := &File{path: path, maxBytes: maxBytes, keep: keep, clock: c}
-	if err := f.finishPending(); err != nil {
-		return nil, err
-	}
+	_ = f.finishPending() // the next rotation tries again
 	if err := f.openBase(); err != nil {
 		return nil, err
 	}
@@ -149,7 +147,6 @@ func (f *File) rotate() error {
 	if err := renameFile(f.path, f.nameNext()); err != nil {
 		return f.openBase()
 	}
-	f.partial = false
 	if err := f.promote(); err != nil {
 		return f.openBase()
 	}
@@ -170,20 +167,23 @@ func (f *File) finishPending() error {
 	return f.promote()
 }
 
-// promote moves the pending file to the first rotated name, shifts the older
-// files up one and drops the oldest. The present file was renamed to the
-// pending name first.
+// promote moves the pending file to the first rotated name. The older files
+// move up one, but only as far as the first free name; the oldest is replaced
+// only when there is none. So a try after a failed one drops nothing more.
 func (f *File) promote() error {
 	if f.keep <= 1 {
 		_ = os.Remove(f.nameNext())
 		return nil
 	}
-	_ = os.Remove(f.name(f.keep - 1))
-	for i := f.keep - 2; i >= 1; i-- {
+	free := 1
+	for ; free < f.keep; free++ {
+		if _, err := os.Lstat(f.name(free)); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	free = min(free, f.keep-1) // none is free: the oldest is replaced
+	for i := free - 1; i >= 1; i-- {
 		if err := renameFile(f.name(i), f.name(i+1)); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
 			return err
 		}
 	}
@@ -214,10 +214,10 @@ func (f *File) insertBeforeExt(s string) string {
 	return f.path + "." + s
 }
 
-// openBase opens the base file for appending and records its size. New files
-// get mode 0600.
+// openBase opens the base file for appending and records its size and whether
+// it ends in half a line. New files get mode 0600.
 func (f *File) openBase() error {
-	fl, err := openFileFn(f.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	fl, err := openFileFn(f.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -228,5 +228,8 @@ func (f *File) openBase() error {
 	}
 	f.f = fl
 	f.size = st.Size()
+	var last [1]byte
+	_, err = fl.ReadAt(last[:], max(f.size-1, 0))
+	f.partial = err == nil && last[0] != '\n'
 	return nil
 }

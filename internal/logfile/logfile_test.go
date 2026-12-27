@@ -29,7 +29,7 @@ func TestOpenContinues(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(path)
+	b, err := readFile(path)
 	if err != nil || string(b) != "one\ntwo\n" {
 		t.Fatalf("got %q, %v", b, err)
 	}
@@ -55,7 +55,7 @@ func TestRotate(t *testing.T) {
 		f.name(2): "aaaa\nbbbb\n",
 	}
 	for name, want := range check {
-		b, err := os.ReadFile(name)
+		b, err := readFile(name)
 		if err != nil || string(b) != want {
 			t.Fatalf("%s: got %q, %v; want %q", name, b, err, want)
 		}
@@ -76,10 +76,10 @@ func TestOldestDropped(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "four\n" {
+	if b, _ := readFile(path); string(b) != "four\n" {
 		t.Fatalf("base got %q", b)
 	}
-	if b, _ := os.ReadFile(f.name(1)); string(b) != "three\n" {
+	if b, _ := readFile(f.name(1)); string(b) != "three\n" {
 		t.Fatalf("%s got %q", f.name(1), b)
 	}
 	if _, err := os.Stat(f.name(2)); !os.IsNotExist(err) {
@@ -104,10 +104,10 @@ func TestOversizedLine(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "next\n" {
+	if b, _ := readFile(path); string(b) != "next\n" {
 		t.Fatalf("base got %q", b)
 	}
-	if b, _ := os.ReadFile(f.name(1)); !bytes.Equal(b, big) {
+	if b, _ := readFile(f.name(1)); !bytes.Equal(b, big) {
 		t.Fatalf("the oversized line was not written whole: %q", b)
 	}
 }
@@ -131,7 +131,7 @@ func TestLineNeverSplit(t *testing.T) {
 	for _, l := range lines {
 		found := 0
 		for _, name := range names {
-			b, err := os.ReadFile(name)
+			b, err := readFile(name)
 			if err != nil {
 				if os.IsNotExist(err) {
 					continue
@@ -160,7 +160,7 @@ func TestConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, err := f.Write([]byte(fmt.Sprintf("line-%03d\n", i))); err != nil {
+			if _, err := fmt.Fprintf(f, "line-%03d\n", i); err != nil {
 				t.Errorf("write %d: %v", i, err)
 			}
 		}(i)
@@ -177,7 +177,7 @@ func TestConcurrent(t *testing.T) {
 		line := fmt.Sprintf("line-%03d\n", i)
 		found := 0
 		for _, name := range names {
-			b, err := os.ReadFile(name)
+			b, err := readFile(name)
 			if err != nil {
 				if os.IsNotExist(err) {
 					continue
@@ -240,7 +240,7 @@ func TestRenameFailureKeepsLines(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(path)
+	b, err := readFile(path)
 	if err != nil || string(b) != "hello\nhello\nhello\nhello\n" {
 		t.Fatalf("a line was lost: got %q, %v", b, err)
 	}
@@ -264,7 +264,7 @@ func TestDiskFull(t *testing.T) {
 	if _, err := f.Write([]byte("ok\n")); err != nil {
 		t.Fatalf("writing again with room: %v", err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "ok\n" {
+	if b, _ := readFile(path); string(b) != "ok\n" {
 		t.Fatalf("got %q", b)
 	}
 }
@@ -351,10 +351,10 @@ func TestOpenFailureNotPermanent(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "four\n" {
+	if b, _ := readFile(path); string(b) != "four\n" {
 		t.Fatalf("base got %q", b)
 	}
-	if b, _ := os.ReadFile(f.name(1)); string(b) != "one\n" {
+	if b, _ := readFile(f.name(1)); string(b) != "one\n" {
 		t.Fatalf("rotated got %q", b)
 	}
 }
@@ -393,10 +393,10 @@ func TestRotationKeepsOldFiles(t *testing.T) {
 	if calls != 5 {
 		t.Fatalf("want 5 rename attempts, got %d", calls)
 	}
-	if b, _ := os.ReadFile(f.name(1)); string(b) != "ccccc\n" {
+	if b, _ := readFile(f.name(1)); string(b) != "ccccc\n" {
 		t.Fatalf("%s changed: %q", f.name(1), b)
 	}
-	if b, _ := os.ReadFile(f.name(2)); string(b) != "bbbbb\n" {
+	if b, _ := readFile(f.name(2)); string(b) != "bbbbb\n" {
 		t.Fatalf("%s changed: %q", f.name(2), b)
 	}
 }
@@ -451,6 +451,110 @@ func TestRotationFailureAtEachRename(t *testing.T) {
 	}
 }
 
+// TestSameRenameFailsAgain: one older file cannot be moved, try after try. Only
+// the oldest file goes, once, and everything is in its place when it can be
+// moved again.
+func TestSameRenameFailsAgain(t *testing.T) {
+	const keep = 5
+	for stuck := 0; stuck < keep-1; stuck++ {
+		t.Run(fmt.Sprintf("file %d", stuck), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "x.log")
+			clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			f, err := openFile(path, 6, keep, clk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+			write := func(l string) {
+				t.Helper()
+				if _, err := f.Write([]byte(l + "\n")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, l := range []string{"file4", "file3", "file2", "file1", "file0"} {
+				write(l)
+			}
+
+			from := f.name(stuck)
+			if stuck == 0 {
+				from = f.nameNext()
+			}
+			renameFile = func(o, n string) error {
+				if o == from {
+					return errors.New("in use")
+				}
+				return os.Rename(o, n)
+			}
+			defer func() { renameFile = os.Rename }()
+			for i := range 6 {
+				write(fmt.Sprintf("new-%d", i))
+				clk.Advance(time.Minute)
+			}
+			for _, l := range []string{"file3", "file2", "file1", "file0", "new-0", "new-5"} {
+				if n := bytes.Count(joined(f), []byte(l)); n != 1 {
+					t.Errorf("%s found %d times, want 1", l, n)
+				}
+			}
+
+			// A new start works although the file is still stuck.
+			g, err := openFile(path, 6, keep, clk)
+			if err != nil {
+				t.Fatalf("opening with a file that cannot be moved: %v", err)
+			}
+			_ = g.Close()
+
+			renameFile = os.Rename
+			write("after")
+			if _, err := os.Stat(f.nameNext()); !os.IsNotExist(err) {
+				t.Errorf("the pending file is still there: %v", err)
+			}
+			if b, _ := readFile(path); string(b) != "after\n" {
+				t.Errorf("the present file holds %q", b)
+			}
+		})
+	}
+}
+
+func TestWriteAfterClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.Write([]byte("x\n")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("got %v, want ErrClosed", err)
+	}
+	if b, _ := readFile(path); len(b) != 0 {
+		t.Fatalf("written after Close: %q", b)
+	}
+}
+
+// TestOpenAfterHalfLine: a crash left half a line at the end of the file.
+func TestOpenAfterHalfLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	if err := os.WriteFile(path, []byte("one\nhal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readFile(path); string(b) != "one\nhal\ntwo\n" {
+		t.Fatalf("got %q", b)
+	}
+}
+
 func TestOpenFinishesPending(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.log")
 	if err := os.WriteFile(pending(path), []byte("pending\n"), 0o600); err != nil {
@@ -467,10 +571,10 @@ func TestOpenFinishesPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(f.name(1)); string(b) != "pending\n" {
+	if b, _ := readFile(f.name(1)); string(b) != "pending\n" {
 		t.Fatalf("pending file not promoted: %q", b)
 	}
-	if b, _ := os.ReadFile(f.name(2)); string(b) != "one\n" {
+	if b, _ := readFile(f.name(2)); string(b) != "one\n" {
 		t.Fatalf("old file not shifted: %q", b)
 	}
 	if _, err := f.Write([]byte("more\n")); err != nil {
@@ -479,7 +583,7 @@ func TestOpenFinishesPending(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "base\nmore\n" {
+	if b, _ := readFile(path); string(b) != "base\nmore\n" {
 		t.Fatalf("base got %q", b)
 	}
 }
@@ -506,7 +610,7 @@ func TestPartialLineSeparated(t *testing.T) {
 	if _, err := f.Write([]byte("next\n")); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "abc\nnext\n" {
+	if b, _ := readFile(path); string(b) != "abc\nnext\n" {
 		t.Fatalf("got %q, want the next line on its own line", b)
 	}
 }
@@ -540,8 +644,8 @@ func TestMayRotateClockSetBack(t *testing.T) {
 // was lost.
 func joined(f *File) []byte {
 	var b []byte
-	for _, name := range []string{f.path, f.nameNext(), f.name(1), f.name(2), f.name(3)} {
-		x, err := os.ReadFile(name)
+	for _, name := range []string{f.path, f.nameNext(), f.name(1), f.name(2), f.name(3), f.name(4)} {
+		x, err := readFile(name)
 		if err == nil {
 			b = append(b, x...)
 		}
@@ -565,4 +669,8 @@ func pending(path string) string {
 		return path + ".next"
 	}
 	return path[:len(path)-len(ext)] + ".next" + ext
+}
+
+func readFile(name string) ([]byte, error) {
+	return os.ReadFile(name) //nolint:gosec // a file of the test
 }

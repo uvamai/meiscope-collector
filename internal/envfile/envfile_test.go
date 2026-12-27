@@ -20,7 +20,7 @@ func knownName(name string) bool { return strings.HasPrefix(name, "MEISCOPE_") }
 // The packaged environment file has every setting commented out, so it parses
 // to no settings.
 func TestParseCollectorEnv(t *testing.T) {
-	b, err := os.ReadFile(envPath)
+	b, err := os.ReadFile(envPath) //nolint:gosec // a file of the repository
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestParseCollectorEnv(t *testing.T) {
 // With every commented-out setting switched on, the same file parses to the
 // settings it describes.
 func TestParseCollectorEnvSwitchedOn(t *testing.T) {
-	b, err := os.ReadFile(envPath)
+	b, err := os.ReadFile(envPath) //nolint:gosec // a file of the repository
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestParseFileTooLarge(t *testing.T) {
 }
 
 func TestParseTooManySettings(t *testing.T) {
-	known := func(name string) bool { return true }
+	known := func(string) bool { return true }
 	var b strings.Builder
 	for i := 0; i < 201; i++ {
 		fmt.Fprintf(&b, "K%d=v\n", i)
