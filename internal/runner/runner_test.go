@@ -47,8 +47,8 @@ func listen(t *testing.T, handle func(net.Conn)) *listener {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer l.open.Add(-1)
 				defer func() { _ = c.Close() }()
+				defer l.open.Add(-1)
 				_ = c.SetDeadline(time.Now().Add(20 * time.Second))
 				handle(c)
 			}()
