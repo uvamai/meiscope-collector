@@ -2,6 +2,7 @@ package privacy
 
 import (
 	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -273,6 +275,8 @@ func TestDrops(t *testing.T) {
 		"store of a file":   {dropped(func(o *submit.Observation) { o.Target.Store = "posix" }, file), "target.store", NotAllowed},
 		"SNI of a store":    {dropped(func(o *submit.Observation) { o.Target.SNI = "a" }, store), "target.sni", NotAllowed},
 		"SNI of a log":      {dropped(func(o *submit.Observation) { o.Target.SNI = "a" }, ctEntry), "target.sni", NotAllowed},
+		"chain of a store":  {dropped(func(o *submit.Observation) { o.ServedChain = [][]byte{der} }, store), "served_chain", NotAllowed},
+		"chain of a file":   {dropped(func(o *submit.Observation) { o.ServedChain = [][]byte{der} }, file), "served_chain", NotAllowed},
 		"provider":          {dropped(func(o *submit.Observation) { o.Target.Provider = "azure" }, store), "target.provider", NotAllowed},
 		"resource id":       {dropped(func(o *submit.Observation) { o.Target.ResourceID = "a" }, store), "target.resource_id", NotAllowed},
 		"resource type":     {dropped(func(o *submit.Observation) { o.Target.ResourceType = "a" }, store), "target.resource_type", NotAllowed},
@@ -312,6 +316,44 @@ func TestDrops(t *testing.T) {
 		}
 		if out, n := apply(t, p, o); len(out) != 0 || c.why == NotAllowed && n.Dropped[NotAllowed] != 1 {
 			t.Errorf("%s, masked otherwise: %+v, %v", name, out, n)
+		}
+	}
+}
+
+// TestLogID: an entry from a search service names no log, and is kept.
+func TestLogID(t *testing.T) {
+	for _, source := range []string{submit.CTSourceCrtSh, submit.CTSourceCertSpotter} {
+		o := ctEntry()
+		o.CTEntry.Source, o.CTEntry.LogID = source, nil
+		out, n := apply(t, masked(t), o)
+		if len(out) != 1 || !n.Empty() || !reflect.DeepEqual(out[0].CTEntry, o.CTEntry) {
+			t.Errorf("%s: %+v, %v", source, out, n)
+		}
+	}
+}
+
+// TestCipherSuites: each name that Go gives is kept, and the core takes it.
+// Anything else is left out, also what only looks like a name.
+func TestCipherSuites(t *testing.T) {
+	core := regexp.MustCompile(`^TLS_[A-Z0-9_]{3,80}$`)
+	suites := slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites())
+	if len(suites) < 20 {
+		t.Fatalf("%d suites", len(suites))
+	}
+	for _, c := range suites {
+		o := probe()
+		o.TLS.CipherSuite = tls.CipherSuiteName(c.ID)
+		out, n := apply(t, masked(t), o)
+		if len(out) != 1 || !n.Empty() || out[0].TLS.CipherSuite != c.Name || !core.MatchString(c.Name) {
+			t.Errorf("%s: %+v, %v", c.Name, out, n)
+		}
+	}
+	for _, name := range []string{"TLS_AES_128_GCM_SHA256ZQWEB01", "TLS_WEB01", "tls_aes_128_gcm_sha256", tls.CipherSuiteName(0xc0ff)} {
+		o := probe()
+		o.TLS.CipherSuite = name
+		out, n := apply(t, masked(t), o)
+		if len(out) != 1 || out[0].TLS.CipherSuite != "" || !maps.Equal(n.LeftOut, map[string]int{"tls.cipher_suite": 1}) {
+			t.Errorf("%s: %+v, %v", name, out, n)
 		}
 	}
 }

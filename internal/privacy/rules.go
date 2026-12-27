@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"crypto/tls"
 	"encoding/asn1"
 	"errors"
 	"regexp"
@@ -11,8 +12,8 @@ import (
 )
 
 // The words and patterns that may stay readable. They are the core's, with
-// three narrower ones: digits have a greatest length, and a key id keeps to
-// the 128 characters of the contract. testdata/vectors.json of package
+// four narrower ones: a cipher suite is one that Go knows, digits have a
+// greatest length, and a key id keeps to the 128 characters of the contract. testdata/vectors.json of package
 // hostmask holds examples for both sides.
 var (
 	sources    = []string{"osquery", "entra_id", "defender_tvm", "azure_app_gateway", "azure_app_service", "azure_key_vault"}
@@ -29,7 +30,6 @@ var (
 	tlsPlugins = []string{"probe"}
 	alpns      = []string{"h2", "http/1.1"}
 
-	cipherSuite  = regexp.MustCompile(`^TLS_[A-Z0-9_]{3,80}$`)
 	sha1Hex      = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	sha256Hex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	serial       = regexp.MustCompile(`^[0-9A-Fa-f]{2}(:?[0-9A-Fa-f]{2}){0,20}$`)
@@ -43,6 +43,14 @@ var (
 )
 
 const maxKeyID = 128
+
+// cipherSuites are the names that crypto/tls gives. The core takes more.
+var cipherSuites = func() (names []string) {
+	for _, c := range slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites()) {
+		names = append(names, c.Name)
+	}
+	return names
+}()
 
 // curveBits are the names of curves that osquery reports as key strength.
 var curveBits = map[string]string{
@@ -79,7 +87,7 @@ func values(o *submit.Observation) []value {
 	if t := o.TLS; t != nil {
 		v = append(v,
 			value{"tls.version", &t.Version, one(tlsVersions), nil},
-			value{"tls.cipher_suite", &t.CipherSuite, cipherSuite.MatchString, nil},
+			value{"tls.cipher_suite", &t.CipherSuite, one(cipherSuites), nil},
 			value{"tls.alpn", &t.ALPN, one(alpns), nil},
 			value{"tls.protocol", &t.Protocol, one(tlsProtocols), nil},
 			value{"tls.plugin", &t.Plugin, one(tlsPlugins), nil},
@@ -289,6 +297,7 @@ func required(o *submit.Observation) (string, Reason) {
 	bad(!local && t.Path != "", "target.path")
 	bad(t.Kind != submit.KindStore && t.Store != "", "target.store")
 	bad(t.Kind != submit.KindHostPortSNI && t.SNI != "", "target.sni")
+	bad(local && len(o.ServedChain) != 0, "served_chain") // no adapter sends certificates
 	bad(t.Provider != "", "target.provider")
 	bad(t.ResourceID != "", "target.resource_id")
 	bad(t.ResourceType != "", "target.resource_type")
