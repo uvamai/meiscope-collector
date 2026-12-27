@@ -34,6 +34,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
 // logIn returns a logger at debug level as the commands have it, in mode p.
@@ -46,6 +47,7 @@ func logIn(p privacy.Policy, w io.Writer) (*slog.Logger, *logMode) {
 
 func TestErrorText(t *testing.T) {
 	name := errors.New("zz-marker")
+	_, denyErr := probe.ParseDeny("10.0.0.0/8,not-an-address")
 	for want, err := range map[string]error{
 		notShown: fmt.Errorf("zz-marker: %w", name),
 		"a file of the collector is in use by another process":   fmt.Errorf("zz-marker: %w", statedir.ErrLocked),
@@ -59,6 +61,7 @@ func TestErrorText(t *testing.T) {
 		`scope: invalid: target 2: host "[hidden]" is not a single DNS name or IP address`: scopeWith(t, "zz marker"),
 		"what to do": fmt.Errorf("zz-marker: %w", tell("what to do", name)),
 		(&privacy.FormError{Index: 3, Field: "target.host"}).Error(): fmt.Errorf("zz-marker: %w", &privacy.FormError{Index: 3, Field: "target.host"}),
+		"the internal deny line is not valid: entry 2 is not an address or CIDR block": denyErr,
 	} {
 		if got := errorText(err); got != want {
 			t.Errorf("%v: %q, want %q", err, got, want)
