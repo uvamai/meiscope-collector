@@ -1,0 +1,70 @@
+{
+  "about": "Vectors of the hashed forms of host names, paths and store names. Every implementation reproduces them. The key is public and only for tests.",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "k2": "a599152a5e2282a883bb7ad174d8dd377b37f1826fb59b2fe24b1d83ad926e14",
+  "key_id": "6nmhj6dztakktlgr",
+  "key_text": "mck1:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dyp7exonle",
+  "hosts": [
+    {"inputs": ["www.example.com", "WWW.Example.COM."], "canonical": "www.example.com", "hash": "h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq"},
+    {"inputs": ["web01", "WEB01"], "canonical": "web01", "hash": "h1:53u4fjqyhb4fillokeg7wieho7sjqzqq7qb6wys57vhv2pfl4ywq"},
+    {"inputs": ["*.example.com"], "canonical": "*.example.com", "hash": "h1:33w5l5jvjbepqiggvnhaa2zsi3ncuvatxjofyttldvmzrgrrmnyq"},
+    {"inputs": ["_ldap._tcp.example.com"], "canonical": "_ldap._tcp.example.com", "hash": "h1:wtjyiep7m75nfwj6ngnqus7jljdiew6awok5at4qkby6addzzmzq"},
+    {"inputs": ["xn--bcher-kva.example", "XN--BCHER-KVA.example"], "canonical": "xn--bcher-kva.example", "hash": "h1:wttlkg7w7vydp4efwwy6ah3qfvembisyik5l7bsczgw77cirrsjq"},
+    {"inputs": ["192.0.2.10", "192.0.2.10."], "canonical": "192.0.2.10", "hash": "h1:cqpbbrjoanubwqgk7dbfeyuupsbwiw2vrt73hpcxza3llsuiulqa"},
+    {"inputs": ["2001:DB8::1", "2001:db8:0:0:0:0:0:1"], "canonical": "2001:db8::1", "hash": "h1:ygyo3ngb762hp3nqh3b2iumlegvdckhswe6pzh55ny62rlhd2nca"},
+    {"inputs": ["::ffff:192.0.2.10", "::FFFF:C000:020A"], "canonical": "::ffff:192.0.2.10", "hash": "h1:owctjagvl2ogstjnfdqpagi52xfykkvvu2o5feholrkupo6uiijq"},
+    {"inputs": ["fe80::1%eth0", "FE80::1%eth0"], "canonical": "fe80::1%eth0", "hash": "h1:nob5hj4wdkn56des5d63omi4njsjo2mdyiygeyxpa5mhttgtpfua"},
+    {"inputs": ["fe80::1%Eth0"], "canonical": "fe80::1%Eth0", "hash": "h1:mxwmvusrqhapumkg5cryptdnefqt7wnz6dpeyhiwkdd4odcpe3lq"},
+    {"inputs": ["ct.example.net"], "canonical": "ct.example.net", "hash": "h1:mhhwdp4hv4hfgsp7ryhp3zdb6ecbmptk6nyl7obbepa75mdg5z4a"},
+    {"inputs": ["192.0.2.010"], "canonical": "192.0.2.010", "hash": "h1:lo2sfnydc42oi5fys7jovxpks7u4wsty7scevtmuv2n55mg7cfua"},
+    {"inputs": ["web01.corp.example"], "canonical": "web01.corp.example", "hash": "h1:cnpo42phu2fbsci5poc4k53ocjuihhjj2kaswljj6zvd35krvlbq"}
+  ],
+  "refused_with_hash": [
+    {"input": "2001:db8::1.", "canonical": "2001:db8::1", "hash": "h1:ygyo3ngb762hp3nqh3b2iumlegvdckhswe6pzh55ny62rlhd2nca"},
+    {"input": "www.example.com..", "canonical": "www.example.com.", "hash": "h1:dmd5a3jttybximfdacweazdiaekyiifjarb7segr6xfcsqqcwx5a"}
+  ],
+  "adapter_hosts": [
+    {"inputs": ["www.example.com", "WWW.Example.COM."], "canonical": "www.example.com", "hash": "h1:u5an4qu7zuadhqzmry7iotqwwxtgicfa7ykbnbmpw6bpz7sl4g4q"},
+    {"inputs": ["web01", "WEB01"], "canonical": "web01", "hash": "h1:ipazn2pbkpjevrvtjhho6ixqwel2s74eo5f2igkabazvxkk3xccq"},
+    {"inputs": ["web01.corp.example", "Web01.Corp.Example."], "canonical": "web01.corp.example", "hash": "h1:tcjaboxvjmftnephtqsxp4owo5rzi6dadhp275n64bhcasvn5pva"},
+    {"inputs": ["192.0.2.10"], "canonical": "192.0.2.10", "hash": "h1:3e2h43fkwnxuufemp7hhs7cooayetntnpthbkwmuxdvpulufumma"}
+  ],
+  "paths": [
+    {"host": "web01.corp.example", "path": "/etc/letsencrypt/live/web01.corp.example/cert.pem", "hash": "/p1:shynd3s4poq7gmu4tai7cmgr7tia53v4k5hvtlipt5jmb4tyzdzq"},
+    {"host": "WEB01.Corp.Example.", "path": "/etc/letsencrypt/live/web01.corp.example/cert.pem", "hash": "/p1:shynd3s4poq7gmu4tai7cmgr7tia53v4k5hvtlipt5jmb4tyzdzq"},
+    {"host": "web02.corp.example", "path": "/etc/letsencrypt/live/web01.corp.example/cert.pem", "hash": "/p1:hy3g6gsd6lslilyuw6ggbjptbp26pqajgvcmeeennycbpumvkefa"}
+  ],
+  "stores": [
+    {"host": "web01.corp.example", "store": "web01 app store", "masked": "s1:wpd5o75k3txt2wbt7shasrs44vlhovsunfribruxknsbnu3nlheq"},
+    {"host": "WEB01.Corp.Example.", "store": "windows/LocalMachine/web01 app store", "masked": "windows/LocalMachine/s1:wpd5o75k3txt2wbt7shasrs44vlhovsunfribruxknsbnu3nlheq"},
+    {"host": "web01.corp.example", "store": "windows/Users/S-1-5-21-1004336348-1177238915-682003330-512/MY", "masked": "windows/Users/s1:zonmbg3xzab4t4vc5rqtjxm4ofywxkx7hyc7zwn7x5xhs2euez6a/MY"},
+    {"host": "web01.corp.example", "store": "windows/Users/S-1-5-18/Remote Desktop", "masked": "windows/Users/S-1-5-18/Remote Desktop"},
+    {"host": "web01.corp.example", "store": "posix/system", "masked": "posix/system"}
+  ],
+  "clear_store_parts": [
+    "posix", "system", "windows", "currentuser", "localmachine", "services", "users", "unknown", "defender", "other",
+    "personal", "my", "root", "ca", "trust", "trustedpublisher", "trustedpeople", "disallowed", "authroot", "webhosting",
+    "remote desktop", "s-1-5-18", "s-1-5-19", "s-1-5-20"
+  ],
+  "refused_hosts": [
+    "", ".", "..", "www.example.com..", ".example.com", "a..b", "bücher.example", "web 01", " web01", "web01 ", "web01\n", "web01\u0000", "[2001:db8::1]",
+    "www.example.com:443", "192.0.2.10:443", "https://www.example.com", "-web01", "web01-", "a.*.example.com", "w*.example.com", "fe80::1%", "fe80::1%eth 0", "fe80::1%eth0\u0000",
+    "192.0.2.10%eth0", "user@example.com", "h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq"
+  ],
+  "addresses_that_are_no_name": ["2001:db8::1", "::ffff:192.0.2.10", "fe80::1%eth0"],
+  "not_hashed": [
+    "", "h1:", "www.example.com", "192.0.2.10",
+    "H1:4QF5A2MRNOVKWMA6UP63LMA76W37XPKMKJFF74CO5S5EEWIV7ZBQ",
+    "h1:4QF5A2MRNOVKWMA6UP63LMA76W37XPKMKJFF74CO5S5EEWIV7ZBQ",
+    "h2:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq",
+    "s1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq",
+    "h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zb",
+    "h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbqa",
+    "h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbr",
+    "h1:1qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq"
+  ],
+  "not_masked_stores": [
+    "", "web01.corp.example", "windows//MY", "windows/LocalMachine/MY/", "windows/MY web01", "windows/Users/S-1-5-21-1-2-3-500/MY", "s1:", "windows/s1:web01.corp.example",
+    "windows/h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq"
+  ]
+}
