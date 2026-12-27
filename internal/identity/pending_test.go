@@ -162,7 +162,7 @@ func TestOnlyALaterRenewalIsUsed(t *testing.T) {
 					t.Fatal(err)
 				}
 				// Save removes the file; an older version does not know it.
-				if err := os.WriteFile(p.path(identity.PendingFile), saved, 0o600); err != nil {
+				if err := os.WriteFile(p.path(identity.PendingFile), saved, 0o600); err != nil { //nolint:gosec // the directory of the test
 					t.Fatal(err)
 				}
 				before := stateFiles(t, p.dir)
