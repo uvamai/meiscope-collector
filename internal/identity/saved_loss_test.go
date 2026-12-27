@@ -36,7 +36,7 @@ func look(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
 	for _, n := range watched { // not the lock, which Windows lets nobody read
-		b, err := os.ReadFile(filepath.Join(dir, n))
+		b, err := os.ReadFile(filepath.Join(dir, n)) //nolint:gosec // the directory of the test
 		if err == nil {
 			out[n] = b
 		} else if !errors.Is(err, fs.ErrNotExist) {
