@@ -80,11 +80,17 @@ func onlyLocks(t *testing.T, dir string, want ...string) {
 // returns its error.
 func startRun(t *testing.T, env map[string]string) (log *logBuffer, stop func() error) {
 	t.Helper()
+	return startRunTo(t, env, io.Discard)
+}
+
+// startRunTo is startRun with the standard output of the command.
+func startRunTo(t *testing.T, env map[string]string, stdout io.Writer) (log *logBuffer, stop func() error) {
+	t.Helper()
 	log = &logBuffer{}
 	env["MEISCOPE_HEALTH_ADDR"], env["MEISCOPE_LOG_FORMAT"] = "127.0.0.1:0", "json"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runCmd(ctx, nil, io.Discard, log, envOf(env)) }()
+	go func() { done <- runCmd(ctx, nil, stdout, log, envOf(env)) }()
 	stop = sync.OnceValue(func() error {
 		cancel()
 		select {

@@ -70,7 +70,7 @@ func TestAdapterDryRunPassesThePrivateKeyGuard(t *testing.T) {
 			t.Fatalf("%s: %d refused observations kept for printing", name, len(sink.obs))
 		}
 		var out bytes.Buffer
-		if err := writeDryRun(&out, bad, "  "); !errors.Is(err, submit.ErrPrivateKeyMaterial) || out.Len() != 0 {
+		if err := writeDryRun(context.Background(), &out, inMode(privacy.Full()), bad, "  ", quietLog()); !errors.Is(err, submit.ErrPrivateKeyMaterial) || out.Len() != 0 {
 			t.Fatalf("%s: err %v, wrote %d bytes", name, err, out.Len())
 		}
 	}
@@ -83,7 +83,7 @@ func TestAdapterDryRunPassesThePrivateKeyGuard(t *testing.T) {
 	if err := adapterCycle(context.Background(), adapter.Env{Log: quietLog()}, nil, nil, inMode(privacy.Full()), nil, nil, nil, &out, quietLog()); err != nil || out.Len() != 0 {
 		t.Fatalf("empty cycle: err %v, wrote %q", err, out.String())
 	}
-	if err := writeDryRun(&out, sink.obs, "  "); err != nil {
+	if err := writeDryRun(context.Background(), &out, inMode(privacy.Full()), sink.obs, "  ", quietLog()); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(out.Bytes(), wantBatch(t, clean, "  ")) {
@@ -98,11 +98,11 @@ func TestCTDryRunPassesThePrivateKeyGuard(t *testing.T) {
 	dir := t.TempDir()
 	for name, bad := range keyedObservations() {
 		var out bytes.Buffer
-		if err := ctDryRun(bad, "", &out); !errors.Is(err, submit.ErrPrivateKeyMaterial) || out.Len() != 0 {
+		if err := ctDryRun(context.Background(), inMode(privacy.Full()), bad, "", &out, quietLog()); !errors.Is(err, submit.ErrPrivateKeyMaterial) || out.Len() != 0 {
 			t.Fatalf("%s: stdout: err %v, wrote %d bytes", name, err, out.Len())
 		}
 		fresh := filepath.Join(dir, "fresh.json")
-		if err := ctDryRun(bad, fresh, io.Discard); !errors.Is(err, submit.ErrPrivateKeyMaterial) {
+		if err := ctDryRun(context.Background(), inMode(privacy.Full()), bad, fresh, io.Discard, quietLog()); !errors.Is(err, submit.ErrPrivateKeyMaterial) {
 			t.Fatalf("%s: --out: err %v", name, err)
 		}
 		if _, err := os.Stat(fresh); !errors.Is(err, os.ErrNotExist) {
@@ -112,7 +112,7 @@ func TestCTDryRunPassesThePrivateKeyGuard(t *testing.T) {
 		if err := os.WriteFile(earlier, []byte("earlier"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := ctDryRun(bad, earlier, io.Discard); !errors.Is(err, submit.ErrPrivateKeyMaterial) {
+		if err := ctDryRun(context.Background(), inMode(privacy.Full()), bad, earlier, io.Discard, quietLog()); !errors.Is(err, submit.ErrPrivateKeyMaterial) {
 			t.Fatalf("%s: --out over a file: err %v", name, err)
 		}
 		if b, err := os.ReadFile(filepath.Clean(earlier)); err != nil || string(b) != "earlier" {
@@ -121,11 +121,11 @@ func TestCTDryRunPassesThePrivateKeyGuard(t *testing.T) {
 	}
 	clean := []submit.Observation{dryRunObservation()}
 	var out bytes.Buffer
-	if err := ctDryRun(clean, "", &out); err != nil || !bytes.Equal(out.Bytes(), wantBatch(t, clean, "  ")) {
+	if err := ctDryRun(context.Background(), inMode(privacy.Full()), clean, "", &out, quietLog()); err != nil || !bytes.Equal(out.Bytes(), wantBatch(t, clean, "  ")) {
 		t.Fatalf("stdout: err %v\n%s", err, out.String())
 	}
 	file := filepath.Join(dir, "batch.json")
-	if err := ctDryRun(clean, file, io.Discard); err != nil {
+	if err := ctDryRun(context.Background(), inMode(privacy.Full()), clean, file, io.Discard, quietLog()); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Clean(file)); err != nil || !bytes.Equal(b, wantBatch(t, clean, "  ")) {
@@ -133,7 +133,7 @@ func TestCTDryRunPassesThePrivateKeyGuard(t *testing.T) {
 	}
 	// No observations still writes a batch, as before.
 	out.Reset()
-	if err := ctDryRun(nil, "", &out); err != nil || !bytes.Equal(out.Bytes(), wantBatch(t, nil, "  ")) {
+	if err := ctDryRun(context.Background(), inMode(privacy.Full()), nil, "", &out, quietLog()); err != nil || !bytes.Equal(out.Bytes(), wantBatch(t, nil, "  ")) {
 		t.Fatalf("empty: err %v\n%s", err, out.String())
 	}
 }

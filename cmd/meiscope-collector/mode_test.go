@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/ct"
 	"github.com/uvamai/meiscope-collector/internal/platform"
@@ -153,6 +154,69 @@ func TestSendersKeepNamesIn(t *testing.T) {
 			}
 			if wire, _, err := sent(privacy.Policy{}); !errors.Is(err, privacy.ErrNoPolicy) || wire != "" {
 				t.Errorf("no mode: %v, sent %s", err, wire)
+			}
+		})
+	}
+}
+
+// TestDryRunsKeepNamesIn: what a command prints or writes to a file is what it
+// would send. Without a mode there is no output, and no file is made or changed.
+func TestDryRunsKeepNamesIn(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "batch.json")
+	for name, run := range map[string]func(t *testing.T, mode modeSource, out io.Writer, log *slog.Logger) error{
+		"probes of a scope file": func(t *testing.T, mode modeSource, out io.Writer, log *slog.Logger) error {
+			s, err := newProbeSchedule(newProbeFixture(t).env(nil), mode, nil, out, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s.submit(ctx, markedObservations())
+		},
+		"ct-poll": func(_ *testing.T, mode modeSource, out io.Writer, log *slog.Logger) error {
+			return ctDryRun(ctx, mode, markedObservations(), "", out, log)
+		},
+		"ct-poll --out": func(t *testing.T, mode modeSource, out io.Writer, log *slog.Logger) error {
+			if err := os.WriteFile(file, []byte("earlier"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := ctDryRun(ctx, mode, markedObservations(), file, io.Discard, log)
+			b, readErr := os.ReadFile(file) //nolint:gosec // a file of the test
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(b) != "earlier" {
+				_, _ = out.Write(b)
+			}
+			return err
+		},
+		"adapter run": func(t *testing.T, mode modeSource, out io.Writer, log *slog.Logger) error {
+			instances, err := loadAdapterConfigs(writeConfig(t), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			instances[0].Settings["host"] = "a." + markedName + ".example"
+			cursors, err := adapter.LoadCursors("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := adapter.Env{Creds: staticCreds(nil), Clock: clock.System{}, Log: log, Features: adapter.Features{LocalStoreV1: true}}
+			return adapterCycle(ctx, env, instances, cursors, mode, nil, nil, nil, out, log)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			printed := func(p privacy.Policy) (string, error) {
+				var out bytes.Buffer
+				err := run(t, inMode(p), &out, quietLog())
+				return out.String(), err
+			}
+			if out, err := printed(privacy.Full()); err != nil || !strings.Contains(out, markedName) {
+				t.Errorf("full: %v, printed %s", err, out)
+			}
+			if out, err := printed(hashingPolicy(t)); err != nil || !strings.Contains(out, `"h1:`) || strings.Contains(out, markedName) {
+				t.Errorf("metadata only: %v, printed %s", err, out)
+			}
+			if out, err := printed(privacy.Policy{}); !errors.Is(err, privacy.ErrNoPolicy) || out != "" {
+				t.Errorf("no mode: %v, printed %s", err, out)
 			}
 		})
 	}

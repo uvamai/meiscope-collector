@@ -144,6 +144,24 @@ func TestProbeScheduleSubmitsToTheCore(t *testing.T) {
 	}
 }
 
+// TestRunWithAScopeFilePrints: run on a host that is not enrolled probes the
+// scopes of the file and prints what it finds, names and all: no mode was set.
+func TestRunWithAScopeFilePrints(t *testing.T) {
+	f := newProbeFixture(t)
+	f.writeScope(t, 1, nil)
+	var out logBuffer
+	_, stop := startRunTo(t, map[string]string{
+		envStateDir: t.TempDir(), envScopeFile: f.scopeFile, envScopeKeys: f.keysFile, envScopeState: f.stateFile,
+	}, &out)
+	eventually(t, "the observations are printed", func() bool { return strings.HasSuffix(out.String(), "}\n") })
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+	if s := out.String(); !strings.Contains(s, `"outcome":"cert_seen"`) || !strings.Contains(s, `"sni":"www.example.test"`) {
+		t.Errorf("printed %s", s)
+	}
+}
+
 func TestProbeScheduleRefusesBadScopes(t *testing.T) {
 	f := newProbeFixture(t)
 	var out bytes.Buffer

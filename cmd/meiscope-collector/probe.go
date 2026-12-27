@@ -393,10 +393,10 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 	} else {
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to standard output, not submitted")
 		var mu sync.Mutex
-		s.submit = func(_ context.Context, obs []submit.Observation) error {
+		s.submit = func(ctx context.Context, obs []submit.Observation) error {
 			mu.Lock()
 			defer mu.Unlock()
-			return writeDryRun(stdout, obs, "")
+			return writeDryRun(ctx, stdout, mode, obs, "", log)
 		}
 	}
 	return s, nil
@@ -412,7 +412,8 @@ func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *sco
 	}
 }
 
-// submitTo sends observations in the form of the mode with sub and logs the core's answer.
+// submitTo sends observations with sub, in the form of the mode, and logs the
+// core's answer.
 func submitTo(mode modeSource, sub *submit.Client, log *slog.Logger) func(context.Context, []submit.Observation) error {
 	return func(ctx context.Context, obs []submit.Observation) error {
 		obs, err := mode.apply(ctx, obs, log)

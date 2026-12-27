@@ -504,7 +504,7 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 		log.Info("collector heartbeat", "buffer_depth", buf.Depth(), "buffer_held", buf.Held(), "buffer_expired", buf.Expired(), "sent", res.Sent, "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", res.Rejected, "rejected_reasons", res.Reasons)
 	}
 	if sub == nil && len(dry.obs) > 0 {
-		if err := writeDryRun(stdout, dry.obs, "  "); err != nil {
+		if err := writeDryRun(ctx, stdout, mode, dry.obs, "  ", log); err != nil {
 			errs = append(errs, err)
 		}
 	}

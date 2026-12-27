@@ -37,6 +37,12 @@ func (l *logBuffer) Write(p []byte) (int, error) {
 	return l.b.Write(p)
 }
 
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 // count is the number of log lines at level whose message is msg.
 func (l *logBuffer) count(t *testing.T, level, msg string) int {
 	t.Helper()

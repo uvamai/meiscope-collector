@@ -180,7 +180,7 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 		log.Info("CT source", "source", src, "scanned", s.Scanned, "matched", s.Matched, "new", s.New, "errors", s.Errors)
 	}
 	if sub == nil {
-		return ctDryRun(obs, out, stdout)
+		return ctDryRun(ctx, mode, obs, out, stdout, log)
 	}
 	obs, err := mode.apply(ctx, obs, log)
 	if err != nil {
@@ -212,14 +212,15 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 }
 
 // ctDryRun writes a poll's observations to the file out, or to stdout when
-// out is empty (ct-poll without a core). The private-key guard runs before
+// out is empty (ct-poll without a core). The checks run before
 // the file is created, so a refused batch leaves no file and does not
 // truncate an earlier one.
-func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
+func ctDryRun(ctx context.Context, mode modeSource, obs []submit.Observation, out string, stdout io.Writer, log *slog.Logger) error {
 	if out == "" {
-		return writeDryRun(stdout, obs, "  ")
+		return writeDryRun(ctx, stdout, mode, obs, "  ", log)
 	}
-	if err := submit.CheckObservations(obs); err != nil {
+	obs, err := dryRunForm(ctx, mode, obs, log)
+	if err != nil {
 		return err
 	}
 	f, err := os.Create(filepath.Clean(out))
@@ -227,7 +228,7 @@ func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	return writeDryRun(f, obs, "  ")
+	return writeDryRun(ctx, f, mode, obs, "  ", log) // the form of a form is the same
 }
 
 // maxSkippedDomainLogs is how many skipped owned domains one poll logs by name.
