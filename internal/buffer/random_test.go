@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"path/filepath"
+	"path"
 	"slices"
 	"syscall"
 	"testing"
@@ -173,7 +173,7 @@ func randomRun(kind string, seed uint64) error {
 		return fmt.Errorf("a start with room left the keys %v", keysOn(d))
 	}
 	if kind != "damage" {
-		if n := len(d.Files()[filepath.Join(dirOnDisk, reserveName)]); n != headerSize {
+		if n := len(d.Files()[path.Join(dirOnDisk, reserveName)]); n != headerSize {
 			return fmt.Errorf("the reserve has %d bytes", n)
 		}
 	}

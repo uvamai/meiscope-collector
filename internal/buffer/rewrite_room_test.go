@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -248,7 +248,7 @@ func TestALossAtTheStartKeepsTheOldKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := filepath.Join(dirOnDisk, "ct", segmentName(1))
+	name := path.Join(dirOnDisk, "ct", segmentName(1))
 	raw := d.Files()[name]
 	raw[ct.pending[0].off+nonceSize] ^= 1
 	d.Put(name, raw)

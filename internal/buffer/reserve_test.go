@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -45,7 +46,7 @@ func fullFor(d *powerloss.Disk, why error, prefixes ...string) *int {
 // onlyReserve says what is wrong with the reserve and the names beside it.
 func onlyReserve(d *powerloss.Disk) error {
 	files := d.Files()
-	r, ok := files[filepath.Join(dirOnDisk, reserveName)]
+	r, ok := files[path.Join(dirOnDisk, reserveName)]
 	if !ok || len(r) != headerSize {
 		return fmt.Errorf("the reserve has %d bytes", len(r))
 	}
@@ -162,7 +163,7 @@ func TestReserveThatIsAPosition(t *testing.T) {
 	if err := b.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reserve, position := filepath.Join(dirOnDisk, reserveName), filepath.Join(dirOnDisk, mainStream, positionName)
+	reserve, position := path.Join(dirOnDisk, reserveName), path.Join(dirOnDisk, mainStream, positionName)
 	if err := errors.Join(d.Remove(reserve), d.Link(position, reserve)); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestReserveThatIsAPosition(t *testing.T) {
 func TestDeliveryBringsTheReserveBack(t *testing.T) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
-	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), b.Close(), d.Remove(filepath.Join(dirOnDisk, reserveName))); err != nil {
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), b.Close(), d.Remove(path.Join(dirOnDisk, reserveName))); err != nil {
 		t.Fatal(err)
 	}
 	fullFor(d, errFull, ".reserve-")
@@ -228,7 +229,7 @@ func TestReserveAfterAFailedSwap(t *testing.T) {
 	d.Hook = nil
 	c.calls = 1
 	_, _ = b.Flush(ctx, c, 1)
-	if n := len(d.Files()[filepath.Join(dirOnDisk, reserveName)]); n != headerSize || b.Depth() != 4 {
+	if n := len(d.Files()[path.Join(dirOnDisk, reserveName)]); n != headerSize || b.Depth() != 4 {
 		t.Fatalf("the reserve has %d bytes, depth %d", n, b.Depth())
 	}
 	fullFor(d, errFull, ".position-", ".reserve-")
@@ -245,7 +246,7 @@ func TestReserveAfterAFailedSwap(t *testing.T) {
 func TestDeletedReserve(t *testing.T) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
-	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), d.Remove(filepath.Join(dirOnDisk, reserveName))); err != nil {
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), d.Remove(path.Join(dirOnDisk, reserveName))); err != nil {
 		t.Fatal(err)
 	}
 	fullFor(d, errFull, ".position-", ".reserve-")
@@ -286,7 +287,7 @@ func TestNewPositionAfterALostOne(t *testing.T) {
 	if len(segmentFiles(d)) != len(names)-1 {
 		t.Fatalf("%d segments left", len(segmentFiles(d)))
 	}
-	if err := errors.Join(b.Close(), d.Remove(filepath.Join(dirOnDisk, mainStream, positionName))); err != nil {
+	if err := errors.Join(b.Close(), d.Remove(path.Join(dirOnDisk, mainStream, positionName))); err != nil {
 		t.Fatal(err)
 	}
 	b, _ = mustOpen(t, d)
@@ -309,7 +310,7 @@ func TestReserveNotRewrittenWhenPresent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reserve := filepath.Join(dirOnDisk, reserveName)
+	reserve := path.Join(dirOnDisk, reserveName)
 	before := d.Files()[reserve]
 	_ = b.Close()
 
@@ -372,7 +373,7 @@ func TestReserveNeverStopsTheBuffer(t *testing.T) {
 	if err := b.Enqueue(ctx, numbered(3, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.Files()[filepath.Join(dirOnDisk, reserveName)]; len(got) != headerSize {
+	if got := d.Files()[path.Join(dirOnDisk, reserveName)]; len(got) != headerSize {
 		t.Fatalf("reserve has %d bytes", len(got))
 	}
 }
@@ -435,7 +436,7 @@ func reserveLoss(n int, seed uint64) (over bool, _ error) {
 		return over, err
 	}
 	// A loss just before the reserve was cleared leaves the old position in it.
-	if r := d.Files()[filepath.Join(dirOnDisk, reserveName)]; len(r) != headerSize {
+	if r := d.Files()[path.Join(dirOnDisk, reserveName)]; len(r) != headerSize {
 		return over, fmt.Errorf("the reserve has %d bytes", len(r))
 	}
 	if ct, err = b.Named("ct"); err != nil {
@@ -506,5 +507,75 @@ func TestPowerLossAfterAFullDisk(t *testing.T) {
 	}
 	if n < 15 {
 		t.Fatalf("only %d operations", n)
+	}
+}
+
+// fullOS is the real disk, on which new positions and reserves find no room.
+type fullOS struct{ fsutil.OS }
+
+type fullFile struct{ fsutil.File }
+
+func (fullFile) WriteAt([]byte, int64) (int, error) { return 0, errFull }
+
+func (o fullOS) CreateTemp(dir, pattern string) (fsutil.File, string, error) {
+	f, name, err := o.OS.CreateTemp(dir, pattern)
+	if err == nil && (strings.HasPrefix(pattern, ".position-") || strings.HasPrefix(pattern, ".reserve-")) {
+		return fullFile{f}, name, nil
+	}
+	return f, name, err
+}
+
+// TestTheReserveOnARealDisk: on the file system of this machine the buffer has
+// a reserve, can swap it with the position, and sees when both names lead to
+// the same file.
+func TestTheReserveOnARealDisk(t *testing.T) {
+	var log bytes.Buffer
+	o := options(nil, &log)
+	o.fs, o.Dir = fsutil.OS{}, t.TempDir()
+	reserve, position := filepath.Join(o.Dir, reserveName), filepath.Join(o.Dir, mainStream, positionName)
+	stamp := fsutil.Stamp(positionText, formatNumber)
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 6)); err != nil {
+		t.Fatal(err)
+	}
+	b.fs = fullOS{}
+	c := &core{}
+	for i := range 5 {
+		c.calls = 1
+		_, _ = b.Flush(ctx, c, 1)
+		r, rerr := os.ReadFile(reserve)  //nolint:gosec // a file of the test
+		p, perr := os.ReadFile(position) //nolint:gosec // a file of the test
+		if err := errors.Join(rerr, perr); err != nil {
+			t.Fatalf("%v; %s", err, log.String())
+		}
+		if b.Depth() != 5-i || len(r) != headerSize || bytes.HasPrefix(r, stamp) || !bytes.HasPrefix(p, stamp) {
+			t.Fatalf("%d wait, want %d; a reserve of %d bytes; %s", b.Depth(), 5-i, len(r), log.String())
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = Open(o); err != nil {
+		t.Fatal(err)
+	}
+	if b.Depth() != 1 || b.reserveMissing {
+		t.Fatalf("after a start %d wait, reserve missing: %t", b.Depth(), b.reserveMissing)
+	}
+	// As after a crash: one file with both names.
+	if err := errors.Join(b.Close(), os.Remove(reserve), os.Link(position, reserve)); err != nil {
+		t.Fatal(err)
+	}
+	o.fs = fullOS{} // no new reserve can be written
+	if b, err = Open(o); err != nil {
+		t.Fatal(err)
+	}
+	if !b.reserveMissing {
+		t.Error("the position was taken for a reserve")
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

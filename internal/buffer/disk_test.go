@@ -30,6 +30,8 @@ import (
 // The tests in this file run the buffer on a disk in memory that loses what
 // was not synced, fails when told to, and can be read and changed quickly.
 
+// dirOnDisk is the directory of the buffer on the simulated disk. Its Files have
+// slashes on every system, so tests join these names with package path.
 const dirOnDisk = "/state/buffer"
 
 func options(d *powerloss.Disk, log *bytes.Buffer) Options {
@@ -484,7 +486,7 @@ func TestReadErrorIsNotDamage(t *testing.T) {
 // filesWithoutReserve returns d.Files without the buffer's reserve file.
 func filesWithoutReserve(d *powerloss.Disk) map[string][]byte {
 	m := d.Files()
-	delete(m, filepath.Join(dirOnDisk, reserveName))
+	delete(m, path.Join(dirOnDisk, reserveName))
 	return m
 }
 
@@ -708,7 +710,7 @@ func TestDamageAfterOpen(t *testing.T) {
 func TestUnreadableSegmentsAreBounded(t *testing.T) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
-	if err := fsutil.MkdirAll(d, filepath.Join(dirOnDisk, unreadableDir), 0o700); err != nil {
+	if err := fsutil.MkdirAll(d, path.Join(dirOnDisk, unreadableDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	now := b.opts.Clock.Now()
@@ -777,12 +779,12 @@ func TestStreams(t *testing.T) {
 func TestOtherDirectoriesAreLeftAlone(t *testing.T) {
 	d := powerloss.New()
 	for _, dir := range []string{"spool", "lost+found"} {
-		if err := fsutil.MkdirAll(d, filepath.Join(dirOnDisk, dir), 0o700); err != nil {
+		if err := fsutil.MkdirAll(d, path.Join(dirOnDisk, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		d.Put(filepath.Join(dirOnDisk, dir, ".hidden.json-1"), []byte("x"))
+		d.Put(path.Join(dirOnDisk, dir, ".hidden.json-1"), []byte("x"))
 	}
-	d.Put(filepath.Join(dirOnDisk, "identity.json"), []byte("x"))
+	d.Put(path.Join(dirOnDisk, "identity.json"), []byte("x"))
 	before := filesWithoutReserve(d)
 	b, log := mustOpen(t, d)
 	if len(b.streams) != 1 || log.Len() != 0 || !maps.EqualFunc(before, filesWithoutReserve(d), bytes.Equal) {
@@ -1060,7 +1062,7 @@ func TestSegmentOfAnotherKeyIsRefused(t *testing.T) {
 func TestImpossibleNumbers(t *testing.T) {
 	for _, n := range []uint64{maxNumber + 1, 1<<64 - 1} {
 		d, _ := segments(t)
-		d.Put(filepath.Join(dirOnDisk, mainStream, segmentName(n)), []byte("x"))
+		d.Put(path.Join(dirOnDisk, mainStream, segmentName(n)), []byte("x"))
 		b, _ := mustOpen(t, d)
 		if b.Corrupt() != 1 || b.Depth() != 45 {
 			t.Fatalf("%d: corrupt %d, depth %d", n, b.Corrupt(), b.Depth())
@@ -1105,7 +1107,7 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 		"too high": {seal(number), 45}, "not sealed": {plain, 45}, "header of a segment": {segment, 45},
 	} {
 		d, _ := segments(t)
-		d.Put(filepath.Join(dirOnDisk, mainStream, positionName), c.raw)
+		d.Put(path.Join(dirOnDisk, mainStream, positionName), c.raw)
 		if b, log := mustOpen(t, d); b.Depth() != c.depth || (log.Len() == 0) != (what == "good") {
 			t.Errorf("%s: depth %d, want %d; %s", what, b.Depth(), c.depth, log.String())
 		}

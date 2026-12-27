@@ -2,11 +2,14 @@ package fsutil
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -79,5 +82,84 @@ func TestRemoveTemps(t *testing.T) {
 	}
 	if err := RemoveTemps(OS{}, filepath.Join(dir, "missing", "reserve")); err == nil {
 		t.Error("no error for a directory that is not there")
+	}
+}
+
+// full returns the two errors of the system for a disk without room, and
+// another one.
+func full() (a, b, other syscall.Errno) {
+	if runtime.GOOS == "windows" {
+		return 112, 39, 5 // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL, ERROR_ACCESS_DENIED
+	}
+	return syscall.ENOSPC, syscall.EDQUOT, syscall.EIO
+}
+
+func TestIsDiskFull(t *testing.T) {
+	a, b, other := full()
+	for err, want := range map[error]bool{a: true, b: true, other: false, fs.ErrPermission: false} {
+		if got := IsDiskFull(fmt.Errorf("write: %w", &os.PathError{Err: err})); got != want {
+			t.Errorf("%v: %t", err, got)
+		}
+	}
+	if IsDiskFull(nil) {
+		t.Error("nil")
+	}
+}
+
+// small is a disk with room for files of up to max bytes.
+type small struct {
+	OS
+	max int
+	err error
+}
+
+type smallFile struct {
+	File
+	s small
+}
+
+func (s small) CreateTemp(dir, pattern string) (File, string, error) {
+	f, name, err := s.OS.CreateTemp(dir, pattern)
+	return smallFile{f, s}, name, err
+}
+
+func (f smallFile) WriteAt(b []byte, off int64) (int, error) {
+	if len(b) > f.s.max {
+		return 0, f.s.err
+	}
+	return f.File.WriteAt(b, off)
+}
+
+// TestHalfAReserve: on a disk without room for a whole reserve, half of one is
+// written; nothing smaller, and not for another error.
+func TestHalfAReserve(t *testing.T) {
+	a, b, other := full()
+	for _, c := range []struct {
+		max  int
+		err  error
+		want int64
+	}{
+		{ReserveSize, a, ReserveSize},
+		{ReserveSize - 1, a, ReserveSize / 2},
+		{ReserveSize / 2, b, ReserveSize / 2},
+		{ReserveSize/2 - 1, a, -1},
+		{ReserveSize - 1, other, -1},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "reserve")
+		err := WriteReserve(small{max: c.max, err: c.err}, path)
+		size := int64(-1)
+		if st, serr := os.Stat(path); serr == nil {
+			size = st.Size()
+		}
+		if size != c.want || (err == nil) != (c.want > 0) || err != nil && !errors.Is(err, c.err) {
+			t.Errorf("room for %d, %v: %d bytes, %v", c.max, c.err, size, err)
+		}
+		files, _ := os.ReadDir(dir)
+		for _, f := range files {
+			if strings.HasPrefix(f.Name(), ".") {
+				t.Errorf("%s is left behind", f.Name())
+			}
+		}
 	}
 }

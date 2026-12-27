@@ -65,7 +65,7 @@ cmd/meiscope-collector vault_unix_test.go # POSIX modes and owners
 internal/buffer fulldisk_unix_test.go # small file systems that are really full
 internal/credential shared_unix_test.go # POSIX owners and links, several writers at once
 internal/enrol fulldisk_unix_test.go # small file systems that are really full
-internal/fsutil freespace_unix_test.go # statfs and the errors of a full disk under POSIX
+internal/fsutil freespace_unix_test.go # statfs of POSIX
 internal/identity exists_unix_test.go # POSIX modes
 internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user
