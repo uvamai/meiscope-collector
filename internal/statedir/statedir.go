@@ -46,15 +46,13 @@ var (
 // entries, "." being the directory itself, so that fsutil.Replace and
 // fsutil.CreateNew hand over what they write.
 type Dir struct {
-	root  *os.Root
-	owner owner
+	root *os.Root
+	posix
 	// give: new files are given to the owner of the directory.
 	give bool
 	// strict: somebody else than the caller can change the directory, and
 	// the caller is root.
 	strict bool
-	// others: more users than its owner and root can change the directory.
-	others bool
 }
 
 // Open opens the directory path.

@@ -14,11 +14,11 @@ import (
 
 const nonblock = 0
 
-// owner is empty on Windows, which has no POSIX owners.
-type owner struct{}
+// posix is empty on Windows, which has no POSIX owners.
+type posix struct{}
 
 // inspect sets nothing yet: no directory is strict on Windows.
-func (d *Dir) inspect() error { return nil }
+func (posix) inspect() error { return nil }
 
 func (d *Dir) mayUse(*os.File, use) (why string, err error) { return "", nil }
 
