@@ -763,8 +763,8 @@ same data again later; what waits is still sent, also when the disk is full. On
 Btrfs, ZFS, APFS and other copy-on-write file systems sending stops when the disk
 is completely full, and goes on when there is space.
 
-The running service keeps a file `renewal.reserve` (1 MiB, or 512 KiB when there
-is no room for more) in its state directory. It is deleted directly before a
+The running service keeps a file `renewal.reserve` (1 MiB, or down to 384 KiB when
+there is no room for more) in its state directory. It is deleted directly before a
 renewed certificate is stored and written again afterwards, so a full disk does
 not stop the renewal. If another program takes the space in that moment, or a
 copy-on-write file system does not free it at once, the present certificate stays

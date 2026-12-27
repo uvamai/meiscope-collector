@@ -2,6 +2,7 @@
 package fulldisk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -58,6 +59,19 @@ func Fill(t *testing.T, dir string) (take func() int64) {
 		_ = f.Sync()
 	}
 	return take
+}
+
+// Sync lets the file system of dir give back the space of files that were cut
+// or deleted.
+func Sync(t *testing.T, dir string) {
+	t.Helper()
+	d, err := os.Open(dir) //nolint:gosec // the test's own directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(d.Sync(), d.Close()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TakeAll is Fill, and until the end of the test another goroutine takes every

@@ -44,11 +44,14 @@ func TestReserveFile(t *testing.T) {
 	}
 }
 
-// TestReserveSizes: a whole one or half of one is a reserve, anything else is
-// written again.
+// TestReserveSizes: only a file of one of the sizes is a reserve, anything else
+// is written again.
 func TestReserveSizes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reserve")
-	for size, want := range map[int]bool{0: false, ReserveSize/2 - 1: false, ReserveSize / 2: true, ReserveSize - 1: false, ReserveSize: true, ReserveSize + 1: false} {
+	for size, want := range map[int]bool{
+		0: false, 320 << 10: false, 384<<10 - 1: false, 384 << 10: true, 448 << 10: true, 512<<10 - 1: false, 512 << 10: true,
+		ReserveSize - 1: false, ReserveSize: true, ReserveSize + 1: false,
+	} {
 		if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -130,9 +133,10 @@ func (f smallFile) WriteAt(b []byte, off int64) (int, error) {
 	return f.File.WriteAt(b, off)
 }
 
-// TestHalfAReserve: on a disk without room for a whole reserve, half of one is
-// written; nothing smaller, and not for another error.
-func TestHalfAReserve(t *testing.T) {
+// TestSmallerReserve: on a disk without room for a whole reserve the largest
+// size that fits is written; nothing below the last, and none after another
+// error.
+func TestSmallerReserve(t *testing.T) {
 	a, b, other := full()
 	for _, c := range []struct {
 		max  int
@@ -140,9 +144,12 @@ func TestHalfAReserve(t *testing.T) {
 		want int64
 	}{
 		{ReserveSize, a, ReserveSize},
-		{ReserveSize - 1, a, ReserveSize / 2},
-		{ReserveSize / 2, b, ReserveSize / 2},
-		{ReserveSize/2 - 1, a, -1},
+		{ReserveSize - 1, a, 512 << 10},
+		{512 << 10, b, 512 << 10},
+		{512<<10 - 1, a, 448 << 10},
+		{448<<10 - 1, b, 384 << 10},
+		{384 << 10, a, 384 << 10},
+		{384<<10 - 1, a, -1},
 		{ReserveSize - 1, other, -1},
 	} {
 		dir := t.TempDir()
