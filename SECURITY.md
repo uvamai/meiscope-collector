@@ -34,8 +34,10 @@ gh attestation verify meiscope-collector_linux_amd64 --repo uvamai/meiscope-coll
 ```
 
 A release has a Windows file only when it is Authenticode-signed. Signing is not
-set up yet, so releases have none for now. The releases up to v0.4.0 have a
-Windows program that is not signed: do not use it.
+set up yet, so no release has one. The releases v0.2.0, v0.3.0-rc1 and v0.4.0
+were published with a Windows program that was not signed. It was removed from
+them on 27 December 2026; their checksum files still list it. If you downloaded
+it, do not use it and delete it.
 
 ## Design commitments
 
