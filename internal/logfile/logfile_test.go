@@ -674,3 +674,282 @@ func pending(path string) string {
 func readFile(name string) ([]byte, error) {
 	return os.ReadFile(name) //nolint:gosec // a file of the test
 }
+
+// TestWriteGetsNewline: a write without a line end gets one before the next
+// write, so three writes give three lines.
+func TestWriteGetsNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"a", "b", "c"} {
+		if _, err := f.Write([]byte(l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readFile(path); string(b) != "a\nb\nc" {
+		t.Fatalf("got %q, want three lines", b)
+	}
+}
+
+// TestRotationError: RotationError reports the error of the last failed
+// rotation, also a failure to finish a waiting file in Open, and is nil after
+// a rotation that worked.
+func TestRotationError(t *testing.T) {
+	t.Run("rotation", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.log")
+		clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		f, err := openFile(path, 10, 2, clk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.Write([]byte("aaaaa\n")); err != nil {
+			t.Fatal(err)
+		}
+
+		want := errors.New("rename failed")
+		fail := true
+		oldRename := renameFile
+		renameFile = func(o, n string) error {
+			if fail {
+				return want
+			}
+			return oldRename(o, n)
+		}
+		defer func() { renameFile = oldRename }()
+
+		if _, err := f.Write([]byte("bbbbb\n")); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(f.RotationError(), want) {
+			t.Fatalf("RotationError() = %v, want %v", f.RotationError(), want)
+		}
+
+		fail = false
+		clk.Advance(time.Minute)
+		if _, err := f.Write([]byte("ccccc\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.RotationError(); err != nil {
+			t.Fatalf("RotationError() = %v, want nil", err)
+		}
+	})
+
+	t.Run("open pending", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.log")
+		if err := os.WriteFile(pending(path), []byte("pending\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(rotated(path, 1), []byte("one\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		want := errors.New("in use")
+		oldRename := renameFile
+		renameFile = func(o, n string) error { return want }
+		defer func() { renameFile = oldRename }()
+
+		f, err := Open(path, 0, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if !errors.Is(f.RotationError(), want) {
+			t.Fatalf("RotationError() = %v, want %v", f.RotationError(), want)
+		}
+	})
+}
+
+// TestExtraNewlineFailure: when the extra line end cannot be written, the
+// write reports the error and the next line is still not joined.
+func TestExtraNewlineFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write([]byte("a")); err != nil {
+		t.Fatal(err)
+	}
+
+	oldWrite := writeFile
+	writeFile = func(*os.File, []byte) (int, error) { return 0, errors.New("no space left on device") }
+	if _, err := f.Write([]byte("b")); err == nil {
+		t.Fatal("want an error when the extra newline cannot be written")
+	}
+	writeFile = oldWrite
+
+	if _, err := f.Write([]byte("c")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readFile(path); string(b) != "a\nc" {
+		t.Fatalf("got %q, want a newline before c", b)
+	}
+}
+
+// TestPresentFileClosedBeforeRename: the present file is closed before it is
+// renamed, so a write to the old handle fails with os.ErrClosed.
+func TestPresentFileClosedBeforeRename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write([]byte("aaaaa\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	old := f.f
+	renamed := false
+	oldRename := renameFile
+	renameFile = func(o, n string) error {
+		if _, err := old.Write([]byte("x")); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("the present file is not closed before the rename: %v", err)
+		}
+		renamed = true
+		return oldRename(o, n)
+	}
+	defer func() { renameFile = oldRename }()
+
+	if _, err := f.Write([]byte("bbbbb\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !renamed {
+		t.Fatal("the rename was not called")
+	}
+}
+
+// TestKeepOne: with keep of 1 only the present file remains, no other file is
+// left behind.
+func TestKeepOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, l := range []string{"aaaaa\n", "bbbbb\n", "ccccc\n"} {
+		if _, err := f.Write([]byte(l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readFile(path); string(b) != "ccccc\n" {
+		t.Fatalf("base got %q", b)
+	}
+	for _, n := range []string{f.nameNext(), f.name(1)} {
+		if _, err := os.Stat(n); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there: %v", n, err)
+		}
+	}
+}
+
+// TestSizeCountsWritten: the size counts what was really written, including
+// the extra line end.
+func TestSizeCountsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write([]byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if f.size != 1 {
+		t.Fatalf("size = %d, want 1", f.size)
+	}
+	if _, err := f.Write([]byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if f.size != 3 {
+		t.Fatalf("size = %d, want 3 (a, the extra newline, b)", f.size)
+	}
+	if b, _ := readFile(path); string(b) != "a\nb" {
+		t.Fatalf("got %q", b)
+	}
+}
+
+// TestOversizedFirstLineDoesNotRotate: a line longer than the limit as the
+// first line does not rotate an empty file.
+func TestOversizedFirstLineDoesNotRotate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := Open(path, 10, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	big := bytes.Repeat([]byte("x"), 100)
+	if _, err := f.Write(big); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readFile(path); !bytes.Equal(b, big) {
+		t.Fatalf("base got %q, want the big line", b)
+	}
+	if _, err := os.Stat(f.name(1)); !os.IsNotExist(err) {
+		t.Fatalf("rotated file exists: %v", err)
+	}
+}
+
+// TestHeldRotatedFile holds an older file open while the log rotates several
+// times. On Windows a held file cannot be renamed, on Linux it can; no line is
+// lost in either case, and after closing it the rotation works again.
+func TestHeldRotatedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	f, err := openFile(path, 6, 5, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	write := func(l string) {
+		t.Helper()
+		if _, err := f.Write([]byte(l + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One rotation, so that x.1.log exists.
+	write("aaaaa")
+	write("bbbbb")
+
+	held, err := os.Open(f.name(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	for _, l := range []string{"ccccc", "ddddd", "eeeee", "fffff"} {
+		clk.Advance(time.Minute)
+		write(l)
+	}
+	for _, l := range []string{"bbbbb", "ccccc", "ddddd", "eeeee", "fffff"} {
+		if n := bytes.Count(joined(f), []byte(l)); n != 1 {
+			t.Errorf("%s found %d times, want 1", l, n)
+		}
+	}
+
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	write("ggggg")
+	if b, _ := readFile(path); string(b) != "ggggg\n" {
+		t.Errorf("the present file holds %q", b)
+	}
+	if _, err := os.Stat(f.nameNext()); !os.IsNotExist(err) {
+		t.Errorf("a pending file is still there: %v", err)
+	}
+}

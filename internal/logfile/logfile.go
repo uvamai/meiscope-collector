@@ -42,8 +42,9 @@ type File struct {
 	closed  bool
 	f       *os.File
 	size    int64
-	partial bool      // the current file ends in a line written in part
+	partial bool      // the current file does not end in a newline
 	lastTry time.Time // the last failed rotation; zero if none
+	lastErr error     // the error of the last failed rotation; nil if none
 }
 
 // Open opens the log file at path for appending, rotating when a line would
@@ -61,7 +62,9 @@ func openFile(path string, maxBytes int64, keep int, c clock.Clock) (*File, erro
 		keep = DefaultKeep
 	}
 	f := &File{path: path, maxBytes: maxBytes, keep: keep, clock: c}
-	_ = f.finishPending() // the next rotation tries again
+	if err := f.finishPending(); err != nil {
+		f.lastErr = err // the next rotation tries again and reports it
+	}
 	if err := f.openBase(); err != nil {
 		return nil, err
 	}
@@ -95,8 +98,8 @@ func (f *File) Write(p []byte) (int, error) {
 	}
 	n, err := writeFile(f.f, p)
 	f.size += int64(n)
-	if n > 0 && n < len(p) {
-		f.partial = true
+	if n > 0 {
+		f.partial = p[n-1] != '\n'
 	}
 	return n, err
 }
@@ -115,6 +118,14 @@ func (f *File) Close() error {
 	err := f.f.Close()
 	f.f = nil
 	return err
+}
+
+// RotationError returns the error of the last rotation that failed, or nil
+// after a rotation that worked. It is safe for use by several goroutines.
+func (f *File) RotationError() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastErr
 }
 
 // mayRotate reports whether enough time has passed since the last failed
@@ -141,16 +152,19 @@ func (f *File) rotate() error {
 	f.lastTry = f.clock.Now()
 	// A pending file left by a crash or a failed earlier step is finished
 	// first, so its lines are never lost.
-	if err := f.finishPending(); err != nil {
-		return f.openBase()
+	rerr := f.finishPending()
+	if rerr == nil {
+		rerr = renameFile(f.path, f.nameNext())
 	}
-	if err := renameFile(f.path, f.nameNext()); err != nil {
-		return f.openBase()
+	if rerr == nil {
+		rerr = f.promote()
 	}
-	if err := f.promote(); err != nil {
+	if rerr != nil {
+		f.lastErr = rerr
 		return f.openBase()
 	}
 	f.lastTry = time.Time{}
+	f.lastErr = nil
 	return f.openBase()
 }
 
@@ -215,7 +229,7 @@ func (f *File) insertBeforeExt(s string) string {
 }
 
 // openBase opens the base file for appending and records its size and whether
-// it ends in half a line. New files get mode 0600.
+// it ends in a newline. New files get mode 0600.
 func (f *File) openBase() error {
 	fl, err := openFileFn(f.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
