@@ -41,14 +41,11 @@ func TestRenewalOnAFullDisk(t *testing.T) {
 				take := fulldisk.Fill(t, dir)
 				if strings.HasSuffix(name, "more") {
 					// The old file gives its block away; the new one needs one.
-					if err := os.Truncate(filepath.Join(store.Dir(), "identity.json"), 0); err != nil {
+					cut := filepath.Join(store.Dir(), "identity.json")
+					if err := os.Truncate(cut, 0); err != nil {
 						t.Fatal(err)
 					}
-					fulldisk.Sync(t, dir)
-					if n := take(); n == 0 {
-						t.Fatal("no block got free")
-					}
-					fulldisk.Sync(t, dir)
+					fulldisk.TakeFreed(t, take, cut)
 				}
 				old := store.NotAfter()
 				clk.Advance(store.RenewAt().Sub(clk.Now()))

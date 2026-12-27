@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Env names the mount points, separated as in PATH. The tests fill them.
@@ -42,7 +44,7 @@ func Fill(t *testing.T, dir string) (take func() int64) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Close() })
-	take = func() (n int64) {
+	fill := func(f *os.File) (n int64) {
 		for size := 1 << 20; size >= 512; size /= 2 {
 			for b := make([]byte, size); ; {
 				k, err := f.Write(b)
@@ -54,6 +56,34 @@ func Fill(t *testing.T, dir string) (take func() int64) {
 		}
 		return n
 	}
+	// A file in many pieces can need a second block, for the list of the
+	// pieces, before it takes one more. So what the filler cannot take goes
+	// to a new file.
+	var rest *os.File
+	files := 0
+	next := func() {
+		g, err := os.OpenFile(filepath.Join(dir, "filler-"+strconv.Itoa(files)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // the test's own file
+		if err != nil {
+			return // no room for one: the last one stays
+		}
+		if rest != nil {
+			_ = rest.Close()
+		}
+		rest = g
+		files++
+	}
+	if next(); rest == nil {
+		t.Fatal("no file for the rest")
+	}
+	t.Cleanup(func() { _ = rest.Close() })
+	take = func() int64 {
+		n := fill(f)
+		k := fill(rest)
+		if k > 0 {
+			next()
+		}
+		return n + k
+	}
 	for range 3 { // a file system may give back some when it writes to the disk
 		take()
 		_ = f.Sync()
@@ -61,8 +91,24 @@ func Fill(t *testing.T, dir string) (take func() int64) {
 	return take
 }
 
-// Sync lets the file system of dir give back the space of files that were cut
-// or deleted.
+// TakeFreed takes what got free after a file was cut or deleted, and waits for
+// it: a file system gives the space back only when it has written the change to
+// the disk. changed names what was changed: the file, or its directory.
+func TakeFreed(t *testing.T, take func() int64, changed string) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		Sync(t, changed)
+		if take() > 0 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no block got free")
+		}
+	}
+	Sync(t, changed)
+}
+
+// Sync writes the changes of a directory, or of a file, to the disk.
 func Sync(t *testing.T, dir string) {
 	t.Helper()
 	d, err := os.Open(dir) //nolint:gosec // the test's own directory
