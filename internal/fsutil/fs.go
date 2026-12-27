@@ -138,8 +138,21 @@ func writeTemp(fsys FS, path string, b []byte) (string, error) {
 	return name, nil
 }
 
+// NameSyncer is an FS that needs more than SyncDir to make a name durable that a
+// file has just got.
+type NameSyncer interface {
+	// SyncName makes the file path and its name durable.
+	SyncName(path string) error
+}
+
 func syncParent(fsys FS, path string) error {
 	dir := filepath.Dir(path)
+	if n, ok := fsys.(NameSyncer); ok {
+		if err := n.SyncName(path); err != nil {
+			return fmt.Errorf("sync %s: %w", path, err)
+		}
+		return nil
+	}
 	if err := fsys.SyncDir(dir); err != nil {
 		return fmt.Errorf("sync %s: %w", dir, err)
 	}

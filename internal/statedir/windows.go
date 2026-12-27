@@ -71,8 +71,21 @@ func (d *Dir) link(from, to string) error {
 
 func plainName(name string) bool { return winsec.PlainName(name) }
 
-// syncRoot does nothing: Windows cannot sync a directory.
-func syncRoot(*os.Root) error { return nil }
+func syncRoot(root *os.Root) error { return fsutil.OS{}.SyncDir(root.Name()) }
+
+var _ fsutil.NameSyncer = (*Dir)(nil)
+
+// SyncName implements fsutil.NameSyncer.
+func (d *Dir) SyncName(name string) error {
+	if err := d.entry(name); err != nil {
+		return err
+	}
+	f, err := d.root.OpenFile(name, os.O_RDWR, 0)
+	if err == nil {
+		err = errors.Join(f.Sync(), f.Close())
+	}
+	return errors.Join(fsutil.Possible(err), syncRoot(d.root))
+}
 
 // KeptFile is in every state directory. The service cannot remove it, and
 // Windows makes a junction only of an empty directory.
