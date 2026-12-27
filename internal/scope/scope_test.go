@@ -415,3 +415,61 @@ func TestTargetsNormalised(t *testing.T) {
 		t.Fatalf("protocol defaulted: %q", sc.Targets[0].Protocol)
 	}
 }
+
+// TestRefusalsSayWhere: a mistake in the list of targets can be found by its
+// number, also in a log that must not show the name.
+func TestRefusalsSayWhere(t *testing.T) {
+	pub, priv := keys(t)
+	for name, c := range map[string]struct {
+		change        func(*Scope)
+		text, noNames string
+	}{
+		"twice": {
+			func(s *Scope) { s.Targets = append(s.Targets, Target{Host: "MAIL.example.test", Port: 587}) },
+			"target 5: mail.example.test:587 is listed twice, first as target 1",
+			"target 5: [hidden]:587 is listed twice, first as target 1",
+		},
+		"no address": {
+			func(s *Scope) {
+				s.NamesByIP = map[string][]string{"mail.example.test": {"a.example.test"}, "192.0.2.1": {"b.example.test"}}
+			},
+			`names_by_ip key 1 in sorted order: "mail.example.test" is not an IP address`,
+			`names_by_ip key 1 in sorted order: "[hidden]" is not an IP address`,
+		},
+		"no target": {
+			func(s *Scope) { s.NamesByIP = map[string][]string{"198.51.100.1": {"a.example.test"}} },
+			"names_by_ip key 0 in sorted order: address 198.51.100.1 is not a listed target",
+			"names_by_ip key 0 in sorted order: address [hidden] is not a listed target",
+		},
+		"no names": {
+			func(s *Scope) { s.NamesByIP = map[string][]string{"192.0.2.5": {}} },
+			"names_by_ip of target 3 (192.0.2.5): 1..64 names",
+			"names_by_ip of target 3 ([hidden]): 1..64 names",
+		},
+		"a bad name, of the first target with the address": {
+			func(s *Scope) {
+				s.Targets = append(s.Targets, Target{Host: "192.0.2.5", Port: 8443})
+				s.NamesByIP = map[string][]string{"::ffff:192.0.2.5": {"a.example.test", "*.example.test"}}
+			},
+			`names_by_ip of target 3 (::ffff:192.0.2.5): name 1: "*.example.test" is invalid (wildcards and IP literals are refused)`,
+			`names_by_ip of target 3 ([hidden]): name 1: "[hidden]" is invalid (wildcards and IP literals are refused)`,
+		},
+		"two mistakes, always the same one": {
+			func(s *Scope) {
+				s.NamesByIP = map[string][]string{"192.0.2.7": {"www.unlisted.test"}, "192.0.2.5": {"a.example.test", "www.unlisted.test"}}
+			},
+			`names_by_ip of target 3 (192.0.2.5): name 1: "www.unlisted.test" is outside the scope's domains`,
+			`names_by_ip of target 3 ([hidden]): name 1: "[hidden]" is outside the scope's domains`,
+		},
+	} {
+		for range 20 { // maps have no order
+			sc := validScope()
+			c.change(&sc)
+			_, err := Verify(sign(t, priv, sc), pub, now)
+			var hides interface{ NoName() string }
+			if !errors.As(err, &hides) || err.Error() != "scope: invalid: "+c.text || hides.NoName() != "scope: invalid: "+c.noNames {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+	}
+}
