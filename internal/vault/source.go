@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"slices"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
@@ -30,7 +32,7 @@ var (
 	// setup that says where is missing or cannot be used.
 	ErrSetup = errors.New("the vault setup is missing or damaged")
 	// ErrNoAccess means that this user cannot see whether there is a setup.
-	ErrNoAccess = errors.New("the collector's state directory cannot be read by this user, so it is not known whether this credential comes from a vault: run the command with sudo")
+	ErrNoAccess = errors.New("the collector's state directory cannot be read by this user, so it is not known whether this credential comes from a vault: run the command " + advice.Elevate(runtime.GOOS))
 	// ErrBoth means that a name is in the vault setup and in the file.
 	ErrBoth = errors.New("it is in the vault setup and in the credential file, and the file may hold an old value")
 	// ErrOtherUse means that the setup keeps the credential for another part

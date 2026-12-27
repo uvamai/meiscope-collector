@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
@@ -337,7 +338,7 @@ func Reserve(dir string, ours ...string) (*Reservation, error) {
 		return nil, fmt.Errorf("the state directory %s holds %w, where enrol writes a file: move it away. The enrolment code was not used", dir, err)
 	}
 	if errors.Is(err, errShared) {
-		return nil, fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
+		return nil, fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, %s. The enrolment code was not used", dir, err, advice.FileRights(runtime.GOOS, "run chmod 700 on it first"))
 	}
 	if err != nil {
 		return nil, cannotKeep(dir, err)

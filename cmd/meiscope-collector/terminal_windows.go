@@ -19,8 +19,8 @@ func suspend() {}
 // hideInput switches off the display of what is typed when f is a console
 // and returns the function that switches it back on and drops the input nobody
 // has read, which the shell would get otherwise. It returns nil when f is not a
-// console.
-func hideInput(f *os.File) (restore func(), err error) {
+// console; if it is one, first is called before anything is changed.
+func hideInput(f *os.File, first func()) (restore func(), err error) {
 	const echoInput, lineInput, processedInput = 0x4, 0x2, 0x1
 	h := syscall.Handle(f.Fd())
 	var old uint32
@@ -33,6 +33,7 @@ func hideInput(f *os.File) (restore func(), err error) {
 		}
 		return nil
 	}
+	first()
 	if err := set(old&^echoInput | lineInput | processedInput); err != nil {
 		return nil, err
 	}
