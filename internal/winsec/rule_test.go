@@ -92,6 +92,7 @@ func TestJudge(t *testing.T) {
 		"service takes over":          {both, add(entry{mask: 0x80000, sid: ServiceSID}), "0x80000"},
 		"service has everything":      {both, add(entry{mask: 0x10000000, sid: ServiceSID}), "0x10000000"},
 		"owner changes rights":        {both, add(entry{mask: readControl | 0x40000, sid: ownerRightsSID}), ownerRightsSID},
+		"all services":                {both, add(entry{mask: 1, sid: "S-1-5-80-0"}), "S-1-5-80-0"},
 		"another service":             {both, add(entry{mask: 1, sid: sidOf("Other")}), sidOf("Other")},
 		"denied to a person":          {both, add(entry{kind: denyEntry, mask: fullAccess, sid: personSID}), ""},
 		"owned by the system":         {both, func(o *object) { o.owner = systemSID }, ""},
@@ -117,12 +118,13 @@ func TestJudge(t *testing.T) {
 
 func TestExact(t *testing.T) {
 	for name, change := range map[string]func(*object){
-		"inherits from above": func(o *object) { o.protected = false },
-		"one entry less":      func(o *object) { o.list = o.list[:3] },
-		"one entry twice":     func(o *object) { o.list = append(o.list, o.list[0]) },
-		"another entry":       func(o *object) { o.list[3] = entry{kind: denyEntry, mask: 1, sid: personSID} },
-		"fewer rights":        func(o *object) { o.list[2].mask = 1 },
-		"not inherited below": func(o *object) { o.list[2].flags = 0 },
+		"inherits from above":                  func(o *object) { o.protected = false },
+		"one entry less":                       func(o *object) { o.list = o.list[:3] },
+		"one entry twice":                      func(o *object) { o.list = append(o.list, o.list[0]) },
+		"another entry":                        func(o *object) { o.list[3] = entry{kind: denyEntry, mask: 1, sid: personSID} },
+		"fewer rights":                         func(o *object) { o.list[2].mask = 1 },
+		"not inherited below":                  func(o *object) { o.list[4].flags = 0 },
+		"the service may remove the directory": func(o *object) { o.list[3].mask = modify },
 	} {
 		o := made(ServiceWrites, true)
 		o.list = slices.Clone(o.list)
@@ -152,7 +154,7 @@ func TestOwnFile(t *testing.T) {
 		"of an administrator":    func(o *object) { o.owner = administratorsSID },
 		"directory":              func(o *object) { o.dir = true },
 		"link":                   func(o *object) { o.reparse = true },
-		"no entry for the owner": func(o *object) { o.list = o.list[:3] },
+		"no entry for the owner": func(o *object) { o.list = slices.Delete(o.list, 2, 3) },
 		"not inherited":          func(o *object) { o.list[2].flags = 0 },
 		"for others too":         func(o *object) { o.list = append(o.list, entry{sid: usersSID, mask: 1}) },
 		"default of a process": func(o *object) {
@@ -169,13 +171,18 @@ func TestOwnFile(t *testing.T) {
 
 func TestSDDL(t *testing.T) {
 	want := "O:S-1-5-32-544D:P(A;OICI;0x1f01ff;;;S-1-5-18)(A;OICI;0x1f01ff;;;S-1-5-32-544)" +
-		"(A;OICI;0x1200a9;;;S-1-5-80-1)(A;OICI;0x20000;;;S-1-3-4)"
+		"(A;OICI;0x20000;;;S-1-3-4)(A;OICI;0x1200a9;;;S-1-5-80-1)"
 	if got := sddl(administratorsSID, wanted(ServiceReads, true, "S-1-5-80-1")); got != want {
 		t.Errorf("directory: %s", got)
 	}
 	want = "O:S-1-5-80-1D:P(A;;0x1f01ff;;;S-1-5-18)(A;;0x1f01ff;;;S-1-5-32-544)" +
-		"(A;;0x1301bf;;;S-1-5-80-1)(A;;0x20000;;;S-1-3-4)"
+		"(A;;0x20000;;;S-1-3-4)(A;;0x1301bf;;;S-1-5-80-1)"
 	if got := sddl("S-1-5-80-1", wanted(ServiceWrites, false, "S-1-5-80-1")); got != want {
 		t.Errorf("file: %s", got)
+	}
+	want = "O:S-1-5-32-544D:P(A;OICI;0x1f01ff;;;S-1-5-18)(A;OICI;0x1f01ff;;;S-1-5-32-544)(A;OICI;0x20000;;;S-1-3-4)" +
+		"(A;;0x1201bf;;;S-1-5-80-1)(A;OICIIO;0x1301bf;;;S-1-5-80-1)"
+	if got := sddl(administratorsSID, wanted(ServiceWrites, true, "S-1-5-80-1")); got != want {
+		t.Errorf("directory of the service: %s", got)
 	}
 }

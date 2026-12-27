@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -165,7 +166,7 @@ func TestMakeAndReadBack(t *testing.T) {
 		g, err = Open(d, "inherits", r)
 		check(t, err) // what is made in our directory in another way is ours too
 		check(t, g.Close())
-		for _, bad := range []string{"", ".", "..", `a\b`, "a/b", "key.pem:stream", "NUL", `C:\x`} {
+		for _, bad := range []string{"", ".", "..", `a\b`, "a/b", "key.pem:stream", "NUL", `C:\x`, "key.", "key ", "k\x01y"} {
 			if f, err := Create(d, bad, r); !errors.Is(err, ErrRefused) {
 				t.Errorf("the name %q: %v, %v", bad, f, err)
 			}
@@ -676,7 +677,7 @@ func TestFilesThatTheServiceMakes(t *testing.T) {
 	state := filepath.Join(dir, "state")
 	check(t, MakeDir(state, ServiceWrites))
 	without := filepath.Join(dir, "without")
-	file(t, without, sddl(service, wanted(ServiceWrites, false, service)[:3]))
+	file(t, without, sddl(service, slices.Delete(wanted(ServiceWrites, false, service), 2, 3)))
 	key, below := filepath.Join(state, "key"), filepath.Join(state, "below")
 	attempts := []attempt{
 		{Do: "Create", Path: key},
@@ -712,7 +713,7 @@ func TestNothingOrTooLittleToInherit(t *testing.T) {
 	name := newName("inherits")
 	as(t, sidOf(name))
 	list := wanted(ServiceWrites, true, service)
-	some := sddl(administratorsSID, list[:3]) + fmt.Sprintf("(A;;%#x;;;%s)", readControl, ownerRightsSID)
+	some := sddl(administratorsSID, slices.Delete(slices.Clone(list), 2, 3)) + fmt.Sprintf("(A;;%#x;;;%s)", readControl, ownerRightsSID)
 	for i := range list {
 		list[i].flags = 0
 	}

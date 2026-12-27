@@ -42,6 +42,7 @@ const (
 const (
 	readControl    = 0x00020000 // read owner and rights
 	fullAccess     = 0x001f01ff
+	deleteIt       = 0x00010000
 	modify         = 0x001301bf // read, write, execute and delete, not the rights
 	readExecute    = 0x001200a9
 	genericRead    = 0x80000000
@@ -54,6 +55,7 @@ const (
 	allowEntry   = 0
 	denyEntry    = 1
 	inheritToAll = 0x3  // to files and directories
+	inheritOnly  = 0x8  // not for the directory itself
 	inherited    = 0x10 // comes from the directory above
 )
 
@@ -123,7 +125,8 @@ func (o object) judge(r Rule, service string) error {
 	return nil
 }
 
-// wanted is the access list of what an administrator makes.
+// wanted is the access list of what an administrator makes. The service may
+// remove and move what is in a directory where it writes, not the directory.
 func wanted(r Rule, dir bool, service string) []entry {
 	flags, mask := uint8(0), uint32(readExecute)
 	if dir {
@@ -132,12 +135,15 @@ func wanted(r Rule, dir bool, service string) []entry {
 	if r == ServiceWrites {
 		mask = modify
 	}
-	return []entry{
+	list := []entry{
 		{allowEntry, flags, fullAccess, systemSID},
 		{allowEntry, flags, fullAccess, administratorsSID},
-		{allowEntry, flags, mask, service},
 		{allowEntry, flags, readControl, ownerRightsSID},
 	}
+	if dir && r == ServiceWrites {
+		return append(list, entry{allowEntry, 0, mask &^ deleteIt, service}, entry{allowEntry, flags | inheritOnly, mask, service})
+	}
+	return append(list, entry{allowEntry, flags, mask, service})
 }
 
 // exact reports whether the object has our list, no more and no less, and
@@ -190,8 +196,11 @@ func sddl(owner string, list []entry) string {
 	s := "O:" + owner + "D:P"
 	for _, e := range list {
 		flags := ""
-		if e.flags == inheritToAll {
+		if e.flags&inheritToAll != 0 {
 			flags = "OICI"
+		}
+		if e.flags&inheritOnly != 0 {
+			flags += "IO"
 		}
 		s += fmt.Sprintf("(A;%s;%#x;;;%s)", flags, e.mask, e.sid)
 	}

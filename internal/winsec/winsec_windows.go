@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -342,7 +343,7 @@ func Open(root *os.Root, name string, r Rule) (*os.File, error) {
 
 func openIn(root *os.Root, name string, access, disposition uint32, sd *windows.SECURITY_DESCRIPTOR) (*os.File, error) {
 	full := filepath.Join(root.Name(), name)
-	if !filepath.IsLocal(name) || strings.ContainsAny(name, `\/:`) || name == "." {
+	if !filepath.IsLocal(name) || strings.ContainsAny(name, `\/:`) || strings.TrimRight(name, ". ") != name || strings.ContainsFunc(name, unicode.IsControl) {
 		return nil, fmt.Errorf("%s: %w", full, refuse("it is not a plain file name"))
 	}
 	ntName, err := windows.NewNTUnicodeString(name)
