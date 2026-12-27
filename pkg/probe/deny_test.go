@@ -180,6 +180,31 @@ func TestClassifyAddrNewRefusedRanges(t *testing.T) {
 	}
 }
 
+// TestDenyParsesMappedCIDRAsIPv4: a block written in the IPv4-mapped form
+// (::ffff:a.b.c.d/n) is the IPv4 block it carries, so it matches the IPv4
+// addresses it names instead of a mapped address an IPv4 address never is.
+func TestDenyParsesMappedCIDRAsIPv4(t *testing.T) {
+	d, err := ParseDeny("::ffff:10.1.2.0/120")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.String(); got != "10.1.2.0/24" {
+		t.Fatalf("parsed as %q", got)
+	}
+	for _, a := range []string{"10.1.2.3", "10.1.2.255"} {
+		if !d.contains(netip.MustParseAddr(a)) {
+			t.Errorf("%s not denied by ::ffff:10.1.2.0/120", a)
+		}
+	}
+	// The mapped form itself is judged by the IPv4 address it carries too.
+	if !d.contains(netip.MustParseAddr("::ffff:10.1.2.3")) {
+		t.Error("::ffff:10.1.2.3 not denied")
+	}
+	if d.contains(netip.MustParseAddr("10.1.3.1")) {
+		t.Error("10.1.3.1 denied by a /24 block")
+	}
+}
+
 // TestDenyChecksEmbeddedIPv4: IPv4-mapped and NAT64 forms are checked by the
 // IPv4 address they carry, so they cannot get around an IPv4 deny entry.
 func TestDenyChecksEmbeddedIPv4(t *testing.T) {

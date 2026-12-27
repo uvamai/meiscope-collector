@@ -153,6 +153,18 @@ func (a *Allow) inPrefixes(ip netip.Addr) bool {
 	return false
 }
 
+// UnmapPrefix returns p with an IPv4-mapped IPv6 address written as the IPv4
+// block it carries: ::ffff:a.b.c.d/n is a.b.c.d/(n-96), so it matches the
+// IPv4 addresses it names rather than the mapped form (which an IPv4 address
+// never matches). Any other prefix is returned unchanged and masked.
+func UnmapPrefix(p netip.Prefix) netip.Prefix {
+	bits := p.Bits()
+	if p.Addr().Is4In6() {
+		bits = max(bits-96, 0)
+	}
+	return netip.PrefixFrom(p.Addr().Unmap(), bits).Masked()
+}
+
 // NewAllow builds an allow list from DNS suffixes and prefixes (for example
 // a signed scan scope's hosts and CIDRs), with the rules of ParseAllow.
 func NewAllow(suffixes []string, prefixes []netip.Prefix) (*Allow, error) {
@@ -168,11 +180,7 @@ func NewAllow(suffixes []string, prefixes []netip.Prefix) (*Allow, error) {
 		if !p.IsValid() {
 			return nil, errors.New("allow list entry: invalid prefix")
 		}
-		bits := p.Bits()
-		if p.Addr().Is4In6() { // ::ffff:a.b.c.d/n covers a.b.c.d/(n-96)
-			bits = max(bits-96, 0)
-		}
-		a.prefixes = append(a.prefixes, netip.PrefixFrom(p.Addr().Unmap(), bits).Masked())
+		a.prefixes = append(a.prefixes, UnmapPrefix(p))
 	}
 	if len(a.suffixes) == 0 && len(a.prefixes) == 0 {
 		return nil, errors.New("allow list has no entries")

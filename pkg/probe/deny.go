@@ -37,7 +37,7 @@ func ParseDeny(s string) (*Deny, error) {
 			if err != nil {
 				return nil, fmt.Errorf("deny list entry %q: not a CIDR block", raw)
 			}
-			d.prefixes = append(d.prefixes, p.Masked())
+			d.prefixes = append(d.prefixes, UnmapPrefix(p))
 			continue
 		}
 		a, err := netip.ParseAddr(e)

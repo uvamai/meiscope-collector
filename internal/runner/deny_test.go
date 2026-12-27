@@ -40,6 +40,18 @@ func TestScopeDenyStripsIPv6Zones(t *testing.T) {
 	}
 }
 
+// TestScopeDenyParsesMappedCIDRAsIPv4: a scope deny entry written as an
+// IPv4-mapped block is the IPv4 block it carries, so a listed IPv4 target in
+// it is not planned.
+func TestScopeDenyParsesMappedCIDRAsIPv4(t *testing.T) {
+	sc := testScope(scope.Target{Host: "10.1.2.3", Port: 443})
+	sc.Policy.Deny = []string{"::ffff:10.1.2.0/120"}
+	jobs, denied := Plan(sc)
+	if len(denied) != 1 || len(jobs) != 0 {
+		t.Fatalf("jobs %d, denied %d: a target in ::ffff:10.1.2.0/120 must be denied", len(jobs), len(denied))
+	}
+}
+
 // TestInternalDenyWinsOverTheScope: a listed target whose name resolves to a
 // denied address is not contacted, and produces no observation, although the
 // scope itself lists it and its own deny list does not cover the address.

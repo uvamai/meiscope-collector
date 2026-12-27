@@ -105,7 +105,7 @@ func parseDeny(entries []string) deny {
 		case e == "":
 		case strings.Contains(e, "/"):
 			if p, err := netip.ParsePrefix(e); err == nil {
-				d.prefixes = append(d.prefixes, p.Masked())
+				d.prefixes = append(d.prefixes, probe.UnmapPrefix(p))
 			}
 		default:
 			if a, err := netip.ParseAddr(e); err == nil {
