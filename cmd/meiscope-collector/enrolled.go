@@ -90,7 +90,12 @@ func unenrolledWarning(dir, roots string) string {
 // renewed by run. base carries the proxy settings and is cloned; nil builds
 // it from the egress settings, as run does. The store the client presents
 // is returned with it, for renewedSince.
-func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, *identity.Store, error) {
+//
+// held says that the command holds the lock under which an enrolled host
+// collects (holdMode). Without it an identity is refused: an enrolment ended
+// after the command had looked, and nothing would keep a change of the setup
+// away while the command runs.
+func enrolledCoreClient(held bool, getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, *identity.Store, error) {
 	dir := stateDir(getenv)
 	enrolled, err := identity.Exists(dir)
 	if err != nil {
@@ -101,6 +106,9 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 			return nil, nil, errNotEnrolled(dir)
 		}
 		return nil, nil, nil // development build, not enrolled: no pinned client
+	}
+	if !held {
+		return nil, nil, fmt.Errorf("this collector was enrolled a moment ago (identity in %s): run the command again", dir)
 	}
 	store, err := identity.Load(dir)
 	if err != nil {

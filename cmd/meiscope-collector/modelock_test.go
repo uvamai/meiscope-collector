@@ -161,6 +161,55 @@ func TestCollectingCommandsWaitForAChange(t *testing.T) {
 	wg.Wait()
 }
 
+// TestAnEnrolmentThatEndsMeanwhile: a command that saw no identity, and so
+// holds no lock, does not go on as an enrolled collector when an enrolment
+// ends a moment later, also one that held the lock for as long as the command
+// waited.
+func TestAnEnrolmentThatEndsMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newSubmitFixture(t)
+	cs, _ := fakeCTServices(t)
+	f.core.Submit.SetDomains("owned.example")
+	for name, slow := range map[string]bool{"adapter run": false, "adapter run, slow": true, "ct-poll": false, "ct-poll, slow": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			state := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			release := func() {}
+			if slow {
+				release = lockelsewhere.Hold(t, state, statedir.PrivacyLock, statedir.Exclusive)
+			}
+			creds := func(func(string) string) (credential.Source, error) {
+				err := copyIdentity(f.dir, state)
+				release()
+				return staticCreds{}, err
+			}
+			env := f.adapterEnv(map[string]string{
+				envStateDir: state, "MEISCOPE_CT_CERTSPOTTER_URL": cs.URL, "MEISCOPE_CT_CRTSH_FALLBACK": "false",
+			})
+			before := f.core.TotalRequests()
+			var err error
+			if strings.HasPrefix(name, "ct") {
+				deps := testDeps(f.core.Client())
+				deps.creds = creds
+				err = ctPollCmd(context.Background(), nil, io.Discard, io.Discard, env, deps)
+			} else {
+				deps := adapterTestDeps(nil)
+				deps.creds = creds
+				err = adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, io.Discard, io.Discard, env, deps)
+			}
+			if err == nil || !strings.Contains(err.Error(), "run the command again") {
+				t.Errorf("%v", err)
+			}
+			if n := f.core.TotalRequests() - before; n != 0 {
+				t.Errorf("%d requests to the core", n)
+			}
+		})
+	}
+}
+
 // TestCollectingCommandsGoOnAfterAShortChange: a change that ends in time only
 // delays a command.
 func TestCollectingCommandsGoOnAfterAShortChange(t *testing.T) {
@@ -413,7 +462,7 @@ func TestTheServiceWithoutTheLock(t *testing.T) {
 // cannot take the lock, because of the order. That is over in a moment, so it
 // does not wait a minute.
 func TestTheLockDuringARenewal(t *testing.T) {
-	f, clk, rt, _ := lockedRuntime(t)
+	f, clk, rt, log := lockedRuntime(t)
 	d, err := statedir.Open(f.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -435,5 +484,8 @@ func TestTheLockDuringARenewal(t *testing.T) {
 	waitSleepers(t, clk, 3)
 	if !rt.hasMode() || f.core.Requests(submit.ScopesPath) != 1 {
 		t.Error("not tried again after a second")
+	}
+	if n := log.count(t, "ERROR", modeLockMessage); n != 0 {
+		t.Errorf("reported as an error %d times", n)
 	}
 }

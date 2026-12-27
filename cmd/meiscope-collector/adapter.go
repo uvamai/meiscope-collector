@@ -288,7 +288,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	release, err := holdMode(ctx, getenv)
+	held, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
@@ -323,7 +323,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		// no identity a release build stops here; a development build
 		// submits with hc.
 		var coreHC *http.Client
-		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
+		coreHC, store, err = enrolledCoreClient(held, getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
 		if err != nil {
 			return err
 		}

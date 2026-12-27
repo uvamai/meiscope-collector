@@ -62,7 +62,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if cfg.CoreURL == "" && len(ctCfg.Domains) == 0 {
 		return errors.New("no owned domains: set MEISCOPE_CORE_URL to read them from the core, or MEISCOPE_CT_DOMAINS for a dry run")
 	}
-	release, err := holdMode(ctx, getenv)
+	held, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
@@ -83,7 +83,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		// identity a release build stops here; a development build submits
 		// with deps.core.
 		var coreHC *http.Client
-		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, nil, creds, time.Minute)
+		coreHC, store, err = enrolledCoreClient(held, getenv, cfg.CoreURL, nil, creds, time.Minute)
 		if err != nil {
 			return err
 		}
@@ -272,7 +272,7 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	release, err := holdMode(ctx, getenv)
+	_, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}

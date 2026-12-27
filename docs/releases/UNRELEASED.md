@@ -28,7 +28,8 @@ This file is renamed to the version at its release.
   `privacy.lock`, on an enrolled host. While another command changes the setup of
   the collector, nothing is scanned or polled; `GET /status` then shows
   `"blocked": "state_directory_locked"` (docs/install.md, "Locks in the state
-  directory").
+  directory"). The same happens on a state directory in which the service cannot
+  write: until now it went on there until the next renewal.
 - A temporary file with a new private key, which a power loss during `enrol`
   or a renewal can leave in the state directory, is removed at the next start
   of the service.

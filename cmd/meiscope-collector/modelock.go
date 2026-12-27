@@ -41,16 +41,17 @@ func takeMode(ctx context.Context, dir string, wait time.Duration) (*statedir.Lo
 }
 
 // holdMode is shareMode for a command that collects. release gives the lock
-// back.
-func holdMode(ctx context.Context, getenv func(string) string) (release func(), err error) {
+// back. held is false on a host that is not enrolled: the command then must not
+// use an identity that appears later (enrolledCoreClient).
+func holdMode(ctx context.Context, getenv func(string) string) (held bool, release func(), err error) {
 	l, _, err := shareMode(ctx, stateDir(getenv), statedir.LockWait)
 	if errors.Is(err, statedir.ErrLocked) {
-		return nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
+		return false, nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
 	}
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
-	return func() { giveBack(l) }, nil
+	return l != nil, func() { giveBack(l) }, nil
 }
 
 func giveBack(l *statedir.Lock) {
@@ -91,10 +92,9 @@ func (rt *enrolledRuntime) waitForMode(ctx context.Context) bool {
 			err = errors.New("the identity is gone from the state directory")
 		}
 		level := slog.LevelDebug
-		if err.Error() != last {
-			level = slog.LevelError
+		if err.Error() != last && !errors.Is(err, statedir.ErrOrder) {
+			level, last = slog.LevelError, err.Error()
 		}
-		last = err.Error()
 		rt.log.Log(ctx, level, modeLockMessage, "error", err)
 		if rt.clk.Sleep(ctx, wait) != nil {
 			return false
