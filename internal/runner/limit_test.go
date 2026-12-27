@@ -12,10 +12,10 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/scope"
 )
 
-// holdServer accepts and holds each connection for d, then closes it before
-// the probe's timeout would. The server closes first, so its open counter
-// falls before the worker dials the next target and never over-counts a
-// connection the client has already finished with.
+// holdServer accepts and holds each connection open for d, then closes it,
+// before the probe's timeout would. The connection is counted open when it is
+// accepted, and the open counter falls only after it is closed, so the counter
+// never over-counts a connection the client has already finished with.
 func holdServer(t *testing.T, d time.Duration) *listener {
 	t.Helper()
 	return listen(t, func(net.Conn) { time.Sleep(d) })
@@ -128,6 +128,11 @@ func TestRunCancelClosesConnections(t *testing.T) {
 	if open() == 0 {
 		t.Fatal("no connection opened")
 	}
+	// Only the burst may have dialled so far: the rate holds every other
+	// target back in the pacer.
+	if got := conns(); got != 4 {
+		t.Fatalf("before cancel: %d connections, want %d (the burst)", got, 4)
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -137,6 +142,10 @@ func TestRunCancelClosesConnections(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancel did not end the run in 10 s")
 	}
+	// Nothing new may have been dialled by the time the run returned.
+	if got := conns(); got != 4 {
+		t.Fatalf("at cancel: %d connections, want %d", got, 4)
+	}
 	deadline = time.Now().Add(2 * time.Second)
 	for open() != 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -144,9 +153,8 @@ func TestRunCancelClosesConnections(t *testing.T) {
 	if open() != 0 {
 		t.Fatalf("%d connections still open after cancel", open())
 	}
-	before := conns()
 	time.Sleep(500 * time.Millisecond)
-	if after := conns(); after != before {
-		t.Fatalf("connections after cancel: %d, at cancel %d", after, before)
+	if after := conns(); after != 4 {
+		t.Fatalf("connections after cancel: %d, want %d", after, 4)
 	}
 }
