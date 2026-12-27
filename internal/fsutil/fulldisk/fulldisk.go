@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 )
 
 // Env names the mount points, separated as in PATH. The tests fill them.
@@ -34,6 +36,26 @@ func Temp(t *testing.T, mount string) string {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
+
+// room returns how many bytes a program can still get on the file system that
+// holds path. The system's own number is asked, because a write that fails
+// does not say why.
+//
+// ext4 keeps a few hundred blocks for its own lists, and takes some of them for
+// a moment when it writes a file in pieces to the disk. If one of them is still
+// out when a file is deleted, the free block goes back there: no program can
+// have it, and there is room for nothing.
+func room(t *testing.T, path string) uint64 {
+	t.Helper()
+	free, _, ok := fsutil.FreeSpace(path)
+	if !ok {
+		t.Fatalf("the free space of %s is not known", path)
+	}
+	return free
+}
+
+// fullWithin is how long filling may take.
+const fullWithin = 60 * time.Second
 
 // Fill fills the file system that holds dir and returns what takes the bytes
 // that got free since, and says how many.
@@ -77,35 +99,45 @@ func Fill(t *testing.T, dir string) (take func() int64) {
 	}
 	t.Cleanup(func() { _ = rest.Close() })
 	take = func() int64 {
+		// What was written goes to the disk at once: only then is it settled
+		// how much of the disk it takes.
 		n := fill(f)
+		if n > 0 {
+			_ = f.Sync()
+		}
 		k := fill(rest)
 		if k > 0 {
+			_ = rest.Sync()
 			next()
 		}
 		return n + k
 	}
-	for range 3 { // a file system may give back some when it writes to the disk
-		take()
-		_ = f.Sync()
-	}
+	untilFull(t, take, dir)
 	return take
 }
 
-// TakeFreed takes what got free after a file was cut or deleted, and waits for
-// it: a file system gives the space back only when it has written the change to
-// the disk. changed names what was changed: the file, or its directory.
-func TakeFreed(t *testing.T, take func() int64, changed string) {
+// untilFull takes until nothing more can be taken and there is no room.
+func untilFull(t *testing.T, take func() int64, path string) {
 	t.Helper()
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		Sync(t, changed)
-		if take() > 0 {
-			break
+	for end := time.Now().Add(fullWithin); ; time.Sleep(time.Millisecond) {
+		n, free := take(), room(t, path)
+		if n == 0 && free == 0 {
+			return
 		}
 		if time.Now().After(end) {
-			t.Fatal("no block got free")
+			t.Fatalf("the disk does not get full: %d bytes taken at last, %d free", n, free)
 		}
 	}
+}
+
+// TakeFreed takes what got free after a file was cut or deleted, so that the
+// disk is full again. A file system gives the space back only when it has
+// written the change to the disk. changed names what was changed: the file, or
+// its directory.
+func TakeFreed(t *testing.T, take func() int64, changed string) {
+	t.Helper()
 	Sync(t, changed)
+	untilFull(t, take, changed)
 }
 
 // Sync writes the changes of a directory, or of a file, to the disk.

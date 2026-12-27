@@ -11,8 +11,8 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/fsutil/fulldisk"
 )
 
-// TestFillOnAFullDisk: every single block that gets free is taken, however
-// many pieces the filler has by then, and the disk is really full afterwards.
+// TestFillOnAFullDisk: whatever gets free, one block at a time, the disk is
+// really full afterwards, however many pieces the filler has by then.
 func TestFillOnAFullDisk(t *testing.T) {
 	const blocks = 40
 	for _, mount := range fulldisk.Dirs(t) {
