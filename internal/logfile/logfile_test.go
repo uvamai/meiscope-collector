@@ -751,7 +751,7 @@ func TestRotationError(t *testing.T) {
 
 		want := errors.New("in use")
 		oldRename := renameFile
-		renameFile = func(o, n string) error { return want }
+		renameFile = func(string, string) error { return want }
 		defer func() { renameFile = oldRename }()
 
 		f, err := Open(path, 0, 3)
