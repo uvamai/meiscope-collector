@@ -39,7 +39,10 @@
     {"host": "WEB01.Corp.Example.", "store": "windows/LocalMachine/web01 app store", "masked": "windows/LocalMachine/s1:wpd5o75k3txt2wbt7shasrs44vlhovsunfribruxknsbnu3nlheq"},
     {"host": "web01.corp.example", "store": "windows/Users/S-1-5-21-1004336348-1177238915-682003330-512/MY", "masked": "windows/Users/s1:zonmbg3xzab4t4vc5rqtjxm4ofywxkx7hyc7zwn7x5xhs2euez6a/MY"},
     {"host": "web01.corp.example", "store": "windows/Users/S-1-5-18/Remote Desktop", "masked": "windows/Users/S-1-5-18/Remote Desktop"},
-    {"host": "web01.corp.example", "store": "posix/system", "masked": "posix/system"}
+    {"host": "web01.corp.example", "store": "posix/system", "masked": "posix/system"},
+    {"host": "web01", "store": "windows/CurrentUser/s1:mrrtamjoobqxs4tpnrwc4y3pojyc4zlymfwxa3dfeaqgu43nnf2a/MY", "masked": "windows/CurrentUser/s1:l22fcbreanlmdgpxawh4daz7vkn7sofwkty4dgthwyufqw6arfsq/MY"},
+    {"host": "web01", "store": "remote des\u212atop", "masked": "remote des\u212atop"},
+    {"host": "web01", "store": "w\u0130ndows/MY", "masked": "w\u0130ndows/MY"}
   ],
   "clear_store_parts": [
     "posix", "system", "windows", "currentuser", "localmachine", "services", "users", "unknown", "defender", "other",
@@ -65,6 +68,58 @@
   ],
   "not_masked_stores": [
     "", "web01.corp.example", "windows//MY", "windows/LocalMachine/MY/", "windows/MY web01", "windows/Users/S-1-5-21-1-2-3-500/MY", "s1:", "windows/s1:web01.corp.example",
-    "windows/h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq"
-  ]
+    "windows/h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq",
+    "MY ", " my", "per\u017fonal", "windows/p1:wp5unr7s4pgjpnm2udm65mh3zamfzgcfw6sb3yzk23oih7hfmmsa"
+  ],
+  "fields": {
+    "kept": {
+      "tls.version": ["SSLv3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls.cipher_suite": ["TLS_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"],
+      "tls.alpn": ["h2", "http/1.1"],
+      "tls.protocol": ["tls", "https", "ldaps", "smtps", "imaps", "pop3s", "winrm-https", "smtp-starttls", "imap-starttls", "pop3-starttls", "ldap-starttls", "rdp", "postgres", "mysql", "mssql"],
+      "tls.plugin": ["probe"],
+      "adapter.certificate.serial": ["01", "0a:FF:10", "00ffffffffffffffffffffffffffffffffffffffff"],
+      "adapter.certificate.subject_key_id": ["0123456789abcdef", "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67"],
+      "adapter.certificate.authority_key_id": ["0123456789ABCDEF0123456789ABCDEF01234567"],
+      "adapter.certificate.key_algorithm": ["rsaEncryption", "RSA", "rsassaPss", "dsaEncryption", "DSA", "id-ecPublicKey", "EC", "ECC", "ECDSA", "ED25519", "ED448", "rsa"],
+      "adapter.certificate.key_strength": ["256", "4096", "16384"],
+      "adapter.certificate.signing_algorithm": ["sha256RSA", "SHA256WithRSAEncryption", "ecdsa-with-SHA256", "sha384ECDSA", "rsassaPss", "Ed25519", "ED448", "md5RSA"],
+      "adapter.file.owner": ["0", "4294967295", "S-1-5-18", "S-1-5-19", "S-1-5-20"],
+      "adapter.file.permissions": ["600", "0644"],
+      "adapter.file.store_type": ["jks", "pkcs12", "pem", "nss", "other"]
+    },
+    "left_out": {
+      "tls.version": ["0x0305", "tls 1.3"],
+      "tls.cipher_suite": ["0xC0FF", "TLS_dc01", "TLS_A"],
+      "tls.alpn": ["h3", "H2", "dc01"],
+      "tls.protocol": ["HTTPS", "dc01"],
+      "tls.plugin": ["Probe", "dc01"],
+      "adapter.certificate.subject": ["CN=dc01.example.com"],
+      "adapter.certificate.issuer": ["CN=Example CA"],
+      "adapter.certificate.common_name": ["dc01.example.com"],
+      "adapter.certificate.serial": ["-01", "0x01", "2001:db8::1", "00000000000000000000000000000000000000000000", "web01", "01:", "1:02"],
+      "adapter.certificate.subject_key_id": ["01234567", "123456789abcdef", "00:1a:2b:3c:4d:5e", "dc01"],
+      "adapter.certificate.authority_key_id": ["keyid:0123456789abcdef", "2001:db8::1"],
+      "adapter.certificate.key_algorithm": ["ML-DSA-65", "dc01", "RSA "],
+      "adapter.certificate.key_strength": ["2048 bit", "P-256", "secp256k1", "-1"],
+      "adapter.certificate.signing_algorithm": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "DSA-SHA1", "DSA-SHA256", "1", "dc01"],
+      "adapter.file.owner": ["root", "DOMAIN\\jsmit", "S-1-5-21-1-2-3-500", "S-1-5-32", "-1"],
+      "adapter.file.permissions": ["rw-r--r--", "0888", "00644", "7"],
+      "adapter.file.store_type": ["JKS", "dc01"]
+    },
+    "rewritten": {
+      "adapter.certificate.serial": {"1": "01", "abc": "0abc", "0ffffffffffffffffffffffffffffffffffffffff": "00ffffffffffffffffffffffffffffffffffffffff"},
+      "adapter.certificate.key_strength": {"secp224r1": "224", "prime256v1": "256", "secp256r1": "256", "secp384r1": "384", "secp521r1": "521"},
+      "adapter.certificate.signing_algorithm": {
+        "MD5-RSA": "md5RSA", "SHA1-RSA": "sha1RSA", "SHA256-RSA": "sha256RSA", "SHA384-RSA": "sha384RSA", "SHA512-RSA": "sha512RSA",
+        "ECDSA-SHA1": "ecdsa-with-SHA1", "ECDSA-SHA256": "ecdsa-with-SHA256", "ECDSA-SHA384": "ecdsa-with-SHA384", "ECDSA-SHA512": "ecdsa-with-SHA512",
+        "SHA256-RSAPSS": "rsassaPss", "SHA384-RSAPSS": "rsassaPss", "SHA512-RSAPSS": "rsassaPss"
+      }
+    },
+    "left_out_by_the_sender": {
+      "adapter.certificate.subject_key_id": ["01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67"],
+      "adapter.certificate.key_strength": ["123456"],
+      "adapter.file.owner": ["12345678901"]
+    }
+  }
 }

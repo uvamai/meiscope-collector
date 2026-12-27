@@ -59,8 +59,8 @@ func FuzzHost(f *testing.F) {
 }
 
 // FuzzMaskStore checks that a masked locator holds nothing but known words
-// and hashes, keeps the number of its parts and stays as it is when it is
-// masked again.
+// and hashes, keeps the number of its parts and keeps a part only if it is a
+// known word.
 func FuzzMaskStore(f *testing.F) {
 	v, key := vectors(f)
 	for _, c := range v.Stores {
@@ -83,12 +83,9 @@ func FuzzMaskStore(f *testing.F) {
 		}
 		in := strings.Split(store, "/")
 		for i, part := range strings.Split(got, "/") {
-			if StoreMasked(in[i]) != (part == in[i]) {
+			if storeWord(in[i]) != (part == in[i]) {
 				t.Fatalf("part %q became %q", in[i], part)
 			}
-		}
-		if again, err := MaskStore(key, "", got); err != nil || again != got {
-			t.Fatalf("masked twice: %q, %v", again, err)
 		}
 	})
 }

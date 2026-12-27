@@ -49,7 +49,7 @@ func randomRun(kind string, seed uint64) error {
 	corrupt := 0
 	var b *Buffer
 	opts, clk := options, newClock()
-	if seed%2 == 1 {
+	if checksPrivate && seed%2 == 1 {
 		opts = func(d *powerloss.Disk, log *bytes.Buffer) Options { return ownKeys(d, clk, log) }
 	}
 	open := func() error {

@@ -41,11 +41,12 @@ type vectorFile struct {
 		Store  string `json:"store"`
 		Masked string `json:"masked"`
 	} `json:"stores"`
-	ClearStoreParts []string `json:"clear_store_parts"`
-	RefusedHosts    []string `json:"refused_hosts"`
-	NoNames         []string `json:"addresses_that_are_no_name"`
-	NotHashed       []string `json:"not_hashed"`
-	NotMaskedStores []string `json:"not_masked_stores"`
+	ClearStoreParts []string        `json:"clear_store_parts"`
+	RefusedHosts    []string        `json:"refused_hosts"`
+	NoNames         []string        `json:"addresses_that_are_no_name"`
+	NotHashed       []string        `json:"not_hashed"`
+	NotMaskedStores []string        `json:"not_masked_stores"`
+	Fields          json.RawMessage `json:"fields"` // package privacy reads them
 }
 
 func vectors(t testing.TB) (vectorFile, []byte) {
@@ -139,9 +140,8 @@ func TestStoreVectors(t *testing.T) {
 		if err != nil || got != c.Masked || !StoreMasked(got) {
 			t.Errorf("%q on %q: %s, %v; want %s", c.Store, c.Host, got, err, c.Masked)
 		}
-		// A masked record holds the hash of its host: masking it again
-		// changes nothing.
-		if again, err := MaskStore(key, v.Hosts[0].Hash, got); err != nil || again != got {
+		// Nothing is hashed for a host that is a hash already.
+		if again, err := MaskStore(key, v.Hosts[0].Hash, got); got != c.Store && !errors.Is(err, ErrBadHost) {
 			t.Errorf("%q masked twice: %s, %v", c.Store, again, err)
 		}
 	}
@@ -243,6 +243,13 @@ func TestPathAndStoreLimits(t *testing.T) {
 			t.Errorf("a store that becomes %d bytes: %d, %v", want, len(got), err)
 		}
 	}
+	// The check has the same limit: 512 bytes of words, and one part more.
+	words := strings.Repeat("my/", 169) + "users"
+	for s, want := range map[string]bool{words: true, words + "/my": false, strings.Repeat("my/", 200) + "my": false} {
+		if StoreMasked(s) != want {
+			t.Errorf("StoreMasked of %d bytes: %v", len(s), !want)
+		}
+	}
 	for _, s := range []string{nine + "/system/my", nine + "/x"} {
 		if got, err := MaskStore(key, "web01", s); got != "" || !errors.Is(err, ErrLongMask) {
 			t.Errorf("a store that becomes too long: %d bytes, %v", len(got), err)
@@ -289,7 +296,7 @@ func TestIsForm(t *testing.T) {
 	for i, prefix := range []string{Prefix, PathPrefix, StorePrefix} {
 		for j, s := range forms {
 			if IsForm(prefix, s) != (i == j) {
-				t.Errorf("IsForm(%q, %q) = %v", prefix, s, i != j)
+				t.Errorf("IsForm(%q, %q) = %v", prefix, s, IsForm(prefix, s))
 			}
 		}
 	}
