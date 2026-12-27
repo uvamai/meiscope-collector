@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,14 @@ func TestReadFile(t *testing.T) {
 	}
 	must(t, os.Symlink(filepath.Join("..", "a", "x"), at("b", "relative")), os.Symlink("absolute", at("b", "twice")),
 		os.Symlink("round", at("b", "round")), os.Symlink("nothing", at("b", "nowhere")))
+	if runtime.GOOS == "windows" { // no link is followed there
+		for _, n := range []string{"absolute", "relative", "twice", "round", "nowhere"} {
+			if _, _, err := ReadFile(at("b", n), 6); !errors.Is(err, ErrRefused) {
+				t.Errorf("%s: %v", n, err)
+			}
+		}
+		return
+	}
 	for _, n := range []string{"absolute", "relative", "twice"} {
 		if b, _, err := ReadFile(at("b", n), 6); err != nil || string(b) != "secret" {
 			t.Errorf("%s: %q, %v", n, b, err)

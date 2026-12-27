@@ -108,3 +108,88 @@ func TestReloadWaitsForAReplace(t *testing.T) {
 		t.Fatalf("the renewal was made current %d times, want once", s.Generation()-gen)
 	}
 }
+
+// TestRenewWhileOthersLoad: a command loads the identity again and again
+// while the service saves renewals. Neither stands in the way of the other.
+func TestRenewWhileOthersLoad(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	ca := testpki.NewRoot(t, "core CA", now)
+	k := scopeKey(t, "k1")
+	dir := filepath.Join(t.TempDir(), "state")
+	key, cred := credsFrom(t, ca, now.Add(-50*time.Minute), k)
+	s, err := identity.Save(dir, "https://core.example", key, cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, loaded := make(chan struct{}), make(chan int)
+	go func() {
+		n := 0
+		defer func() { loaded <- n }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := identity.Load(dir); err != nil {
+				t.Errorf("load: %v", err)
+				return
+			}
+			n++
+		}
+	}()
+	for i := range 40 {
+		key, cred := credsFrom(t, ca, now.Add(time.Duration(i-59)*time.Second), k)
+		if err := s.Replace(key, cred); err != nil {
+			t.Errorf("renewal %d: %v", i, err)
+			break
+		}
+	}
+	close(stop)
+	if n := <-loaded; n == 0 {
+		t.Error("never loaded")
+	}
+}
+
+// TestReloadDuringARenewal: identity.pem is read first, so Reload never takes
+// the new certificate with an old file beside it. The new one gets its name at
+// the moment when Reload reads one of the other files.
+func TestReloadDuringARenewal(t *testing.T) {
+	const url = "https://core.example"
+	now := time.Now().Truncate(time.Second)
+	ca := testpki.NewRoot(t, "core CA", now)
+	k1, k2 := scopeKey(t, "k1"), scopeKey(t, "k2")
+	for _, at := range []string{"ca.pem", "scope-keys.json", "identity.json"} {
+		t.Run(at, func(t *testing.T) {
+			base := t.TempDir()
+			dir, next := filepath.Join(base, "state"), filepath.Join(base, "next")
+			key, cred := credsFrom(t, ca, now.Add(-time.Minute), k1, k2)
+			s, err := identity.Save(dir, url, key, cred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, cred = credsFrom(t, ca, now, k1)
+			if _, err := identity.Save(next, url, key, cred); err != nil {
+				t.Fatal(err)
+			}
+			moved := 0
+			restore := identity.OnRead(func(name string) {
+				if name != at {
+					return
+				}
+				moved++
+				if err := os.Rename(filepath.Join(next, "identity.pem"), filepath.Join(dir, "identity.pem")); err != nil {
+					t.Error(err)
+				}
+			})
+			ok, err := s.Reload()
+			restore()
+			if ok || err != nil || moved != 1 {
+				t.Errorf("%v, %v: it took the new certificate with the old %s (%d renewals)", ok, err, at, moved)
+			}
+			if ok, err := s.Reload(); !ok || err != nil {
+				t.Errorf("the next Reload: %v, %v", ok, err)
+			}
+		})
+	}
+}

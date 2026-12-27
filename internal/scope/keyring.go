@@ -72,7 +72,7 @@ func LoadTracker(path string) (*Tracker, error) {
 	if path == "" {
 		return t, nil
 	}
-	b, err := os.ReadFile(path) // #nosec G304 -- path is the operator-configured state file
+	b, err := fsutil.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return t, nil
 	}

@@ -83,7 +83,7 @@ jobs:
           sudo mkdir /mnt/full-ext4 /mnt/full-tmpfs
           sudo mount -o loop "$RUNNER_TEMP/full.img" /mnt/full-ext4
           sudo mount -t tmpfs -o size=32M tmpfs /mnt/full-tmpfs
-          sudo -E env "PATH=$PATH" TEST_FULL_DISKS=/mnt/full-ext4:/mnt/full-tmpfs go test -p 1 -count=1 -v -run 'OnAFullDisk$' ./internal/buffer/ ./internal/enrol/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
+          sudo -E env "PATH=$PATH" TEST_FULL_DISKS=/mnt/full-ext4:/mnt/full-tmpfs go test -p 1 -count=1 -v -run 'OnAFullDisk$' ./internal/fsutil/fulldisk/ ./internal/buffer/ ./internal/enrol/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
           grep -e '^--- ' -e '^ok' -e '^FAIL' "$out"
           grep -q -e '^--- PASS: TestRootHandsOverWhatItMakes ' "$out"
           grep -q -e '^--- PASS: TestOwners ' "$out"
@@ -100,6 +100,7 @@ jobs:
           grep -q -e '^--- PASS: TestNamesWithTimesInSeconds ' "$out"
           grep -q -e '^--- PASS: TestReadWhileTheServiceReplaces ' "$out"
           grep -q -e '^--- PASS: TestNoCountOfNames ' "$out"
+          grep -q -e '^--- PASS: TestFillOnAFullDisk ' "$out"
           grep -q -e '^--- PASS: TestDeliveryOnAFullDisk ' "$out"
           grep -q -e '^--- PASS: TestRenewalOnAFullDisk ' "$out"
           grep -q -e '^--- PASS: TestLinkInAStickyDirectory ' "$out"

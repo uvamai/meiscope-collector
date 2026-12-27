@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
@@ -61,9 +62,6 @@ var lockWait = 10 * time.Second
 // identity.pem could be missed, and a scope-signing key that the core has
 // retired would stay trusted.
 var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
-
-// DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
-const DefaultDir = "/var/lib/meiscope-collector"
 
 var keyIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
@@ -235,7 +233,7 @@ type stateFiles struct {
 }
 
 // Rename implements fsutil.FS; tests look at the files at that moment.
-func (s stateFiles) Rename(from, to string) error { return renameIn(s.root, from, to) }
+func (s stateFiles) Rename(from, to string) error { return renameIn(s, from, to) }
 
 func newStateFiles(root *os.Root) (stateFiles, error) {
 	d, err := handOver(root)
@@ -345,7 +343,7 @@ func Reserve(dir string, ours ...string) (*Reservation, error) {
 		return nil, fmt.Errorf("the state directory %s holds %w, where enrol writes a file: move it away. The enrolment code was not used", dir, err)
 	}
 	if errors.Is(err, errShared) {
-		return nil, fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, run chmod 700 on it first. The enrolment code was not used", dir, err)
+		return nil, fmt.Errorf("the state directory %s %w. enrol would close it to every other user. Set MEISCOPE_STATE_DIR to a directory that only the collector uses; if this one is, %s. The enrolment code was not used", dir, err, advice.FileRights(runtime.GOOS, "run chmod 700 on it first"))
 	}
 	if err != nil {
 		return nil, cannotKeep(dir, err)
@@ -449,7 +447,7 @@ var errShared = errors.New("seems to be used by others too")
 // nor lost+found, which a new file system has.
 func notShared(root *os.Root, ours []string) error {
 	if runtime.GOOS == "windows" {
-		return nil // no mode bits: nothing is made owner-only there
+		return nil // no mode bits; package statedir refuses a directory that others may use
 	}
 	d, err := root.Open(".")
 	if err != nil {
@@ -585,7 +583,7 @@ func writeFiles(files stateFiles, data map[string][]byte) error {
 
 // renameIn gives a finished temporary file its final name. It is a variable
 // so that a test can look at the file at the moment it gets that name.
-var renameIn = (*os.Root).Rename
+var renameIn = func(s stateFiles, from, to string) error { return s.Dir.Rename(from, to) }
 
 // handOver looks for the owner of the open directory. It is a variable so that
 // a test can have it fail.
@@ -596,39 +594,30 @@ var handOver = statedir.New
 // nothing; a test sets it to swap the directory's path at that moment.
 var opened = func(*os.Root) {}
 
-// Load reads the identity in dir. On systems with POSIX permissions it
-// refuses an identity.pem that other users can read or write, and a state
-// directory, ca.pem, scope-keys.json or identity.json that other users can
-// write or that another non-root user owns (checkPerm): each of them decides
-// whom the collector trusts.
-func Load(dir string) (*Store, error) {
-	idPath := filepath.Join(dir, identityFile)
-	st, err := os.Stat(idPath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, noIdentity(dir)
-		}
-		return nil, err
-	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&denyOthersAny != 0 {
-		return nil, fmt.Errorf("%s is accessible by other users (mode %v); it must be 0600", idPath, st.Mode().Perm())
-	}
-	if err := checkPerm(idPath, denyOthersAny); err != nil {
-		return nil, err
-	}
-	if err := checkPerm(dir, denyOthersWrite); err != nil {
-		return nil, err
-	}
-	for _, name := range []string{caFile, scopeKeysFile, metaFile} {
-		if err := checkPerm(filepath.Join(dir, name), denyOthersWrite); err != nil {
-			return nil, err
-		}
-	}
-	return parse(dir, func(name string) ([]byte, error) { return os.ReadFile(filepath.Clean(filepath.Join(dir, name))) })
+func notEnrolled(dir string) error {
+	return fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
 }
 
-func noIdentity(dir string) error {
-	return fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
+// reading is called by Load before it reads each file. It does nothing; a test
+// sets it to change the directory at that moment.
+var reading = func(string) {}
+
+// Load reads the identity in dir. It refuses an identity.pem that other users
+// can read or write, and a state directory, ca.pem, scope-keys.json or
+// identity.json that other users can write or that another user than root owns
+// (openToLoad): each of them decides whom the collector trusts. On Windows
+// others may not read any of them either.
+func Load(dir string) (*Store, error) {
+	open, done, err := openToLoad(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	read := func(name string) ([]byte, error) {
+		reading(name)
+		return open(name)
+	}
+	return parse(dir, read)
 }
 
 // parse makes the Store of dir from its files, which read returns by name.
@@ -638,6 +627,9 @@ func parse(dir string, read func(name string) ([]byte, error)) (*Store, error) {
 	// old certificate, which Reload does not take, never the new one with an
 	// old file.
 	raw, err := read(identityFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, notEnrolled(dir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -728,7 +720,7 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if err := keysPinned(cred.ScopeSigningKeys, s.ScopeKeys()); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(s.dir)
+	root, err := statedir.OpenRoot(s.dir, false)
 	if err != nil {
 		return fmt.Errorf("state directory: %w", err)
 	}

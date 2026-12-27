@@ -117,7 +117,11 @@ func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, end...)
 	defer signal.Stop(sig)
-	restore, err := hideInput(f)
+	// Ctrl-Z as well, but only at a terminal: Go cannot give it back its
+	// default action, and a command that reads a pipe keeps that.
+	stop := make(chan os.Signal, 1)
+	defer signal.Stop(stop)
+	restore, err := hideInput(f, func() { signal.Notify(stop, stopSignal) })
 	if err != nil {
 		return "", errShown(err)
 	}
@@ -127,9 +131,6 @@ func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
 	}
 	defer fmt.Fprintln(stderr)
 	defer func() { restore() }()
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, stopSignal)
-	defer signal.Stop(stop)
 	fmt.Fprintf(stderr, "%s (not shown): ", what)
 	type answer struct {
 		line string
@@ -152,7 +153,7 @@ func readValue(stdin io.Reader, stderr io.Writer, what string) (string, error) {
 		case <-stop:
 			restore()
 			suspend()
-			hidden, err := hideInput(f)
+			hidden, err := hideInput(f, func() {})
 			if err != nil {
 				return "", errShown(err)
 			}

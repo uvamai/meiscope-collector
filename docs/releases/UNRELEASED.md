@@ -41,8 +41,9 @@ This file is renamed to the version at its release.
   such as Btrfs and ZFS, where sending goes on when there is space
   (docs/adapters.md, "When the disk is nearly full"). The buffer directory has a
   new small file `reserve`.
-- The service keeps a file `renewal.reserve` of 1 MiB in the state directory, so
-  that a full disk does not stop the renewal of its certificate.
+- The service keeps a file `renewal.reserve` of 1 MiB, or less when there is no
+  room for more (at least 384 KiB), in the state directory, so that a full disk
+  does not stop the renewal of its certificate.
 - The credential file no longer needs a setting: without one it is
   `credentials.age` in the state directory, with its key `credentials-key.txt`
   beside it. `credential set` and `credential delete` print the file they

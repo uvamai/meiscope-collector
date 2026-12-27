@@ -4,49 +4,164 @@ package statedir
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/winsec"
 )
 
 const nonblock = 0
 
-// posix is empty on Windows, which has no POSIX owners.
-type posix struct{}
+// posix holds on Windows what package winsec says about the directory.
+type posix struct{ place *winsec.Place }
 
-// inspect sets nothing yet: no directory is strict on Windows.
-func (posix) inspect() error { return nil }
+// refusal is a refusal of package winsec, which is an ErrRefused here too.
+type refusal struct{ error }
 
-func (d *Dir) mayUse(*os.File, use) (why string, err error) { return "", nil }
+func (r refusal) Unwrap() error        { return r.error }
+func (r refusal) Is(target error) bool { return target == ErrRefused }
 
-func links(*os.File) (uint64, error) { return 1, nil }
-
-func (d *Dir) exchanged(*os.File, string) (bool, error) { return false, nil }
-
-func (d *Dir) makeFile(name string, flag int, perm fs.FileMode) (*os.File, error) {
-	f, err := d.root.OpenFile(name, flag, perm)
-	if err != nil {
-		return nil, err
+func ours(err error) error {
+	if errors.Is(err, winsec.ErrRefused) {
+		return refusal{err}
 	}
-	return f, f.Chmod(perm)
+	return err
 }
 
-func (d *Dir) makeDir(name string, perm fs.FileMode) error { return d.root.Mkdir(name, perm) }
+// inspect finds out whose directory it is. All of its files are checked,
+// whoever runs the program.
+func (d *Dir) inspect() error {
+	p, err := winsec.In(d.root)
+	d.place, d.strict = p, true
+	return ours(err)
+}
+
+func (d *Dir) mayUse(f *os.File, _ use) (why string, err error) {
+	return "", ours(d.place.Check(f, d.setup))
+}
+
+// links: mayUse has refused a file with a second name.
+func links(*os.File) (uint64, error) { return 1, nil }
+
+// exchanged: Windows gives the service no second name for a file that it may
+// not write, and it cannot remove one either.
+func (d *Dir) exchanged(*os.File, string) (bool, error) { return false, nil }
+
+func (d *Dir) makeFile(name string, _ int, _ fs.FileMode) (*os.File, error) {
+	f, err := d.place.Create(name, d.setup)
+	return f, ours(err)
+}
+
+func (d *Dir) makeDir(name string, perm fs.FileMode) error {
+	if d.place.State() {
+		return d.refuse(name, "no directory is made here")
+	}
+	return d.root.Mkdir(name, perm)
+}
+
+func (d *Dir) link(from, to string) error {
+	return ours(fsutil.WhileInUse(func() error { return d.place.RenameNew(from, to) }))
+}
+
+func plainName(name string) bool { return winsec.PlainName(name) }
 
 // syncRoot does nothing: Windows cannot sync a directory.
 func syncRoot(*os.Root) error { return nil }
 
-// OpenRoot opens the directory path; with create it makes what is missing.
+// KeptFile is in every state directory. The service cannot remove it, and
+// Windows makes a junction only of an empty directory.
+const KeptFile = "do-not-delete.txt"
+
+// OpenRoot opens the directory path, but never through a link; with create it
+// makes what is missing. An administrator makes the state directory of the
+// service below one that the service only reads.
 func OpenRoot(path string, create bool) (*os.Root, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
 	if create {
-		if err := fsutil.MkdirAll(fsutil.OS{}, path, 0o700); err != nil {
-			return nil, err
+		if err := makeMissing(path); err != nil {
+			return nil, ours(err)
 		}
 	}
-	return os.OpenRoot(path)
+	root, err := winsec.OpenDir(path)
+	if err != nil {
+		return nil, ours(err)
+	}
+	if create {
+		if err := keep(root); err != nil {
+			_ = root.Close()
+			return nil, ours(err)
+		}
+	}
+	return root, nil
+}
+
+func makeMissing(path string) error {
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // the directory that a setting names
+		return err // what is there is checked when it is opened
+	}
+	above, err := winsec.OpenRoot(filepath.Dir(path), winsec.ServiceReads)
+	if err == nil {
+		_ = above.Close()
+	}
+	if err == nil || !winsec.OwnDirectories {
+		return winsec.MakeDir(path, winsec.ServiceWrites)
+	}
+	return fsutil.MkdirAll(fsutil.OS{}, path, 0o700)
+}
+
+// keep makes KeptFile in a state directory if it is missing.
+func keep(root *os.Root) error {
+	d, err := New(root)
+	if err != nil || !d.place.State() {
+		return err
+	}
+	d = d.ForSetup()
+	if _, _, err := d.Read(KeptFile, MaxSetup); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := d.place.Create(KeptFile, true)
+	if errors.Is(err, fs.ErrExist) || errors.Is(err, winsec.ErrNeedsAdmin) {
+		return nil // the service goes on without it
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("The collector needs this file. It keeps this directory from being replaced.\r\n")
+	return errors.Join(err, f.Close())
+}
+
+// ReadFile returns the content of the file path, which a person or a setting
+// names, and its mode. The file has at most limit bytes. Only the system,
+// administrators and the user who runs the command may be able to change it.
+// No link is followed. Errors name the file and what is wrong, never any of
+// the content.
+func ReadFile(path string, limit int64) ([]byte, fs.FileMode, error) {
+	f, err := winsec.OpenTrusted(path)
+	if err != nil {
+		return nil, 0, ours(err)
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if int64(len(b)) > limit {
+		return nil, 0, fmt.Errorf("%s: %w: more than %d KiB", path, ErrTooLarge, limit>>10)
+	}
+	return b, st.Mode(), nil
 }
 
 // The standard library has no call for it. kernel32 is always loaded from the

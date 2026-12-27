@@ -16,6 +16,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
@@ -53,7 +54,7 @@ const (
 var ErrNoFile = errors.New("the credential file does not exist")
 
 // ErrIdentityPermissions is returned for an identity file others can read.
-var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (chmod 600)")
+var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (" + advice.FileRights(runtime.GOOS, "chmod 600") + ")")
 
 var errNotDecrypted = errors.New(`credential file cannot be decrypted with the identity file. Put both files back from the same backup, or start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault`)
 
@@ -157,7 +158,10 @@ func openBeside(path string, create bool) (*statedir.Dir, string, error) {
 		open = statedir.Create
 	}
 	d, err := open(filepath.Dir(path))
-	return d, filepath.Base(path), err
+	if err != nil {
+		return nil, "", err
+	}
+	return d.ForSetup(), filepath.Base(path), nil
 }
 
 func readFile(path string) ([]byte, fs.FileMode, error) {
@@ -177,6 +181,7 @@ func (f FileSource) identities() ([]age.Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
 	}
+	// On Windows statedir has judged the access list, and the mode says nothing.
 	if runtime.GOOS != "windows" && mode.Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("credential identity %s: %w", f.IdentityPath, ErrIdentityPermissions)
 	}

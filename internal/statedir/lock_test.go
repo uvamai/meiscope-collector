@@ -3,8 +3,12 @@ package statedir
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -93,4 +97,53 @@ func TestTheServiceTakesNoLaterLock(t *testing.T) {
 		must(t, l.Unlock())
 	}
 	must(t, data.Unlock(), mode.Unlock())
+}
+
+// TestALockThatWasRemoved: whoever waited for the removed file must not get a
+// lock that nobody else sees.
+func TestALockThatWasRemoved(t *testing.T) {
+	d, dir := openTest(t)
+	f, err := d.openLock("x.lock")
+	must(t, err, os.Remove(filepath.Join(dir, "x.lock")))
+	defer func() { _ = f.Close() }()
+	if again, err := d.check(f, "x.lock", useLock); err != nil || !again {
+		t.Errorf("removed: %v, %v", again, err)
+	}
+	l, err := d.Lock(context.Background(), "x.lock", Exclusive, 0)
+	must(t, err)
+	defer func() { _ = l.Unlock() }()
+	if again, err := d.check(f, "x.lock", useLock); err != nil || !again {
+		t.Errorf("made anew: %v, %v", again, err)
+	}
+}
+
+// TestALockRemovedByItsHolder: one that opened the file before it was removed
+// gets the lock on it afterwards, and must not take that for the lock of the
+// file that has the name by then.
+func TestALockRemovedByItsHolder(t *testing.T) {
+	d, dir := openTest(t)
+	var holders, both atomic.Int32
+	var wg sync.WaitGroup
+	end := time.Now().Add(2 * time.Second)
+	for range 8 {
+		wg.Go(func() {
+			for time.Now().Before(end) {
+				l, err := d.Lock(context.Background(), "x.lock", Exclusive, 0)
+				if err != nil {
+					continue // taken, or changing all the time
+				}
+				if holders.Add(1) > 1 {
+					both.Add(1)
+				}
+				time.Sleep(10 * time.Microsecond)
+				holders.Add(-1)
+				_ = os.Remove(filepath.Join(dir, "x.lock"))
+				_ = l.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if n := both.Load(); n != 0 {
+		t.Errorf("two holders at the same time, %d times", n)
+	}
 }

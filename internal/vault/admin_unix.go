@@ -9,7 +9,26 @@ import (
 	"syscall"
 )
 
-const nonblock = syscall.O_NONBLOCK
+// openAdmin opens a regular file that only root and the user who runs the
+// command can change.
+func openAdmin(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // a file the admin names
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err == nil && !st.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err == nil {
+		err = onlyAdmin(path, st)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
 
 // onlyAdmin refuses a file that somebody other than root or the user who runs
 // the command can change.

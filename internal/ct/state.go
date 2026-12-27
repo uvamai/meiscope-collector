@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 )
 
 // seenRetention is how long a fingerprint stays in the dedupe set: longer
@@ -73,7 +75,7 @@ func NewState() *State {
 // LoadState reads a state file; a missing file is an empty state.
 func LoadState(path string) (*State, error) {
 	st := NewState()
-	b, err := os.ReadFile(filepath.Clean(path))
+	b, err := fsutil.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return st, nil // of no epoch: nothing was submitted
 	}
@@ -142,7 +144,7 @@ func (s *State) Save(path string) error {
 		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("write CT state: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := (fsutil.OS{}).Rename(tmp.Name(), path); err != nil {
 		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("write CT state: %w", err)
 	}
