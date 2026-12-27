@@ -33,8 +33,7 @@ cosign verify-blob \
 gh attestation verify meiscope-collector_linux_amd64 --repo uvamai/meiscope-collector
 ```
 
-The Windows binary is not yet Authenticode-signed; that step is enabled once
-the code-signing certificate exists.
+Windows files are released only with an Authenticode signature.
 
 ## Design commitments
 

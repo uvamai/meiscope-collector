@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -253,8 +254,12 @@ func TestHeldObservationsDoNotBlockTheBuffer(t *testing.T) {
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			_ = b.Close()
 			before := s.core.Requests(submit.ObservationsPath)
+			err = adapterCmd(context.Background(), []string{"run", "--config", s.cfg}, io.Discard, io.Discard, s.env, s.deps)
+			if err == nil || !strings.Contains(err.Error(), "is in use by the collector service or another command") || s.core.Requests(submit.ObservationsPath) != before {
+				t.Fatalf("while another one has the buffer: %v", err)
+			}
+			_ = b.Close()
 			s.core.FailNext(submit.ObservationsPath, status)
 			var out, errb bytes.Buffer
 			err = adapterCmd(context.Background(), []string{"run", "--config", s.cfg}, &out, &errb, s.env, s.deps)

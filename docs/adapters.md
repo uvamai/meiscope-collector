@@ -254,9 +254,15 @@ identical, and the core counts them as duplicates (same target, method and
   warning, until it is set to the same directory again.
 - Version 0.4 and older do not know these files and ignore them. What waits is
   not sent until this version runs again.
-- Only one process may use the buffer directory at a time. Nothing enforces that
-  yet: do not start a second `adapter run` with the same directory while one is
-  running.
+- Only one process can use the buffer directory at a time. A second
+  `adapter run` with the same directory stops at once with "in use by the
+  collector service or another command" and sends nothing. The lock is
+  the file `data.lock` in that directory. It stays there when nobody holds it,
+  and it is free again when the process ends, also after a crash. Remove a
+  lock file only while no collector process runs, and only if the collector
+  names it in an error. The directory must be on a local file system; network
+  file systems such as NFS or SMB are not supported. Version
+  0.4 and older do not know the lock, so do not run one beside this version.
 
 What stays with the adapter is only as safe as its source: keep the osquery logs
 and the log-push receiver's spool files until the switch is on, and expect

@@ -5,11 +5,13 @@ package statedir
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 )
@@ -17,6 +19,13 @@ import (
 const nonblock = syscall.O_NONBLOCK
 
 type owner struct{ uid, gid int }
+
+// posix is what only a POSIX system knows about a directory.
+type posix struct {
+	owner owner
+	// others: more users than its owner and root can change the directory.
+	others bool
+}
 
 func ownerOf(st fs.FileInfo) owner {
 	s, ok := st.Sys().(*syscall.Stat_t)
@@ -26,12 +35,142 @@ func ownerOf(st fs.FileInfo) owner {
 	return owner{int(s.Uid), int(s.Gid)}
 }
 
-func links(st fs.FileInfo) uint64 {
+// links returns how many names the open file has.
+func links(f *os.File) (uint64, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	n := nameCount(st)
+	if n == 0 {
+		return 0, errors.ErrUnsupported
+	}
+	return n, nil
+}
+
+// nameCount is 0 when the system does not say it, or no name is left.
+func nameCount(st fs.FileInfo) uint64 {
 	s, ok := st.Sys().(*syscall.Stat_t)
 	if !ok {
 		return 0
 	}
 	return uint64(s.Nlink) //nolint:unconvert // its type differs between the systems
+}
+
+// How long a change time has to be past before it proves anything: longer
+// than the steps in which the kernel, and in whole seconds some file systems,
+// count it.
+const (
+	settled       = 20 * time.Millisecond
+	settledCoarse = 2 * time.Second
+)
+
+// counted is called when the names of a file were counted; for tests.
+var counted = func() {}
+
+// exchanged reports whether the entry name may have been replaced while the
+// names of the open file f were counted. The count then left the entry out,
+// and the one name that remains is elsewhere. Only a file of the one user who
+// can change the directory needs no such look: that user has access to it
+// anyway.
+//
+// Each change of the count sets the change time of the file. So nothing was
+// added or removed if that time is still the same at the end, and if it was
+// not so new at the beginning that a later change could have got the same one.
+func (d *Dir) exchanged(f *os.File, name string) (bool, error) {
+	before, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !d.others && d.owner.uid != 0 && ownerOf(before).uid == d.owner.uid {
+		return false, nil
+	}
+	wait := settled
+	if changed(before).Nanosecond() == 0 {
+		wait = settledCoarse
+	}
+	if age := time.Since(changed(before)); age.Abs() < wait {
+		time.Sleep(wait - max(age, 0))
+		return true, nil
+	}
+	if n, err := links(f); err != nil || n != 1 {
+		return true, err
+	}
+	counted()
+	// A rename lowers the count before the entry changes. Reading the
+	// directory waits until one that has begun is complete.
+	here, err := d.root.Open(".")
+	if err != nil {
+		return false, err
+	}
+	_, err = here.Readdirnames(1)
+	_ = here.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	at, err := d.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !os.SameFile(at, before) || !changed(at).Equal(changed(before)), nil
+}
+
+// inspect looks at the open directory and sets what Dir says about it.
+func (d *Dir) inspect() error {
+	st, err := d.root.Stat(".")
+	if err != nil {
+		return err
+	}
+	d.owner = ownerOf(st)
+	d.give, d.strict = shared(st)
+	d.others = st.Mode().Perm()&0o022 != 0
+	return nil
+}
+
+// mayUse says why the open file must not be used in a strict directory, or
+// nothing. The file belongs to the owner of the directory; one that is only
+// read may be root's.
+func (d *Dir) mayUse(f *os.File, u use) (why string, err error) {
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if o := ownerOf(st); o.uid != d.owner.uid && (u != useRead || o.uid != 0) {
+		return fmt.Sprintf("it belongs to uid %d, not to the owner of the directory (uid %d)", o.uid, d.owner.uid), nil
+	}
+	if u == useWrite && d.owner.uid == 0 {
+		return "other users can change the directory", nil
+	}
+	return "", nil
+}
+
+// makeFile makes a new file with its final owner and rights. With an error it
+// returns the file as well if one was made; the caller removes it.
+func (d *Dir) makeFile(name string, flag int, perm fs.FileMode) (*os.File, error) {
+	f, err := d.root.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(perm); err != nil { // whatever the umask is
+		return f, err
+	}
+	if d.give {
+		if err := d.owner.take(f); err != nil {
+			return f, fmt.Errorf("%w of %s: %w", ErrHandOver, d.root.Name(), err)
+		}
+	}
+	return f, nil
+}
+
+// makeDir makes a directory. One cannot be handed over as safely as a file.
+func (d *Dir) makeDir(name string, perm fs.FileMode) error {
+	if d.strict {
+		return d.refuse(name, "the owner of the directory has to make it")
+	}
+	return d.root.Mkdir(name, perm)
 }
 
 func (o owner) take(f *os.File) error { return f.Chown(o.uid, o.gid) }
@@ -147,7 +286,9 @@ func OpenRoot(path string, create bool) (*os.Root, error) {
 		if err != nil {
 			return fail(err)
 		}
-		safe = safe && (onlyRoot(here) || sticky && ownerOf(st).uid == 0)
+		// Others can also give a link of root a second name there, but cannot
+		// remove that again, so it shows in the count.
+		safe = safe && (onlyRoot(here) || sticky && ownerOf(st).uid == 0 && (st.Mode()&fs.ModeSymlink == 0 || nameCount(st) == 1))
 		if st.Mode()&fs.ModeSymlink != 0 {
 			if !safe {
 				return fail(refuse(at, name, "it is a link that another user can change"))

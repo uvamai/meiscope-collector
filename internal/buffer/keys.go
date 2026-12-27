@@ -200,8 +200,8 @@ func (b *Buffer) newKey() error {
 }
 
 // Rekey encrypts everything in the buffer with a new key and deletes the old
-// one. When it fails after the new key was made, the buffer is closed: Open
-// finishes the change, and until then nothing can be sent.
+// one. When it fails after the new key was made, nothing more can be sent or
+// written: after Close, Open finishes the change.
 func (b *Buffer) Rekey() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -216,7 +216,7 @@ func (b *Buffer) Rekey() error {
 	}
 	if err := b.rewrite(); err != nil {
 		b.closed = true // what is on disk may be further than what is in memory
-		return fmt.Errorf("buffer key change not finished, open the buffer again: %w", err)
+		return fmt.Errorf("buffer key change not finished, close the buffer and open it again: %w", err)
 	}
 	return nil
 }

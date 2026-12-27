@@ -187,9 +187,9 @@ func HashPath(key []byte, host, path string) (string, error) {
 }
 
 // MaskStore replaces every part of a slash-separated store locator on host
-// that is neither a known word nor hashed already by its s1 form. host is the
-// clear host; it is looked at only when a part has to be hashed, so masking a
-// masked locator again changes nothing.
+// that is not a known word by its s1 form. host is the clear host. A part
+// that looks like a hash is hashed as any other: beside a clear host it is a
+// name somebody chose. Do not mask a locator twice; see StoreMasked.
 func MaskStore(key []byte, host, store string) (string, error) {
 	if len(key) < MinKeyBytes {
 		return "", ErrShortKey
@@ -199,7 +199,7 @@ func MaskStore(key []byte, host, store string) (string, error) {
 	}
 	parts := strings.Split(store, "/")
 	for i, part := range parts {
-		if storePartMasked(part) {
+		if storeWord(part) {
 			continue
 		}
 		if err := CheckHost(host); err != nil {
@@ -215,19 +215,20 @@ func MaskStore(key []byte, host, store string) (string, error) {
 }
 
 // StoreMasked reports whether every part of a store locator is a known word
-// or a hash.
+// or a hash, and the locator keeps to its limit.
 func StoreMasked(store string) bool {
+	if len(store) > maxStore {
+		return false
+	}
 	for part := range strings.SplitSeq(store, "/") {
-		if !storePartMasked(part) {
+		if !storeWord(part) && !IsForm(StorePrefix, part) {
 			return false
 		}
 	}
 	return true
 }
 
-func storePartMasked(part string) bool {
-	return slices.Contains(clearStoreParts, strings.ToLower(part)) || IsForm(StorePrefix, part)
-}
+func storeWord(part string) bool { return slices.Contains(clearStoreParts, strings.ToLower(part)) }
 
 // IsHashed reports whether s is a hashed host. The form does not show which
 // key was used.

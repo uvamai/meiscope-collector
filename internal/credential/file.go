@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"time"
 
 	"filippo.io/age"
 
@@ -135,11 +134,11 @@ func (f FileSource) Refs() ([]string, error) {
 }
 
 // LockFile is the lock under which the credential file beside it is changed.
-const LockFile = "credentials.lock"
+const LockFile = statedir.CredentialsLock
 
 const (
-	lockWait = 10 * time.Second
-	maxFile  = 1 << 20
+	lockWait = statedir.LockWait
+	maxFile  = statedir.MaxSetup
 )
 
 // openBeside opens the directory path is in and returns it with the name path
