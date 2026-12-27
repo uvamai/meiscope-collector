@@ -74,7 +74,7 @@ func run() error {
 		if i%of != shard {
 			continue
 		}
-		if err := os.WriteFile(file, []byte(strings.Replace(text, m.from, m.to, 1)), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(strings.Replace(text, m.from, m.to, 1)), 0o600); err != nil { //nolint:gosec // the file named above
 			return err
 		}
 		out, err := exec.Command("go", "test", "-count=1", "-failfast", "-vet=off", "./internal/winsec").CombinedOutput()
