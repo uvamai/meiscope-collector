@@ -826,6 +826,16 @@ copy-on-write file system does not free it at once, the present certificate stay
 in use and the renewal is tried again. Do not delete the file; if it cannot be
 written, the service logs that once and tries again within an hour.
 
+On Windows a power loss within seconds can take back a file that was just written.
+There the service first saves a renewed certificate, with its private key, as
+`renewal.pending` in the state directory and goes on with the present one. It uses
+the new one 30 seconds after Windows has confirmed that the file is on the disk, and
+removes the file 30 seconds later. Without that confirmation it tries again every 30
+seconds, for at most 12 hours. Do not delete the file: it can hold the only key that
+the core accepts. When the service starts and finds it, it calls the core only after
+30 seconds. A file that cannot be read becomes `renewal.damaged`, and the log says
+so; the next renewal removes it.
+
 ## Proxy
 
 `HTTPS_PROXY`/`NO_PROXY` are honoured; `MEISCOPE_PROXY_URL` (an http or https
