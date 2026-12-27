@@ -4,25 +4,32 @@
 //
 //	go run ./scripts/skipcheck -list FILE -- [go test arguments ...]
 //
-// It prints the output of what failed and the numbers of all tests. A line of
-// the list is a package, relative to the module, a test and the reason:
+// It prints the output of what failed, the reason that each skipped test gave,
+// and the numbers of all tests. A line of the list is a package, relative to
+// the module, a test and the reason:
 //
 //	internal/egress TestSquidProxy # needs Docker
 //
-// A test that a build constraint leaves out is not skipped: go test does not
-// know it. Such a test is neither counted nor reported.
+// go test does not know a test whose file a build constraint leaves out. The
+// list therefore also names each test file that is built on Linux and not
+// here, and skipcheck fails when that part is not exact either:
+//
+//	internal/statedir unix_test.go # owners and modes
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -48,6 +55,10 @@ func run(list string, args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", list, err)
 	}
+	left, err := leftOut(args)
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command("go", append([]string{"test", "-json"}, args...)...) //nolint:gosec // the arguments of the caller
 	cmd.Stderr = os.Stderr
 	events, err := cmd.StdoutPipe()
@@ -61,7 +72,67 @@ func run(list string, args []string, out io.Writer) error {
 	if readErr != nil {
 		_, _ = io.Copy(io.Discard, events) // so that go test can end
 	}
+	res.leftOut = left
 	return errors.Join(readErr, res.judge(allowed, out), cmd.Wait())
+}
+
+// leftOut returns the test files that are built on Linux and not here, by
+// "package file", with the number of tests in each.
+func leftOut(args []string) (map[string]int, error) {
+	list := []string{"list", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles"}
+	for _, a := range args {
+		if strings.HasPrefix(a, "-tags=") || !strings.HasPrefix(a, "-") {
+			list = append(list, a)
+		}
+	}
+	here, err := testFiles(list)
+	if err != nil {
+		return nil, err
+	}
+	linux, err := testFiles(list, "GOOS=linux", "CGO_ENABLED=0")
+	if err != nil {
+		return nil, err
+	}
+	left := map[string]int{}
+	for name, path := range linux {
+		if here[name] != "" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			return nil, err
+		}
+		left[name] = len(testFunc.FindAll(b, -1))
+	}
+	return left, nil
+}
+
+var testFunc = regexp.MustCompile(`(?m)^func (Test|Fuzz|Example)[^a-z]`)
+
+// testFiles returns the paths of the test files by "package file".
+func testFiles(list []string, env ...string) (map[string]string, error) {
+	cmd := exec.Command("go", list...) //nolint:gosec // the arguments of the caller
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list: %w", err)
+	}
+	files := map[string]string{}
+	for dec := json.NewDecoder(bytes.NewReader(b)); ; {
+		var p struct {
+			ImportPath, Dir           string
+			TestGoFiles, XTestGoFiles []string
+		}
+		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+			return files, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("read the output of go list: %w", err)
+		}
+		for _, f := range slices.Concat(p.TestGoFiles, p.XTestGoFiles) {
+			files[strings.TrimPrefix(p.ImportPath, module)+" "+f] = filepath.Join(p.Dir, f)
+		}
+	}
 }
 
 // readList returns the reasons by "package test".
@@ -77,7 +148,7 @@ func readList(r io.Reader) (map[string]string, error) {
 		name := strings.Fields(entry)
 		reason = strings.TrimSpace(reason)
 		if len(name) != 2 || reason == "" {
-			return nil, fmt.Errorf("line %d is not \"package test # reason\"", n)
+			return nil, fmt.Errorf("line %d is not \"package test # reason\" or \"package file # reason\"", n)
 		}
 		key := name[0] + " " + name[1]
 		if _, ok := allowed[key]; ok {
@@ -97,10 +168,12 @@ type result struct {
 	passed  int
 	failed  []string
 	skipped []string
+	leftOut map[string]int // test files not built here, with their tests
 }
 
 // read takes the events and prints the output of each test and package that
-// failed.
+// failed, and of each test that was skipped. When a package fails, it also
+// prints the tests without a result: the process ended while they ran.
 func read(r io.Reader, out io.Writer) (result, error) {
 	var res result
 	text := map[string]*strings.Builder{}
@@ -122,6 +195,17 @@ func read(r io.Reader, out io.Writer) (result, error) {
 			}
 			_, _ = text[name].WriteString(e.Output)
 		case "pass", "skip", "fail":
+			if e.Action == "fail" && e.Test == "" {
+				for _, open := range slices.Sorted(maps.Keys(text)) {
+					if strings.HasPrefix(open, name+" ") {
+						fmt.Fprintf(out, "=== %s (no result)\n%s\n", open, text[open])
+						delete(text, open)
+					}
+				}
+			}
+			if e.Action == "skip" && e.Test != "" {
+				fmt.Fprintf(out, "skipped: %s: %s\n", name, reason(text[name]))
+			}
 			if e.Action == "fail" {
 				res.failed = append(res.failed, name)
 				if b := text[name]; b != nil {
@@ -140,6 +224,20 @@ func read(r io.Reader, out io.Writer) (result, error) {
 	}
 }
 
+// reason is what a skipped test printed, without the lines of go test.
+func reason(b *strings.Builder) string {
+	if b == nil {
+		return "no reason given"
+	}
+	var said []string
+	for line := range strings.Lines(b.String()) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "=== ") && !strings.HasPrefix(line, "--- ") {
+			said = append(said, line)
+		}
+	}
+	return strings.Join(said, " ")
+}
+
 // judge compares what happened with the list.
 func (r result) judge(allowed map[string]string, out io.Writer) error {
 	var errs []error
@@ -152,8 +250,17 @@ func (r result) judge(allowed map[string]string, out io.Writer) error {
 		}
 	}
 	for name := range allowed {
-		if !slices.Contains(r.skipped, name) {
+		if _, left := r.leftOut[name]; strings.HasSuffix(name, ".go") && !left {
+			errs = append(errs, fmt.Errorf("in the list and not left out: %s", name))
+		} else if !left && !slices.Contains(r.skipped, name) {
 			errs = append(errs, fmt.Errorf("in the list and not skipped: %s", name))
+		}
+	}
+	tests := 0
+	for name, n := range r.leftOut {
+		tests += n
+		if _, ok := allowed[name]; !ok {
+			errs = append(errs, fmt.Errorf("not built here and not in the list: %s (%d tests)", name, n))
 		}
 	}
 	slices.SortStableFunc(errs, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })
@@ -161,5 +268,6 @@ func (r result) judge(allowed map[string]string, out io.Writer) error {
 		errs = append(errs, errors.New("no test passed"))
 	}
 	fmt.Fprintf(out, "%d tests passed, %d skipped, %d failures of tests and packages\n", r.passed, len(r.skipped), len(r.failed))
+	fmt.Fprintf(out, "NOT RUN: %d tests in %d files that are built on Linux and not here\n", tests, len(r.leftOut))
 	return errors.Join(errs...)
 }
