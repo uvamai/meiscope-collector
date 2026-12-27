@@ -276,6 +276,30 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer callers that are not on loopback |
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
 | `MEISCOPE_SCOPE_FILE`, `MEISCOPE_SCOPE_KEYS` | none | **must not be set** on an enrolled collector (configuration error) |
+| `MEISCOPE_INTERNAL_DENY` | none | addresses and blocks the collector never contacts, whatever a signed scope says ("A local deny list" below) |
+
+### A local deny list
+
+`MEISCOPE_INTERNAL_DENY` lists addresses and blocks the collector never
+contacts, on top of the link-local and cloud metadata addresses it always
+refuses. It applies to every scan, against the address each name resolves to
+and the one actually dialled, and wins over a signed scope. Any IPv4 or IPv6
+address is allowed in it, public ones too; a block is written as a CIDR such
+as `10.20.9.0/28`. The entries are separated by commas:
+
+```
+MEISCOPE_INTERNAL_DENY='10.20.7.14,10.20.9.0/28,2001:db8:5::/48'
+```
+
+A device that has several addresses is left alone only when every one of its
+addresses is listed, IPv6 too: the collector refuses a name when any of its
+addresses is on the list, and checks a name again at every scan. The setting
+is read when the collector starts; change it and restart the collector.
+
+An empty or missing setting means no extra rule. A line the collector cannot
+read — one entry that is not an address or a block, for example — stops all
+scanning: nothing is contacted, and the log names the line that is the
+problem.
 
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
