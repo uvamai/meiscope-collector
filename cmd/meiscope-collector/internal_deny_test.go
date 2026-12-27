@@ -2,17 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
+	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
 // TestInternalDenyUnreadableRefusesToScan: a deny line that cannot be read
@@ -110,5 +115,100 @@ func TestEnrolledInternalDenyUnreadableInMetadataOnlyMode(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "entry 2") || strings.Contains(log.String(), "not-an-address") {
 		t.Fatalf("metadata-only log does not name the bad entry without its content: %s", log.String())
+	}
+}
+
+// The deny setting must have an effect through each path that wires it into a
+// runner, and every entry of a list must count. Each test below lists a target
+// that is covered only by the SECOND entry of the deny list, so it fails both
+// when the setting is ignored and when only the first entry is read.
+
+// TestInternalDenyWiredThroughTheScopeFilePath: the setting reaches the runner
+// through newProbeSchedule, from the environment to zero connections.
+func TestInternalDenyWiredThroughTheScopeFilePath(t *testing.T) {
+	f := newProbeFixture(t)
+	f.writeScope(t, 1, nil)
+	s, err := newProbeSchedule(f.env(map[string]string{envInternalDeny: "203.0.113.0/24,127.0.0.1"}), inMode(privacy.Full()), nil, io.Discard, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tick(context.Background())
+	s.wg.Wait()
+	if f.conns.Load() != 0 {
+		t.Fatalf("%d connections to a denied target", f.conns.Load())
+	}
+}
+
+// TestInternalDenyWiredThroughTheSchedule: the deny argument of newSchedule
+// reaches the runner, to zero connections.
+func TestInternalDenyWiredThroughTheSchedule(t *testing.T) {
+	f := newProbeFixture(t)
+	f.writeScope(t, 1, nil)
+	d, err := probe.ParseDeny("203.0.113.0/24,127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := scope.LoadTracker("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSchedule(scopeFileSource(f.scopeFile), func() (scope.Keyring, error) { return loadKeyring(f.keysFile) }, tr, quietLog(), d)
+	s.submit = func(context.Context, []submit.Observation) error { return nil }
+	s.tick(context.Background())
+	s.wg.Wait()
+	if f.conns.Load() != 0 {
+		t.Fatalf("%d connections to a denied target", f.conns.Load())
+	}
+}
+
+// TestInternalDenyWiredThroughTheEnrolledPath: the setting reaches the runner
+// through newEnrolledRuntime, to zero connections.
+func TestInternalDenyWiredThroughTheEnrolledPath(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	f.env[envInternalDeny] = "203.0.113.0/24,127.0.0.1"
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var conns atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			_ = c.Close()
+		}
+	}()
+	now := clk.Now()
+	sc := scope.Scope{
+		ID: "scope-a", TenantID: "tenant-1", Version: 1,
+		Targets:       []scope.Target{{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Protocol: scope.ProtocolTLS}},
+		Policy:        scope.ScanPolicy{RatePer24: 5, Burst: 5, ConnectTimeoutSeconds: 2, CanaryPercent: 100},
+		Authorisation: scope.Authorisation{By: "owner@example.test", At: now.Add(-time.Hour), Document: "TEST-1"},
+		NotBefore:     now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+	}
+	payload, err := json.Marshal(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.core.SetScopes(payload)
+
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, quietLog(), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.loadMode(context.Background())
+	if err := rt.scopes.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rt.sched.tick(context.Background())
+	settle(t, rt.sched)
+	if conns.Load() != 0 {
+		t.Fatalf("%d connections to a denied target", conns.Load())
 	}
 }
