@@ -22,3 +22,5 @@ This file is renamed to the version at its release.
   of the service.
 - `credential list` prints a stored name that is not a valid credential name
   in quotes, with its control characters escaped.
+- A release has a Windows file only when the file is signed. Signing is not set
+  up yet, so this release has no Windows program.

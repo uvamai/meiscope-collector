@@ -1210,7 +1210,7 @@ func TestDirectoriesOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), b.Close()); err != nil {
 		t.Fatal(err)
 	}
 	main := filepath.Join(o.Dir, mainStream)
@@ -1261,6 +1261,9 @@ func TestDirectoriesOnDisk(t *testing.T) {
 	}
 	if b, err = Open(o); err != nil || b.Depth() != 3 {
 		t.Fatalf("afterwards: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

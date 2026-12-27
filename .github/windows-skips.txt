@@ -60,5 +60,7 @@ internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user
 internal/identity owner_unix_test.go # POSIX modes and owners, directories that are replaced
 internal/identity reload_unix_test.go # replaces files while they are read
+internal/statedir file_unix_test.go # POSIX owners and links, files that are replaced while they are read
+internal/statedir race_unix_test.go # POSIX users, files that are replaced while they are read
 internal/statedir unix_test.go # POSIX owners, modes and links, locks that are removed
 internal/vault source_unix_test.go # named pipes, POSIX modes and owners

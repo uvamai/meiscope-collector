@@ -49,6 +49,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -96,6 +97,9 @@ type Options struct {
 	MaxBytes int64 // of all streams together, in file size
 	Clock    clock.Clock
 	Log      *slog.Logger
+	// Lock is statedir.DataLock of another directory, which the caller holds
+	// and gives back after Close. Without it Open takes the one in Dir.
+	Lock *statedir.Lock
 
 	fs fsutil.FS // for tests; the real one by default
 }
@@ -124,9 +128,12 @@ type Buffer struct {
 	named   map[uint32]bool // numbers that segments name which no key opened
 	closed  bool
 	started bool
+	lock    *statedir.Lock // nil: the caller's, or given back
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
+// Until Close, or until the process ends, no other process can open it: Open
+// returns an error with statedir.ErrLocked at once.
 //
 // The buffer is opened by the service only, which owns the directory, so it
 // reads and writes through plain paths. A command that may run as root and
@@ -154,7 +161,8 @@ func Open(opts Options) (*Buffer, error) {
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	if opts.fs == nil {
+	testDisk := opts.fs != nil // no directory that could hold a lock
+	if !testDisk {
 		opts.fs = fsutil.OS{}
 	}
 	keys := map[uint32]key{}
@@ -180,10 +188,35 @@ func Open(opts Options) (*Buffer, error) {
 	if err := fsutil.MkdirAll(b.fs, opts.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("buffer dir: %w", err)
 	}
+	if opts.Lock == nil && !testDisk {
+		var err error
+		if b.lock, err = lockDir(opts.Dir); err != nil {
+			return nil, err
+		}
+	}
 	if err := b.start(); err != nil {
+		_ = b.Close()
 		return nil, fmt.Errorf("buffer: %w", err)
 	}
 	return b, nil
+}
+
+// lockDir takes the lock in dir. It is not in a directory that is ever
+// replaced or removed: that would leave two processes with a lock each.
+func lockDir(dir string) (*statedir.Lock, error) {
+	d, err := statedir.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("buffer dir: %w", err)
+	}
+	defer func() { _ = d.Close() }() // the lock stays
+	l, err := d.Lock(context.Background(), statedir.DataLock, statedir.Exclusive, 0)
+	if errors.Is(err, statedir.ErrLocked) {
+		return nil, fmt.Errorf("the buffer in %s is in use by the collector service or another command: %w", dir, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("buffer: %w", err)
+	}
+	return l, nil
 }
 
 // start takes over what is on disk. Until everything was looked at, nothing is
@@ -250,12 +283,19 @@ func (b *Buffer) stream(name string) *Stream {
 	return s
 }
 
-// Close ends the use of the buffer. No file is open between calls.
+// Close ends the use of the buffer and gives its lock back. From here on
+// nothing is written: another process may have the buffer. An answer of the
+// core that comes later is not noted, so those observations are sent again.
 func (b *Buffer) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
-	return nil
+	if b.lock == nil {
+		return nil
+	}
+	l := b.lock
+	b.lock = nil
+	return l.Unlock()
 }
 
 // Held returns the number of observations kept because the core has them
@@ -289,7 +329,7 @@ func (s *Stream) Corrupt() int {
 }
 
 // Files are the names a buffer with only the stream "main" uses in its
-// directory.
+// directory, beside its lock (statedir.DataLock).
 func Files() []string { return []string{mainStream, mainStream + heldSuffix, unreadableDir} }
 
 // Enqueue appends observations durably (written and synced) in order. It
@@ -450,6 +490,9 @@ func (s *Stream) flush(ctx context.Context, sub Submitter, batch int) (FlushResu
 func (s *Stream) acknowledge(seq uint64, damaged int) error {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if s.b.closed {
+		return errClosed
+	}
 	if seq <= s.acked {
 		return nil // expired meanwhile
 	}
