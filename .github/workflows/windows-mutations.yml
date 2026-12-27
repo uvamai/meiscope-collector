@@ -1,4 +1,4 @@
-# Tests of the tests of internal/winsec: each change of the code must turn a
+# Tests of the tests for Windows: each change of the code must turn a
 # test red. For a single run; this branch is not merged.
 name: windows-mutations
 
@@ -36,6 +36,6 @@ jobs:
         with:
           go-version: "1.27.5"
       - name: tests without a change
-        run: go test -count=1 ./internal/winsec
+        run: go test -count=1 ./internal/winsec ./internal/statedir ./internal/fsutil ./internal/credential ./internal/vault ./internal/identity
       - name: mutations
         run: go run ./scripts/winsecmut ${{ matrix.shard }} 4
