@@ -53,7 +53,8 @@ const (
 const (
 	allowEntry   = 0
 	denyEntry    = 1
-	inheritToAll = 0x3 // to files and directories
+	inheritToAll = 0x3  // to files and directories
+	inherited    = 0x10 // comes from the directory above
 )
 
 type entry struct {
@@ -122,7 +123,7 @@ func (o object) judge(r Rule, service string) error {
 	return nil
 }
 
-// wanted is the access list of what the collector makes.
+// wanted is the access list of what an administrator makes.
 func wanted(r Rule, dir bool, service string) []entry {
 	flags, mask := uint8(0), uint32(readExecute)
 	if dir {
@@ -148,9 +149,33 @@ func (o object) exact(r Rule, service string) error {
 	if !adminOwns(o.owner) {
 		return refuse("its owner is %s", o.owner)
 	}
-	want := wanted(r, o.dir, service)
-	if !o.protected || len(o.list) != len(want) {
-		return refuse("its access list is not the one that the collector sets")
+	if !o.protected {
+		return refuse("its access list can get more from the directory above")
+	}
+	return o.has(wanted(r, o.dir, service))
+}
+
+// ownFile reports whether the object is a file as the service makes it in a
+// directory of its own: it belongs to the service and has our list from that
+// directory. Without the entry for the owner the service could change it.
+func (o object) ownFile(service string) error {
+	if err := o.judge(ServiceWrites, service); err != nil {
+		return err
+	}
+	if o.dir || o.owner != service {
+		return refuse("it is not a file of the service")
+	}
+	want := wanted(ServiceWrites, false, service)
+	for i := range want {
+		want[i].flags = inherited
+	}
+	return o.has(want)
+}
+
+// has compares the access list, whatever its order.
+func (o object) has(want []entry) error {
+	if len(o.list) != len(want) {
+		return refuse("its access list has %d entries, not %d", len(o.list), len(want))
 	}
 	for _, e := range want {
 		if !slices.Contains(o.list, e) {

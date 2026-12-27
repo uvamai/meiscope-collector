@@ -8,6 +8,8 @@ import (
 const events = `{"Action":"start","Package":"github.com/uvamai/meiscope-collector/internal/a"}
 {"Action":"output","Package":"github.com/uvamai/meiscope-collector/internal/a","Test":"TestGood","Output":"quiet\n"}
 {"Action":"pass","Package":"github.com/uvamai/meiscope-collector/internal/a","Test":"TestGood"}
+{"Action":"output","Package":"github.com/uvamai/meiscope-collector/internal/a","Test":"TestLeft/out","Output":"=== RUN   TestLeft/out\n"}
+{"Action":"output","Package":"github.com/uvamai/meiscope-collector/internal/a","Test":"TestLeft/out","Output":"    a_test.go:7: needs a moon\n"}
 {"Action":"skip","Package":"github.com/uvamai/meiscope-collector/internal/a","Test":"TestLeft/out"}
 {"Action":"pass","Package":"github.com/uvamai/meiscope-collector/internal/a"}
 {"Action":"skip","Package":"github.com/uvamai/meiscope-collector/internal/none"}
@@ -21,10 +23,15 @@ const notBuilt = `{"ImportPath":"x","Action":"build-output","Output":"c.go:1: sy
 {"Action":"fail","Package":"github.com/uvamai/meiscope-collector/internal/c"}
 `
 
+const ended = `{"Action":"output","Package":"github.com/uvamai/meiscope-collector/internal/d","Test":"TestEnds","Output":"last words\n"}
+{"Action":"fail","Package":"github.com/uvamai/meiscope-collector/internal/d"}
+`
+
 func TestJudge(t *testing.T) {
 	const listed = "internal/a TestLeft/out # why\n"
 	for name, tc := range map[string]struct {
 		events, list string
+		left         map[string]int
 		want         []string // in the error; none: no error
 		printed      string
 	}{
@@ -34,6 +41,11 @@ func TestJudge(t *testing.T) {
 		"old entry":         {events: events, list: listed + "internal/a TestGood # why\n", want: []string{"in the list and not skipped: internal/a TestGood"}},
 		"failure":           {events: events + failure, list: listed, want: []string{"failed: internal/b TestBad"}, printed: "the reason"},
 		"not built":         {events: events + notBuilt, list: listed, want: []string{"failed: internal/c"}, printed: "syntax error"},
+		"reason":            {events: events, list: listed, printed: "skipped: internal/a TestLeft/out: a_test.go:7: needs a moon\n"},
+		"process ended":     {events: events + ended, list: listed, want: []string{"failed: internal/d"}, printed: "=== internal/d TestEnds (no result)\nlast words"},
+		"file left out":     {events: events, list: listed + "internal/a unix_test.go # why\n", left: map[string]int{"internal/a unix_test.go": 3}, printed: "NOT RUN: 3 tests in 1 files"},
+		"new file left out": {events: events, list: listed, left: map[string]int{"internal/a unix_test.go": 3}, want: []string{"not built here and not in the list: internal/a unix_test.go (3 tests)"}},
+		"file is built now": {events: events, list: listed + "internal/a unix_test.go # why\n", want: []string{"in the list and not left out: internal/a unix_test.go"}},
 		"nothing ran":       {want: []string{"no test passed"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -46,6 +58,7 @@ func TestJudge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			res.leftOut = tc.left
 			err = res.judge(allowed, &out)
 			if len(tc.want) == 0 && err != nil {
 				t.Errorf("error %v", err)
@@ -79,5 +92,20 @@ func TestReadList(t *testing.T) {
 		if _, err := readList(strings.NewReader(bad)); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestLeftOut(t *testing.T) {
+	t.Setenv("GOOS", "windows")
+	left, err := leftOut([]string{"-count=1", "-tags=", module + "internal/statedir"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := left["internal/statedir unix_test.go"]; len(left) != 1 || n == 0 {
+		t.Errorf("left out on Windows: %v", left)
+	}
+	t.Setenv("GOOS", "linux")
+	if left, err = leftOut([]string{module + "internal/statedir"}); err != nil || len(left) != 0 {
+		t.Errorf("left out on Linux: %v, %v", left, err)
 	}
 }

@@ -199,13 +199,19 @@ jobs:
         env:
           DATABASES: ${{ steps.analyze.outputs.db-locations }}
         run: |
-          unzip -Z1 "$(jq -r .go <<<"$DATABASES")/src.zip" > "$RUNNER_TEMP/analysed.txt"
-          git ls-files '*windows.go' > "$RUNNER_TEMP/windows.txt"
-          test -s "$RUNNER_TEMP/windows.txt"
+          unzip -Z1 "$(jq -r .go <<<"$DATABASES")/src.zip" | sed 's,^/,,' > "$RUNNER_TEMP/analysed.txt"
+          files() {
+            GOOS="$1" CGO_ENABLED=0 go list -f '{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}' ./... > "$RUNNER_TEMP/$1.all"
+            grep . "$RUNNER_TEMP/$1.all" | sort > "$RUNNER_TEMP/$1.txt"
+          }
+          files linux
+          files windows
+          comm -13 "$RUNNER_TEMP/linux.txt" "$RUNNER_TEMP/windows.txt" > "$RUNNER_TEMP/only.txt"
+          test -s "$RUNNER_TEMP/only.txt"
           while read -r file; do
-            grep -q "/$file\$" "$RUNNER_TEMP/analysed.txt" || { echo "::error::not analysed: $file"; exit 1; }
-            echo "analysed: $file"
-          done < "$RUNNER_TEMP/windows.txt"
+            grep -qxF "${file#/}" "$RUNNER_TEMP/analysed.txt" || { echo "::error::not analysed: $file"; exit 1; }
+            echo "analysed: ${file#"$PWD/"}"
+          done < "$RUNNER_TEMP/only.txt"
 
   build:
     needs: [lint, unit]
