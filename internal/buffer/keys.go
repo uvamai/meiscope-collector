@@ -442,11 +442,15 @@ func (b *Buffer) inForm(pt []byte) ([]byte, privacy.Counts, error) {
 	if err != nil {
 		return nil, counts, err
 	}
-	if len(obs) == 0 {
-		rec.Obs, rec.Dropped = submit.Observation{}, true
-	} else {
+	if len(obs) == 1 {
 		rec.Obs = obs[0]
+		out, err := json.Marshal(rec)
+		if err != nil || len(out) <= maxPlain {
+			return out, counts, err
+		}
+		counts = privacy.Counts{Dropped: map[privacy.Reason]int{privacy.TooLarge: 1}} // the next start would take it for damage
 	}
+	rec.Obs, rec.Dropped = submit.Observation{}, true
 	out, err := json.Marshal(rec)
 	return out, counts, err
 }

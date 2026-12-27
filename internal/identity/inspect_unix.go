@@ -5,9 +5,17 @@ package identity
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
+
+// readIdentityFile reads identity.pem for its mark. A command of root may do so
+// in the state directory of the service, under the rules of statedir.
+func readIdentityFile(dir string) ([]byte, error) {
+	b, _, err := statedir.ReadFile(filepath.Join(dir, identityFile), statedir.MaxSetup)
+	return b, err
+}
 
 func inspect(dir string) (*Store, error) {
 	if os.Geteuid() != 0 {

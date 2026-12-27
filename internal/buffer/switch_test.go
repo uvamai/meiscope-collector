@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -312,6 +313,56 @@ func TestSwitchDropsWhatHasNoForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(b, log.String())
+}
+
+// TestSwitchDropsWhatGetsTooLarge: a record of the largest size that gets longer
+// is dropped and counted, and the next start does not take it for damage.
+func TestSwitchDropsWhatGetsTooLarge(t *testing.T) {
+	needOwnKeys(t)
+	d, clk := powerloss.New(), newClock()
+	o := ownKeys(d, clk, &bytes.Buffer{})
+	o.MaxBytes = 64 << 20
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := whole(0, 3)
+	size := func(o submit.Observation) int {
+		pt, err := json.Marshal(record{At: clk.Now().UTC(), Obs: o})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(pt)
+	}
+	obs[1].Target = submit.Target{Kind: submit.KindHostPortSNI, Host: readable, Port: 443, SNI: readable}
+	obs[1].Method, obs[1].Outcome, obs[1].Adapter = submit.MethodProbe, submit.OutcomeCertSeen, nil
+	masked, _, err := theMode.Apply(obs[1:2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	grows := size(masked[0]) - size(obs[1])
+	n := (maxPlain + 16 - grows - size(obs[1]) - len(`,"served_chain":[""]`)) / 4 * 3
+	leaf := make([]byte, n)                           // one DER sequence
+	binary.BigEndian.PutUint32(leaf[1:], uint32(n-5)) //nolint:gosec // less than 16 MiB
+	leaf[0], leaf[1] = 0x30, 0x83
+	obs[1].ServedChain = [][]byte{leaf}
+	if n := size(obs[1]); n > maxPlain || n+grows <= maxPlain || n+grows > maxRecord {
+		t.Fatalf("%d bytes and %d more, at most %d", n, grows, maxPlain)
+	}
+	if err := b.Enqueue(ctx, obs); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	o.Policy = theMode
+	o.Log = slog.New(slog.NewTextHandler(&log, nil))
+	for range 2 {
+		if b, err := Open(o); err != nil || b.Depth() != 2 || b.Corrupt() != 0 {
+			t.Fatalf("%v, depth %d, corrupt %d", err, b.Depth(), b.Corrupt())
+		}
+	}
+	if s := log.String(); strings.Count(s, "not_sent.dropped."+string(privacy.TooLarge)+"=1") != 1 || strings.Contains(s, "level=ERROR") {
+		t.Errorf("log: %s", s)
+	}
 }
 
 // TestSwitchWithoutRoom: Open fails, so nothing can be sent, and goes on when

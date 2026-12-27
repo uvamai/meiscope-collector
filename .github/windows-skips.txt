@@ -47,6 +47,7 @@ internal/buffer TestNothingUnreadableIsKeptInTheMode # needs own keys
 internal/buffer TestSwitch # needs own keys
 internal/buffer TestSwitchAndAnotherMode # needs own keys
 internal/buffer TestSwitchDropsWhatHasNoForm # needs own keys
+internal/buffer TestSwitchDropsWhatGetsTooLarge # needs own keys
 internal/buffer TestSwitchOfAnEmptyBuffer # needs own keys
 internal/buffer TestSwitchWithoutRoom # needs own keys
 internal/buffer TestUnreadableKeyIsNotLost # needs own keys

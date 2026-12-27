@@ -6,11 +6,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"time"
-
-	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // Mark in identity.pem says that this collector is set up for metadata-only
@@ -46,7 +43,7 @@ func ReadMark(dir string) (m Mark, marked bool, err error) {
 }
 
 func readMarkBlock(dir string) ([]byte, error) {
-	raw, _, err := statedir.ReadFile(filepath.Join(dir, identityFile), statedir.MaxSetup)
+	raw, err := readIdentityFile(dir)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", identityFile, err)
 	}

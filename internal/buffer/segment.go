@@ -52,6 +52,7 @@ const (
 	headerSize    = fieldsSize + nonceSize + tagSize + 4
 	frameSize     = 8
 	recordExtra   = frameSize + nonceSize + tagSize
+	maxPlain      = maxRecord - nonceSize - tagSize // of the plain text
 	// maxNumber leaves room to count on; no stream gets there.
 	maxNumber = 1 << 62
 	// maxFile is more than a segment can have: one record of the largest size, or

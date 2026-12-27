@@ -488,7 +488,7 @@ func (s *Stream) append(obs []submit.Observation) error {
 		if err != nil {
 			return err
 		}
-		if len(pt) > maxRecord-nonceSize-tagSize {
+		if len(pt) > maxPlain {
 			return fmt.Errorf("observation too large to buffer (%d bytes)", len(pt))
 		}
 		pts[i] = pt

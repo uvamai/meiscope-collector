@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
@@ -29,6 +30,10 @@ func TestMain(m *testing.M) {
 				return "", err
 			}
 			return s.NotBefore().UTC().Format(time.RFC3339), nil
+		},
+		"mark": func(a []string) (string, error) {
+			m, _, err := identity.ReadMark(a[0])
+			return m.KeyID, err
 		},
 		// renew saves the key a[1] and the credentials a[2].
 		"renew": func(a []string) (string, error) {
@@ -82,18 +87,9 @@ func TestTheServiceUsesTheIdentityOfAnAdministrator(t *testing.T) {
 	if err := errors.Join(err, r.Release()); err != nil {
 		t.Fatal(err)
 	}
-	key, cred = credsFrom(t, ca, second, k)
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(cred)
-	if err != nil {
-		t.Fatal(err)
-	}
 	load := winsectest.Call{Do: "load", Args: []string{state}}
-	got := winsectest.AsService(t, base, load,
-		winsectest.Call{Do: "renew", Args: []string{state, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), string(b)}}, load)
+	key, cred = credsFrom(t, ca, second, k)
+	got := winsectest.AsService(t, base, load, renew(t, state, key, cred), load)
 	want := []winsectest.Result{{Out: first.Format(time.RFC3339)}, {}, {Out: second.Format(time.RFC3339)}}
 	for i := range want {
 		if got[i] != want[i] {
@@ -116,6 +112,64 @@ func TestTheServiceUsesTheIdentityOfAnAdministrator(t *testing.T) {
 		}
 		_ = f.Close()
 	}
+}
+
+// renew is the call with which the service saves a renewal.
+func renew(t *testing.T, state string, key crypto.Signer, cred identity.Credentials) winsectest.Call {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return winsectest.Call{Do: "renew", Args: []string{state, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), string(b)}}
+}
+
+// TestAdministratorAndServiceReadTheMark: a command that an administrator starts
+// beside the installed service has to know the mode, also after the service has
+// written the file.
+func TestAdministratorAndServiceReadTheMark(t *testing.T) {
+	state, base := winState(t)
+	ca := testpki.NewRoot(t, "core CA", time.Now())
+	k := scopeKey(t, "k1")
+	key, cred := creds(t, ca, k)
+	if _, err := identity.Save(state, coreURL, key, cred); err != nil {
+		t.Fatal(err)
+	}
+	mark := winsectest.Call{Do: "mark", Args: []string{state}}
+	both := func(when, want string) {
+		t.Helper()
+		if m, marked, err := identity.ReadMark(state); err != nil || m.KeyID != want || marked != (want != "") {
+			t.Errorf("%s, the administrator: %+v, %v, %v (%s)", when, m, marked, err, winsectest.Rights(t, filepath.Join(state, "identity.pem")))
+		}
+		if got := winsectest.AsService(t, base, mark)[0]; got != (winsectest.Result{Out: want}) {
+			t.Errorf("%s, the service: %+v", when, got)
+		}
+	}
+	both("enrolled", "")
+
+	d, err := statedir.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	b, _, err := d.Read("identity.pem", statedir.MaxSetup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.Replace(d, "identity.pem", append(b, markOf(markJSON)...)); err != nil {
+		t.Fatal(err)
+	}
+	both("marked", markKeyID)
+
+	key, cred = creds(t, ca, k)
+	if got := winsectest.AsService(t, base, renew(t, state, key, cred))[0]; got.Err != "" {
+		t.Fatal(got.Err)
+	}
+	both("renewed by the service", markKeyID)
 }
 
 // TestFilesThatOthersCanUseAreNoIdentity: each file decides whom the collector
@@ -158,7 +212,11 @@ func TestFilesThatOthersCanUseAreNoIdentity(t *testing.T) {
 			plant()
 			_, loadErr := identity.Load(state)
 			_, reloadErr := s.Reload()
-			for how, err := range map[string]error{"load": loadErr, "reload": reloadErr} {
+			errs := map[string]error{"load": loadErr, "reload": reloadErr}
+			if name == "identity.pem" {
+				_, _, errs["mark"] = identity.ReadMark(state)
+			}
+			for how, err := range errs {
 				if !errors.Is(err, statedir.ErrRefused) || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "PRIVATE KEY") {
 					t.Errorf("%s, %s, %s: %v", name, what, how, err)
 				}

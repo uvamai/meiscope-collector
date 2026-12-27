@@ -505,7 +505,7 @@ func TestPolicy(t *testing.T) {
 			t.Errorf("a print shows the key: %q", text)
 		}
 	}
-	if len(Reasons()) != 6 || hex.EncodeToString(testKey[:2]) != "0001" {
+	if len(Reasons()) != 7 || hex.EncodeToString(testKey[:2]) != "0001" {
 		t.Error(Reasons())
 	}
 }

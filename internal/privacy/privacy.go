@@ -73,12 +73,15 @@ const (
 	BadPath    Reason = "bad_path"    // the path is missing, too long or not printable
 	BadStore   Reason = "bad_store"   // the store locator is missing, too long or not printable
 	LongStore  Reason = "long_store"  // the store locator is too long once it is hashed
+	TooLarge   Reason = "too_large"   // the observation waited in the buffer and is too large for it once it is hashed
 	BadLeaf    Reason = "bad_leaf"    // the first certificate is not one DER sequence
 	NotAllowed Reason = "not_allowed" // the mode has no form for this kind of observation or for a value it needs
 )
 
 // Reasons returns all reasons in a fixed order.
-func Reasons() []Reason { return []Reason{BadHost, BadPath, BadStore, LongStore, BadLeaf, NotAllowed} }
+func Reasons() []Reason {
+	return []Reason{BadHost, BadPath, BadStore, LongStore, TooLarge, BadLeaf, NotAllowed}
+}
 
 // Counts says what Apply took away: names of reasons and fields with numbers,
 // never a value. The zero value is empty.

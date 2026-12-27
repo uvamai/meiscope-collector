@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
@@ -71,7 +69,7 @@ func LoadCursors(path, epoch string) (*CursorStore, error) {
 // readCursors returns the cursors at path and their epoch, which is empty when
 // there is no file.
 func readCursors(path string) (map[string]Cursor, string, error) {
-	b, err := os.ReadFile(filepath.Clean(path))
+	b, err := fsutil.ReadFile(path) // another run can be replacing it
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, "", nil
 	}
