@@ -194,6 +194,74 @@ func TestDenyChecksEmbeddedIPv4(t *testing.T) {
 	}
 }
 
+// TestDenyRefusesZonedAddresses: an IPv6 zone (a scoped address such as
+// fe80::1%eth0 or ::1%lo0) must not get around a deny rule or the
+// always-refused block. A zone is stripped before any classification or deny
+// check, so the zoned form is judged by the address it carries.
+func TestDenyRefusesZonedAddresses(t *testing.T) {
+	if _, forbidden := ClassifyAddr(netip.MustParseAddr("fe80::1%eth0")); !forbidden {
+		t.Error("zoned link-local not refused")
+	}
+	if _, forbidden := ClassifyAddr(netip.MustParseAddr("fd00:ec2::254%eth0")); !forbidden {
+		t.Error("zoned cloud metadata address not refused")
+	}
+	if c, forbidden := ClassifyAddr(netip.MustParseAddr("::1%lo0")); c != ClassLoopback || forbidden {
+		t.Errorf("zoned loopback: class %s forbidden %v, want loopback", c, forbidden)
+	}
+	d, err := ParseDeny("::1,2001:db8::1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"::1%lo0", "2001:db8::1%eth0"} {
+		if !d.contains(netip.MustParseAddr(a)) {
+			t.Errorf("%s not denied", a)
+		}
+	}
+
+	var dials atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			_ = c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	for name, c := range map[string]struct {
+		deny    string
+		resolve []netip.Addr
+		host    string
+		want    error
+	}{
+		"zoned loopback on deny list": {"::1", []netip.Addr{netip.MustParseAddr("::1%lo0")}, "loopback.test", ErrDenied},
+		"zoned link-local":            {"", []netip.Addr{netip.MustParseAddr("fe80::1%eth0")}, "ll.test", ErrForbiddenTarget},
+		"zoned cloud metadata":        {"", []netip.Addr{netip.MustParseAddr("fd00:ec2::254%eth0")}, "meta.test", ErrForbiddenTarget},
+		"zoned address on deny list":  {"2001:db8::1", []netip.Addr{netip.MustParseAddr("2001:db8::1%eth0")}, "denied.test", ErrDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, err := ParseDeny(c.deny)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pr := New(Options{Resolver: fakeResolver{c.host: c.resolve}, Deny: d})
+			if _, err := pr.Probe(context.Background(), Target{Host: c.host, Port: port}); !errors.Is(err, c.want) {
+				t.Errorf("err = %v, want %v", err, c.want)
+			}
+		})
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("%d connections to a zoned refused address", dials.Load())
+	}
+}
+
 // TestDenyRefusalIsNotAnObservation: a denied address never becomes an
 // observation, and a name resolving to one of the new refused ranges is
 // refused before any connection.

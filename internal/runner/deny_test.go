@@ -21,6 +21,25 @@ func (r denyResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Ad
 	return a, nil
 }
 
+// TestScopeDenyStripsIPv6Zones: the scope's own deny list is checked against
+// the address without its zone, so a zoned form of a listed address cannot
+// get around an entry (a link-local or loopback target written with a zone).
+func TestScopeDenyStripsIPv6Zones(t *testing.T) {
+	d := parseDeny([]string{"::1", "fe80::1"})
+	for _, a := range []string{"::1%lo0", "fe80::1%eth0"} {
+		if !d.addr(netip.MustParseAddr(a)) {
+			t.Errorf("%s not denied", a)
+		}
+	}
+	// Through Plan: a literal zoned target is left out of the plan.
+	sc := testScope(scope.Target{Host: "::1%lo0", Port: 443})
+	sc.Policy.Deny = []string{"::1"}
+	jobs, denied := Plan(sc)
+	if len(denied) != 1 || len(jobs) != 0 {
+		t.Fatalf("jobs %d, denied %d: a zoned target on the scope's deny list must not be planned", len(jobs), len(denied))
+	}
+}
+
 // TestInternalDenyWinsOverTheScope: a listed target whose name resolves to a
 // denied address is not contacted, and produces no observation, although the
 // scope itself lists it and its own deny list does not cover the address.

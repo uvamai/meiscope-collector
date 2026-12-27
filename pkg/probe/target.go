@@ -73,7 +73,7 @@ func metadataHostnames() []string {
 // embedded IPv4 address: a NAT64 address whose IPv4 address is private or
 // always refused is itself refused.
 func ClassifyAddr(addr netip.Addr) (class string, forbidden bool) {
-	addr = addr.Unmap()
+	addr = addr.WithZone("").Unmap()
 	if addr.Is6() && nat64Prefix.Contains(addr) {
 		b := addr.As16()
 		embedded := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})

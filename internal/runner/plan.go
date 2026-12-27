@@ -128,7 +128,7 @@ func (d deny) name(n string) bool {
 }
 
 func (d deny) addr(a netip.Addr) bool {
-	a = a.Unmap()
+	a = a.WithZone("").Unmap()
 	for _, p := range d.prefixes {
 		if p.Contains(a) {
 			return true

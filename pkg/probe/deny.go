@@ -69,7 +69,7 @@ func (d *Deny) contains(a netip.Addr) bool {
 	if d == nil {
 		return false
 	}
-	a = a.Unmap()
+	a = a.WithZone("").Unmap()
 	if a.Is6() && nat64Prefix.Contains(a) {
 		b := a.As16()
 		embedded := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})

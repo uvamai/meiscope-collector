@@ -387,7 +387,7 @@ func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, string, 
 			return netip.Addr{}, "", err
 		}
 		class, _ := ClassifyAddr(a)
-		return a.Unmap(), class, nil
+		return a.WithZone("").Unmap(), class, nil
 	}
 	addrs, err := p.resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
@@ -403,7 +403,7 @@ func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, string, 
 			return netip.Addr{}, "", fmt.Errorf("%w (host resolves to %s)", err, a.Unmap())
 		}
 	}
-	a := addrs[0].Unmap()
+	a := addrs[0].WithZone("").Unmap()
 	class, _ := ClassifyAddr(a)
 	return a, class, nil
 }
@@ -430,7 +430,7 @@ func (p *Prober) dialGuard(vetted netip.Addr) func(context.Context, string, stri
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrDialGuard, err)
 		}
-		dialled := ap.Addr().Unmap()
+		dialled := ap.Addr().WithZone("").Unmap()
 		if err := p.refused(dialled); err != nil {
 			return err
 		}
