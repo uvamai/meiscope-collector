@@ -93,13 +93,13 @@ func TestALockThatWasRemoved(t *testing.T) {
 	f, err := d.openLock("x.lock")
 	must(t, err, os.Remove(filepath.Join(dir, "x.lock")))
 	defer func() { _ = f.Close() }()
-	if again, err := d.check(f, "x.lock", true, true); err != nil || !again {
+	if again, err := d.check(f, "x.lock", useLock); err != nil || !again {
 		t.Errorf("removed: %v, %v", again, err)
 	}
 	l, err := d.Lock(context.Background(), "x.lock", Exclusive, 0)
 	must(t, err)
 	defer func() { _ = l.Unlock() }()
-	if again, err := d.check(f, "x.lock", true, true); err != nil || !again {
+	if again, err := d.check(f, "x.lock", useLock); err != nil || !again {
 		t.Errorf("made anew: %v, %v", again, err)
 	}
 }

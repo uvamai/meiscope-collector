@@ -17,6 +17,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -90,6 +91,10 @@ func snapshot(t *testing.T, dir string, sub ...string) map[string][]byte {
 			return err
 		}
 		if len(sub) > 0 && !slices.Contains(sub, filepath.Base(filepath.Dir(p))) {
+			return nil
+		}
+		if d.Name() == statedir.DataLock { // empty, and not readable everywhere while it is held
+			m[p] = nil
 			return nil
 		}
 		m[p], err = os.ReadFile(filepath.Clean(p)) //nolint:gosec // a directory of the test

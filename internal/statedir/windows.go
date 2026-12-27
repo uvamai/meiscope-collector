@@ -14,16 +14,27 @@ import (
 
 const nonblock = 0
 
-// owner is empty on Windows, which has no POSIX owners.
-type owner struct{ uid int }
+// posix is empty on Windows, which has no POSIX owners.
+type posix struct{}
 
-func ownerOf(fs.FileInfo) owner { return owner{} }
+// inspect sets nothing yet: no directory is strict on Windows.
+func (posix) inspect() error { return nil }
 
-func links(fs.FileInfo) uint64 { return 1 }
+func (d *Dir) mayUse(*os.File, use) (why string, err error) { return "", nil }
 
-func (owner) take(*os.File) error { return nil }
+func links(*os.File) (uint64, error) { return 1, nil }
 
-func shared(fs.FileInfo) (give, strict bool) { return false, false }
+func (d *Dir) exchanged(*os.File, string) (bool, error) { return false, nil }
+
+func (d *Dir) makeFile(name string, flag int, perm fs.FileMode) (*os.File, error) {
+	f, err := d.root.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return f, f.Chmod(perm)
+}
+
+func (d *Dir) makeDir(name string, perm fs.FileMode) error { return d.root.Mkdir(name, perm) }
 
 // syncRoot does nothing: Windows cannot sync a directory.
 func syncRoot(*os.Root) error { return nil }

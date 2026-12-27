@@ -16,11 +16,11 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
-	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
@@ -226,13 +226,15 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 }
 
 // ownEntries names what the state directory dir may hold before enrolment
-// besides an identity: the files the collector keeps there by default, a
-// buffer's, and whatever a setting or one of the given paths puts into it.
+// besides an identity: the files the collector keeps there by default, its
+// locks, a buffer's, and whatever a setting or one of the given paths puts into
+// it.
 func ownEntries(getenv func(string) string, dir string, paths ...string) []string {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName, credential.LockFile}, buffer.Files()...)
+	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName}, statedir.LockFiles()...)
+	names = append(names, buffer.Files()...)
 	for _, v := range []string{
 		envScopeState, envScopeFile, "MEISCOPE_CT_STATE_FILE", "MEISCOPE_BUFFER_DIR", "MEISCOPE_ADAPTER_STATE_FILE",
 		"MEISCOPE_RECEIVER_DIR", envCredentialFile, envCredentialKey, envCABundle,
@@ -281,7 +283,7 @@ func enrolTrust(flagPath, envPath string, builtIn func() []byte) (trustSource, e
 		t.from, t.path = envCABundle, envPath
 	}
 	if t.path != "" {
-		b, err := os.ReadFile(filepath.Clean(t.path))
+		b, _, err := statedir.ReadFile(t.path, statedir.MaxFile)
 		if err != nil {
 			return t, fmt.Errorf("%s: %w", t.from, err)
 		}
