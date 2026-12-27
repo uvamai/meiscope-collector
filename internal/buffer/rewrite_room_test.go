@@ -142,3 +142,18 @@ func TestStartLogsWhenKeyChangeWaits(t *testing.T) {
 		t.Fatalf("not logged: %s", log.String())
 	}
 }
+
+// TestRoomForCountsTheCopy: what stays free is counted after the copy.
+func TestRoomForCountsTheCopy(t *testing.T) {
+	fs := &fakeSpace{total: 1 << 40, known: true}
+	b := &Buffer{opts: Options{FreeSpace: fs.space}}
+	for _, c := range []struct {
+		free uint64
+		want error
+	}{{rewriteFree + 999, ErrNoRoom}, {rewriteFree + 1000, nil}} {
+		fs.free = c.free
+		if err := b.roomFor(1000); !errors.Is(err, c.want) {
+			t.Fatalf("%d free: %v", c.free, err)
+		}
+	}
+}
