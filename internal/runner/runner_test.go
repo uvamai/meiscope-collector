@@ -250,6 +250,11 @@ func TestPauseStopsAtOnce(t *testing.T) {
 	if open() == 0 {
 		t.Fatal("no connection opened")
 	}
+	// Only the burst may have dialled so far: the rate holds every other
+	// target back in the pacer.
+	if got := conns(); got != 4 {
+		t.Fatalf("before pause: %d connections, want %d (the burst)", got, 4)
+	}
 	start := time.Now()
 	r.Pause()
 	select {
@@ -271,10 +276,15 @@ func TestPauseStopsAtOnce(t *testing.T) {
 	if took > time.Second {
 		t.Fatalf("pause took %v", took)
 	}
-	before := conns()
-	time.Sleep(500 * time.Millisecond)
-	if after := conns(); after != before {
-		t.Fatalf("connections after pause: %d, at pause %d", after, before)
+	// Nothing new may have been dialled by the time the run returned.
+	if got := conns(); got != 4 {
+		t.Fatalf("at pause: %d connections, want %d", got, 4)
+	}
+	// Wait past the pacer's next dial, due 2 s after the start: a queue that
+	// goes on dialling after Pause returned would not be seen before then.
+	time.Sleep(2500 * time.Millisecond)
+	if after := conns(); after != 4 {
+		t.Fatalf("connections after pause: %d, want %d", after, 4)
 	}
 	if len(s.obs) != 0 {
 		t.Fatalf("%d observations from cancelled attempts", len(s.obs))
@@ -286,7 +296,7 @@ func TestPauseStopsAtOnce(t *testing.T) {
 	if r.Paused() {
 		t.Fatal("still paused")
 	}
-	t.Logf("pause took %v with %d connections open", took, before)
+	t.Logf("pause took %v with %d connections open", took, conns())
 }
 
 // A canary batch that fails outright (every attempt refused) must
