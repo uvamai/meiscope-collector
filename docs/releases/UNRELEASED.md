@@ -25,8 +25,9 @@ This file is renamed to the version at its release.
   such as Btrfs and ZFS, where sending goes on when there is space
   (docs/adapters.md, "When the disk is nearly full"). The buffer directory has a
   new small file `reserve`.
-- The service keeps a file `renewal.reserve` of 1 MiB in the state directory, so
-  that a full disk does not stop the renewal of its certificate.
+- The service keeps a file `renewal.reserve` of 1 MiB, or less when there is no
+  room for more (at least 384 KiB), in the state directory, so that a full disk
+  does not stop the renewal of its certificate.
 - `credential list` prints a stored name that is not a valid credential name
   in quotes, with its control characters escaped.
 - A release has a Windows file only when the file is signed. Signing is not set
