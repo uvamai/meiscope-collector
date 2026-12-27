@@ -15,11 +15,11 @@ import (
 // parallel.
 func OnRename(after func(root *os.Root, name string)) (restore func()) {
 	prev := renameIn
-	renameIn = func(root *os.Root, oldname, newname string) error {
-		if err := prev(root, oldname, newname); err != nil {
+	renameIn = func(s stateFiles, oldname, newname string) error {
+		if err := prev(s, oldname, newname); err != nil {
 			return err
 		}
-		after(root, newname)
+		after(s.root, newname)
 		return nil
 	}
 	return func() { renameIn = prev }
@@ -31,7 +31,7 @@ func OnRename(after func(root *os.Root, name string)) (restore func()) {
 // parallel.
 func FailRename(fail func(root *os.Root, tmp string) error) (restore func()) {
 	prev := renameIn
-	renameIn = func(root *os.Root, oldname, _ string) error { return fail(root, oldname) }
+	renameIn = func(s stateFiles, oldname, _ string) error { return fail(s.root, oldname) }
 	return func() { renameIn = prev }
 }
 

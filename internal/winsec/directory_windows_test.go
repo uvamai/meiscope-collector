@@ -361,3 +361,45 @@ func TestTheServiceCannotMoveItsDirectory(t *testing.T) {
 		}
 	}
 }
+
+// TestAHandleOfAJunction: the directory becomes a junction when the handle for
+// opening its files is there already.
+func TestAHandleOfAJunction(t *testing.T) {
+	dir := base(t)
+	state, elsewhere := filepath.Join(dir, "state"), filepath.Join(dir, "elsewhere")
+	check(t, MakeDir(state, ServiceWrites))
+	check(t, MakeDir(elsewhere, ServiceWrites))
+	f, err := Create(root(t, elsewhere, ServiceWrites), "x", ServiceWrites)
+	check(t, errors.Join(err, f.Close()))
+	d, err := root(t, state, ServiceWrites).Open(".")
+	check(t, err)
+	defer func() { _ = d.Close() }()
+	check(t, mount(state, elsewhere))
+	t.Cleanup(func() { check(t, unmount(state)) })
+	for name, disposition := range map[string]uint32{"key": windows.FILE_CREATE, "x": windows.FILE_OPEN} {
+		f, err := openAt(d, name, windows.FILE_GENERIC_READ, disposition, windows.FILE_NON_DIRECTORY_FILE, nil)
+		if err == nil {
+			_ = f.Close()
+			t.Errorf("%s was opened", name)
+		}
+		t.Logf("%s: %v", name, err)
+	}
+	if exists(t, filepath.Join(elsewhere, "key")) {
+		t.Error("the file was made elsewhere")
+	}
+}
+
+// TestErrorsOfOpening: a Windows that does not know the flag against links
+// gets one clear text, whatever is opened.
+func TestErrorsOfOpening(t *testing.T) {
+	for status, want := range map[windows.NTStatus]error{
+		windows.STATUS_INVALID_PARAMETER:         errTooOld,
+		windows.STATUS_REPARSE_POINT_ENCOUNTERED: ErrPlace,
+		windows.STATUS_OBJECT_NAME_NOT_FOUND:     os.ErrNotExist,
+		windows.STATUS_OBJECT_NAME_COLLISION:     os.ErrExist,
+	} {
+		if err := openError("x", status); !errors.Is(err, want) {
+			t.Errorf("%v: %v, want %v", status, err, want)
+		}
+	}
+}

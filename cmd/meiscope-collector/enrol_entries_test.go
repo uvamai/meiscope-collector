@@ -1,10 +1,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // TestOwnEntriesNamesOnlyWhatIsInTheStateDirectory: a path given by a
@@ -56,12 +60,24 @@ func TestOwnEntriesNamesOnlyWhatIsInTheStateDirectory(t *testing.T) {
 			}
 			t.Chdir(c.cwd)
 			got := ownEntries(envOf(c.env), c.dir, c.paths...)
-			want := append([]string{"scope-versions.json", "ct-state.json", "vault.json", "credentials.lock", "main", "main.held", "unreadable"}, c.want...)
+			want := append([]string{"scope-versions.json", "ct-state.json", "vault.json", "privacy.lock", "data.lock", "credentials.lock", "adapters.lock", "main", "main.held", "unreadable"}, c.want...)
 			slices.Sort(got)
 			slices.Sort(want)
 			if !slices.Equal(got, want) {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// TestCABundleIsReadWithALimit: enrol runs as root and reads the bundle under
+// the rules for such files.
+func TestCABundleIsReadWithALimit(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "ca.pem")
+	if err := errors.Join(os.WriteFile(p, nil, 0o600), os.Truncate(p, statedir.MaxFile+1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enrolTrust(p, "", nil); !errors.Is(err, statedir.ErrTooLarge) || !strings.Contains(err.Error(), "--ca-bundle") {
+		t.Error(err)
 	}
 }

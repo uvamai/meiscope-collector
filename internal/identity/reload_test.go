@@ -108,3 +108,45 @@ func TestReloadWaitsForAReplace(t *testing.T) {
 		t.Fatalf("the renewal was made current %d times, want once", s.Generation()-gen)
 	}
 }
+
+// TestRenewWhileOthersLoad: a command loads the identity again and again
+// while the service saves renewals. Neither stands in the way of the other.
+func TestRenewWhileOthersLoad(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	ca := testpki.NewRoot(t, "core CA", now)
+	k := scopeKey(t, "k1")
+	dir := filepath.Join(t.TempDir(), "state")
+	key, cred := credsFrom(t, ca, now.Add(-50*time.Minute), k)
+	s, err := identity.Save(dir, "https://core.example", key, cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, loaded := make(chan struct{}), make(chan int)
+	go func() {
+		n := 0
+		defer func() { loaded <- n }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := identity.Load(dir); err != nil {
+				t.Errorf("load: %v", err)
+				return
+			}
+			n++
+		}
+	}()
+	for i := range 40 {
+		key, cred := credsFrom(t, ca, now.Add(time.Duration(i-59)*time.Second), k)
+		if err := s.Replace(key, cred); err != nil {
+			t.Errorf("renewal %d: %v", i, err)
+			break
+		}
+	}
+	close(stop)
+	if n := <-loaded; n == 0 {
+		t.Error("never loaded")
+	}
+}

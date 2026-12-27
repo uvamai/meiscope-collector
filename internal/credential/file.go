@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"time"
 
 	"filippo.io/age"
 
@@ -135,11 +134,11 @@ func (f FileSource) Refs() ([]string, error) {
 }
 
 // LockFile is the lock under which the credential file beside it is changed.
-const LockFile = "credentials.lock"
+const LockFile = statedir.CredentialsLock
 
 const (
-	lockWait = 10 * time.Second
-	maxFile  = 1 << 20
+	lockWait = statedir.LockWait
+	maxFile  = statedir.MaxSetup
 )
 
 // openBeside opens the directory path is in and returns it with the name path
@@ -151,7 +150,10 @@ func openBeside(path string, create bool) (*statedir.Dir, string, error) {
 		open = statedir.Create
 	}
 	d, err := open(filepath.Dir(path))
-	return d, filepath.Base(path), err
+	if err != nil {
+		return nil, "", err
+	}
+	return d.ForSetup(), filepath.Base(path), nil
 }
 
 func readFile(path string) ([]byte, fs.FileMode, error) {
@@ -168,6 +170,7 @@ func (f FileSource) identities() ([]age.Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
 	}
+	// On Windows statedir has judged the access list, and the mode says nothing.
 	if runtime.GOOS != "windows" && mode.Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("credential identity %s: %w", f.IdentityPath, ErrIdentityPermissions)
 	}

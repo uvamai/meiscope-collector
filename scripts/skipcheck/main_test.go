@@ -97,15 +97,15 @@ func TestReadList(t *testing.T) {
 
 func TestLeftOut(t *testing.T) {
 	t.Setenv("GOOS", "windows")
-	left, err := leftOut([]string{"-count=1", "-tags=", module + "internal/statedir"})
+	left, err := leftOut([]string{"-count=1", "-tags=", module + "internal/vault"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := left["internal/statedir unix_test.go"]; len(left) != 1 || n == 0 {
+	if n := left["internal/vault source_unix_test.go"]; len(left) != 1 || n == 0 {
 		t.Errorf("left out on Windows: %v", left)
 	}
 	t.Setenv("GOOS", "linux")
-	if left, err = leftOut([]string{module + "internal/statedir"}); err != nil || len(left) != 0 {
+	if left, err = leftOut([]string{module + "internal/vault"}); err != nil || len(left) != 0 {
 		t.Errorf("left out on Linux: %v, %v", left, err)
 	}
 }

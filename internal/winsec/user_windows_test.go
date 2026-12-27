@@ -211,3 +211,23 @@ func TestEraseBelowAJunction(t *testing.T) {
 	}
 	kept()
 }
+
+// TestEraseWhatCannotBeOverwritten: somebody has locked a part of the file.
+func TestEraseWhatCannotBeOverwritten(t *testing.T) {
+	at := filepath.Join(base(t), "token")
+	file(t, at, "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	f, err := OpenPrivate(at)
+	check(t, err)
+	g, err := OpenPrivate(at)
+	check(t, err)
+	check(t, control(g, func(h windows.Handle) error {
+		return windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+	}))
+	if err := Erase(f); err == nil {
+		t.Error("it could be overwritten, so the test shows nothing")
+	}
+	check(t, errors.Join(f.Close(), g.Close()))
+	if _, err := os.Lstat(at); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("still there: %v", err)
+	}
+}

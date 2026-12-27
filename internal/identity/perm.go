@@ -1,16 +1,18 @@
+//go:build !windows
+
 package identity
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"runtime"
+	"path/filepath"
 )
 
-// checkPerm refuses path, on systems with POSIX permissions, when it is not
+// checkPerm refuses path when it is not
 // owned by the user running the collector (or root), or when its mode has
-// any of the bits in deny. Windows is skipped: its ACLs are not mode bits
-// (finding M10, deferred).
+// any of the bits in deny.
 //
 // Load uses it so that another local user cannot plant a CA bundle, scope
 // keys or a core URL that the collector would then trust: every file in the
@@ -18,9 +20,6 @@ import (
 // not be readable by them either, and the directory must not be writable by
 // them (they could otherwise swap files by rename).
 func checkPerm(path string, deny fs.FileMode) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -46,3 +45,31 @@ const (
 	denyOthersWrite = fs.FileMode(0o022) // group or world writable
 	denyOthersAny   = fs.FileMode(0o077) // any access by group or world
 )
+
+// openToLoad checks the identity in dir and returns how its files are read.
+// done is called after that.
+func openToLoad(dir string) (read func(name string) ([]byte, error), done func(), err error) {
+	idPath := filepath.Join(dir, identityFile)
+	st, err := os.Stat(idPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, notEnrolled(dir)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if st.Mode().Perm()&denyOthersAny != 0 {
+		return nil, nil, fmt.Errorf("%s is accessible by other users (mode %v); it must be 0600", idPath, st.Mode().Perm())
+	}
+	if err := checkPerm(idPath, denyOthersAny); err != nil {
+		return nil, nil, err
+	}
+	if err := checkPerm(dir, denyOthersWrite); err != nil {
+		return nil, nil, err
+	}
+	for _, name := range []string{caFile, scopeKeysFile, metaFile} {
+		if err := checkPerm(filepath.Join(dir, name), denyOthersWrite); err != nil {
+			return nil, nil, err
+		}
+	}
+	return func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) }, func() {}, nil //nolint:gosec // the state directory
+}

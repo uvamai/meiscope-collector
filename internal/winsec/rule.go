@@ -15,6 +15,10 @@ import (
 // change.
 var ErrRefused = errors.New("refused")
 
+// ErrPlace is an ErrRefused for a file that is in a place where its rights say
+// nothing or that is a link: not on a drive of this machine, for example.
+var ErrPlace = fmt.Errorf("%w", ErrRefused)
+
 // Rule says what the collector's service may do with a file or directory.
 // SYSTEM and Administrators may do everything, all others nothing.
 type Rule int
@@ -83,6 +87,8 @@ func refuse(format string, a ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrRefused}, a...)...)
 }
 
+func refusePlace(why string) error { return fmt.Errorf("%w: %s", ErrPlace, why) }
+
 func adminOwns(owner string) bool { return owner == systemSID || owner == administratorsSID }
 
 // judge applies the rule. An entry that is only inherited counts too: it gives
@@ -121,6 +127,50 @@ func (o object) judgeUser(user, service string, othersRead bool) error {
 	})
 }
 
+// judgeOwn applies the rule for a directory of the user who runs this program,
+// and for the files in it: nobody else but SYSTEM and Administrators has any
+// right there.
+func (o object) judgeOwn(user string) error {
+	return o.only(func(sid string) bool { return sid == user }, func(sid string) uint32 {
+		if sid == user || sid == ownerRightsSID {
+			return everything
+		}
+		return 0
+	})
+}
+
+// kind says whose files a directory holds. It is decided once for an open
+// directory, and every file in it is judged by it.
+type kind int
+
+const (
+	setupKind kind = iota // an administrator's, the service only reads
+	stateKind             // the state of the service
+	ownKind               // of the user who runs this program
+)
+
+// kindOf finds the kind of a directory. A directory of the user is not
+// accepted for the service itself, which could change the rights there.
+func (o object) kindOf(service, user string, own bool) (kind, error) {
+	if !o.dir {
+		return 0, refuse("it is not a directory")
+	}
+	if o.judge(ServiceReads, service) == nil {
+		return setupKind, nil
+	}
+	err := o.judge(ServiceWrites, service)
+	if err == nil {
+		return stateKind, nil
+	}
+	if !own || user == service {
+		return 0, err
+	}
+	if oerr := o.judgeOwn(user); oerr != nil {
+		return 0, fmt.Errorf("as a directory of the service: %w; as one of the user %s: %w", err, user, oerr)
+	}
+	return ownKind, nil
+}
+
 // only refuses an object that is not a plain file or directory on a disk, that
 // has another owner than SYSTEM, Administrators or whom mayOwn names, or that
 // gives anybody except these two more than may says.
@@ -129,7 +179,7 @@ func (o object) only(mayOwn func(sid string) bool, may func(sid string) uint32) 
 	case !o.disk:
 		return refuse("it is not a file on a disk")
 	case o.reparse:
-		return refuse("it is a link")
+		return refusePlace("it is a link or another redirection (a mounted drive, OneDrive, deduplication)")
 	case !o.dir && o.links != 1:
 		return refuse("the file has %d names", o.links)
 	case !adminOwns(o.owner) && !mayOwn(o.owner):
