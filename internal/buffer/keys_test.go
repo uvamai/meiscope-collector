@@ -27,11 +27,16 @@ func ownKeys(d *powerloss.Disk, clk clock.Clock, log *bytes.Buffer) Options {
 	return o
 }
 
-func openOwn(t *testing.T, d *powerloss.Disk, clk clock.Clock) (*Buffer, *bytes.Buffer) {
+func needOwnKeys(t *testing.T) {
 	t.Helper()
 	if !checksPrivate {
 		t.Skip("own keys are refused on this system")
 	}
+}
+
+func openOwn(t *testing.T, d *powerloss.Disk, clk clock.Clock) (*Buffer, *bytes.Buffer) {
+	t.Helper()
+	needOwnKeys(t)
 	var log bytes.Buffer
 	b, err := Open(ownKeys(d, clk, &log))
 	if err != nil {
@@ -241,6 +246,7 @@ type loss func(n int, seed uint64, hook func(op, name string) error) (bool, erro
 // changed, every segment is the old or the new one with its key beside it, the
 // next start finishes, and nothing is taken for damage.
 func TestPowerLossWithKeys(t *testing.T) {
+	needOwnKeys(t)
 	for name, at := range map[string]loss{"rekey": rekeyLoss, "idle": idleLoss} {
 		t.Run(name, func(t *testing.T) {
 			n := 1
@@ -261,6 +267,7 @@ func TestPowerLossWithKeys(t *testing.T) {
 
 // TestEverySyncWithKeysIsNeeded: see TestEverySyncIsNeeded.
 func TestEverySyncWithKeysIsNeeded(t *testing.T) {
+	needOwnKeys(t)
 	for what, c := range map[string]struct {
 		op, pattern string
 		at          loss
@@ -403,6 +410,7 @@ func TestRewriteKeepsDamageInItsPlace(t *testing.T) {
 // encrypted, in every stream and exactly once. The files are set aside, a new
 // key is made, and the buffer goes on.
 func TestLostKey(t *testing.T) {
+	needOwnKeys(t)
 	const file = dirOnDisk + "/key-1"
 	for what, spoil := range map[string]func(*powerloss.Disk){
 		"missing":  func(d *powerloss.Disk) { _ = d.Remove(file) },
@@ -639,6 +647,7 @@ func TestKeyIsRenewedWhenNothingWaits(t *testing.T) {
 // TestKindsOfKeyDoNotMix: a directory is used with a key from the credentials
 // or with the buffer's own; the other way it is refused and not changed.
 func TestKindsOfKeyDoNotMix(t *testing.T) {
+	needOwnKeys(t)
 	for _, own := range []bool{false, true} {
 		d, clk := powerloss.New(), newClock()
 		a, z := options(d, &bytes.Buffer{}), ownKeys(d, clk, &bytes.Buffer{})

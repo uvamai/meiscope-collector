@@ -34,6 +34,13 @@ jobs:
           version: v2.15.0
       - name: golangci-lint with the development tag
         run: golangci-lint run --build-tags devcredentials ./...
+      # The runs above leave out the files that are built only for Windows.
+      - name: golangci-lint for Windows
+        env:
+          GOOS: windows
+        run: |
+          golangci-lint run ./...
+          golangci-lint run --build-tags devcredentials ./...
       - name: gofumpt
         run: |
           go install mvdan.cc/gofumpt@v0.12.0
@@ -164,11 +171,60 @@ jobs:
           sh scripts/licence-check.sh
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      # Built for the runner first; GOOS then names only what it checks.
+      - name: govulncheck for Windows
+        run: |
+          GOBIN="$RUNNER_TEMP/vuln" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          GOOS=windows "$RUNNER_TEMP/vuln/govulncheck" ./...
+          GOOS=windows "$RUNNER_TEMP/vuln/govulncheck" -tags devcredentials ./...
       - uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         with:
           languages: go
           build-mode: autobuild
       - uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+
+  # CodeQL sees only what is built: the job above leaves out the files that are
+  # built only for Windows. The category keeps the two results apart.
+  codeql-windows:
+    name: CodeQL for Windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      GOOS: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        with:
+          languages: go
+          build-mode: autobuild
+      - id: analyze
+        uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        with:
+          category: /language:go/goos:windows
+      - name: every file built only for Windows was analysed
+        env:
+          DATABASES: ${{ steps.analyze.outputs.db-locations }}
+        run: |
+          unzip -Z1 "$(jq -r .go <<<"$DATABASES")/src.zip" | sed 's,^/,,' > "$RUNNER_TEMP/analysed.txt"
+          files() {
+            GOOS="$1" CGO_ENABLED=0 go list -f '{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}' ./... > "$RUNNER_TEMP/$1.all"
+            grep . "$RUNNER_TEMP/$1.all" | sort > "$RUNNER_TEMP/$1.txt"
+          }
+          files linux
+          files windows
+          comm -13 "$RUNNER_TEMP/linux.txt" "$RUNNER_TEMP/windows.txt" > "$RUNNER_TEMP/only.txt"
+          test -s "$RUNNER_TEMP/only.txt"
+          while read -r file; do
+            grep -qxF "${file#/}" "$RUNNER_TEMP/analysed.txt" || { echo "::error::not analysed: $file"; exit 1; }
+            echo "analysed: ${file#"$PWD/"}"
+          done < "$RUNNER_TEMP/only.txt"
 
   build:
     needs: [lint, unit]

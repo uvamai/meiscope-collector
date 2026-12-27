@@ -105,9 +105,7 @@ func (l *lateFile) ReadDir(name string) ([]fs.DirEntry, error) {
 func TestKeyOfAnotherProcessIsNotOverwritten(t *testing.T) {
 	foreign := bytes.Repeat([]byte{9}, KeySize)
 	d, clk := powerloss.New(), newClock()
-	if !checksPrivate {
-		t.Skip("own keys are refused on this system")
-	}
+	needOwnKeys(t)
 	o := ownKeys(d, clk, &bytes.Buffer{})
 	o.fs = &lateFile{d, dirOnDisk + "/key-1", foreign}
 	if _, err := Open(o); err == nil || !strings.Contains(err.Error(), "key-1") {
