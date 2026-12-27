@@ -3,6 +3,7 @@ package buffer
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"path"
 	"path/filepath"
@@ -150,6 +151,43 @@ func TestReserveNotRewrittenWhenPresent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := d.Files()[reserve]; len(got) != fsutil.ReserveSize {
+		t.Fatalf("reserve has %d bytes", len(got))
+	}
+}
+
+// TestReserveNeverStopsTheBuffer: a reserve that cannot be read or written is
+// logged once, the buffer works, and the reserve is written when that is
+// possible again.
+func TestReserveNeverStopsTheBuffer(t *testing.T) {
+	d := powerloss.New()
+	var log bytes.Buffer
+	o := options(d, &log)
+	o.Log = slog.New(slog.NewTextHandler(&log, nil))
+	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
+	o.FreeSpace = fs.space
+	d.Hook = func(op, name string) error {
+		if (op == "open" || op == "write") && strings.Contains(path.Base(name), reserveName) {
+			return syscall.EACCES
+		}
+		return nil
+	}
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := b.Enqueue(ctx, numbered(i, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(log.String(), "reserve file is missing"); n != 1 {
+		t.Fatalf("logged %d times: %s", n, log.String())
+	}
+	d.Hook = nil
+	if err := b.Enqueue(ctx, numbered(3, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Files()[filepath.Join(dirOnDisk, reserveName)]; len(got) != fsutil.ReserveSize {
 		t.Fatalf("reserve has %d bytes", len(got))
 	}
 }

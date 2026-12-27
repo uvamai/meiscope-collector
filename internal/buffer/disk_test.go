@@ -449,14 +449,15 @@ func TestAnotherOwnerOrKeyIsRefused(t *testing.T) {
 }
 
 // TestReadErrorIsNotDamage: a file that cannot be read now may be readable
-// later, so the buffer does not open and changes nothing.
+// later, so the buffer does not open and changes nothing. The reserve holds no
+// data: TestReserveNeverStopsTheBuffer.
 func TestReadErrorIsNotDamage(t *testing.T) {
 	for _, op := range []string{"readdir", "open", "read"} {
 		for fail := 1; ; fail++ {
 			d, n := filled(t), 0
 			before := d.Files()
-			d.Hook = func(o, _ string) error {
-				if o == op {
+			d.Hook = func(o, name string) error {
+				if o == op && path.Base(name) != reserveName {
 					if n++; n == fail {
 						return syscall.EIO
 					}

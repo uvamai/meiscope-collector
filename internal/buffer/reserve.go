@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
-	"strings"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 )
@@ -49,49 +48,35 @@ func (b *Buffer) reservePath() string {
 	return filepath.Join(b.opts.Dir, reserveName)
 }
 
-// ensureReserve writes the reserve file when it is missing or has the wrong
-// size. A write failure is remembered and logged once; the reserve is tried
-// again at the next ack or Enqueue. An error while the reserve is looked at is
-// returned, so that a file that cannot be read is not changed.
-func (b *Buffer) ensureReserve() error {
-	if err := b.cleanReserveTemps(); err != nil {
-		return err
+// ensureReserve writes the reserve file after a start and after it was used,
+// when it is missing or has the wrong size. A failure never stops the buffer:
+// it is logged once and tried again at the next ack or Enqueue.
+func (b *Buffer) ensureReserve() {
+	if !b.reserveMissing {
+		return
 	}
-	present, err := fsutil.ReservePresent(b.fs, b.reservePath())
-	if err != nil {
-		return err
+	err := b.writeReserve()
+	if err == nil {
+		b.reserveMissing, b.reserveLogged = false, false
+		return
 	}
-	if present {
-		b.reserveMissing = false
-		return nil
+	if !b.reserveLogged {
+		b.reserveLogged = true
+		b.opts.Log.Warn("buffer: the reserve file is missing and could not be written", "error", err)
 	}
-	if err := fsutil.WriteReserve(b.fs, b.reservePath()); err != nil {
-		if !b.reserveMissing {
-			b.reserveMissing = true
-			b.opts.Log.Warn("buffer: the reserve file is missing and could not be written", "error", err)
-		}
-		return nil
-	}
-	b.reserveMissing = false
-	return nil
 }
 
-// cleanReserveTemps removes the temporary files a crash left while the reserve
-// was written.
-func (b *Buffer) cleanReserveTemps() error {
-	files, err := b.fs.ReadDir(b.opts.Dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range files {
-		if !strings.HasPrefix(e.Name(), "."+reserveName+"-") {
-			continue
-		}
-		if err := b.fs.Remove(filepath.Join(b.opts.Dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+func (b *Buffer) writeReserve() error {
+	for len(b.reserveTemps) > 0 {
+		if err := b.fs.Remove(b.reserveTemps[0]); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		b.reserveTemps = b.reserveTemps[1:]
 	}
-	return nil
+	if present, err := fsutil.ReservePresent(b.fs, b.reservePath()); err != nil || present {
+		return err
+	}
+	return fsutil.WriteReserve(b.fs, b.reservePath())
 }
 
 // writePosition writes the position file at path. On a full disk it frees the
@@ -103,6 +88,7 @@ func (b *Buffer) writePosition(path string, data []byte) error {
 	if err == nil || !fsutil.IsDiskFull(err) {
 		return err
 	}
+	b.reserveMissing = true
 	if rerr := fsutil.RemoveReserve(b.fs, b.reservePath()); rerr != nil {
 		b.opts.Log.Warn("buffer: could not remove the reserve to free space", "error", rerr)
 	}
@@ -116,7 +102,7 @@ func (b *Buffer) roomFor(n int64) error {
 	if !ok {
 		return nil
 	}
-	if free < uint64(n)+rewriteFree {
+	if free < uint64(max(n, 0))+rewriteFree {
 		return ErrNoRoom
 	}
 	return nil

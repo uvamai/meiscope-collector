@@ -149,8 +149,10 @@ type Buffer struct {
 
 	// freeUnknown remembers that the unknown free space was logged once.
 	freeUnknown bool
-	// reserveMissing remembers that the reserve is gone and was logged once.
-	reserveMissing bool
+	// reserveMissing: the reserve has to be written; reserveLogged: that it
+	// could not be was logged.
+	reserveMissing, reserveLogged bool
+	reserveTemps                  []string // what a crash left while it was written
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
@@ -254,9 +256,8 @@ func (b *Buffer) start() error {
 	}
 	b.started = true
 	b.renewIdleKey()
-	if err := b.ensureReserve(); err != nil {
-		return err
-	}
+	b.reserveMissing = true
+	b.ensureReserve()
 	return b.pruneUnreadable()
 }
 
@@ -351,9 +352,7 @@ func (s *Stream) Enqueue(_ context.Context, obs []submit.Observation) error {
 	if len(obs) > 0 && s.b.diskLow() {
 		return ErrDiskLow
 	}
-	if err := s.b.ensureReserve(); err != nil {
-		s.b.opts.Log.Warn("buffer: could not check the reserve file", "error", err)
-	}
+	s.b.ensureReserve()
 	if len(s.held.pending) > 0 {
 		if local, others := submit.SplitLocalStore(obs); len(local) > 0 {
 			if err := s.append(others); err != nil {

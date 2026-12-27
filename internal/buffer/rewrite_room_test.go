@@ -96,6 +96,19 @@ func TestRekeyWithoutRoom(t *testing.T) {
 	if k := keysOn(d); !slices.Equal(k, []string{"key-1", "key-2"}) {
 		t.Fatalf("a further rekey made a key: %v", k)
 	}
+
+	// With room, Rekey ends with a key that nothing before it was under.
+	fs.free = 10 << 30
+	if err := b.Rekey(); err != nil {
+		t.Fatal(err)
+	}
+	if k := keysOn(d); !slices.Equal(k, []string{"key-3"}) {
+		t.Fatalf("keys %v", k)
+	}
+	c := &core{}
+	if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0, 1, 2}) {
+		t.Fatalf("%v, delivered %v", err, c.got)
+	}
 }
 
 // TestStartLogsWhenKeyChangeWaits: a start that finds an unfinished key change

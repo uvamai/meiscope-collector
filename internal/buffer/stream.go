@@ -99,6 +99,10 @@ func (b *Buffer) survey() ([]found, error) {
 		if d.Name() == "buffer.log" || d.Name() == "held.log" {
 			return nil, unsupported(filepath.Join(b.opts.Dir, d.Name()), fsutil.ErrUnsupported)
 		}
+		if strings.HasPrefix(d.Name(), "."+reserveName+"-") {
+			b.reserveTemps = append(b.reserveTemps, filepath.Join(b.opts.Dir, d.Name()))
+			continue
+		}
 		isStream := validStream(strings.TrimSuffix(d.Name(), heldSuffix))
 		if (isStream || d.Name() == unreadableDir) && d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 			return nil, fmt.Errorf("%s is a link. Nothing was changed; put a directory in its place, and to keep the buffer elsewhere use another buffer directory", filepath.Join(b.opts.Dir, d.Name()))
@@ -660,9 +664,7 @@ func (s *Stream) ack(seq uint64) error {
 	}
 	s.pending = s.pending[i:]
 	s.dropDelivered()
-	if err := s.b.ensureReserve(); err != nil {
-		s.b.opts.Log.Warn("buffer: could not check the reserve file", "error", err)
-	}
+	s.b.ensureReserve()
 	s.b.renewIdleKey()
 	return nil
 }

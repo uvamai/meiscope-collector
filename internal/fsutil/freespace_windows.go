@@ -22,10 +22,10 @@ func freeSpace(dir string) (free, total uint64, ok bool) {
 	}
 	var freeToCaller, totalBytes, totalFree uint64
 	r1, _, _ := procGetDiskFreeSpaceEx.Call(
-		uintptr(unsafe.Pointer(p)),
-		uintptr(unsafe.Pointer(&freeToCaller)),
-		uintptr(unsafe.Pointer(&totalBytes)),
-		uintptr(unsafe.Pointer(&totalFree)),
+		uintptr(unsafe.Pointer(p)),             //nolint:gosec // the call needs addresses
+		uintptr(unsafe.Pointer(&freeToCaller)), //nolint:gosec // the call needs addresses
+		uintptr(unsafe.Pointer(&totalBytes)),   //nolint:gosec // the call needs addresses
+		uintptr(unsafe.Pointer(&totalFree)),    //nolint:gosec // the call needs addresses
 	)
 	if r1 == 0 {
 		return 0, 0, false

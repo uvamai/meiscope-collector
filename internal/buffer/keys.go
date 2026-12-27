@@ -211,21 +211,24 @@ func (b *Buffer) Rekey() error {
 	if !b.opts.OwnKeys {
 		return errors.New("the buffer does not make its keys itself")
 	}
-	// An unfinished key change is finished first; only a buffer under one key
-	// makes another.
-	if len(b.keys) == 1 {
-		if err := b.newKey(); err != nil {
-			return fmt.Errorf("buffer key: %w", err)
-		}
+	// An unfinished key change is finished first, so that a full disk does not
+	// collect keys.
+	if err := b.finishRekey(); err != nil {
+		return err
 	}
-	if err := b.rewrite(); err != nil {
-		if errors.Is(err, ErrNoRoom) {
-			return err
-		}
-		b.closed = true // what is on disk may be further than what is in memory
-		return fmt.Errorf("buffer key change not finished, open the buffer again: %w", err)
+	if err := b.newKey(); err != nil {
+		return fmt.Errorf("buffer key: %w", err)
 	}
-	return nil
+	return b.finishRekey()
+}
+
+func (b *Buffer) finishRekey() error {
+	err := b.rewrite()
+	if err == nil || errors.Is(err, ErrNoRoom) {
+		return err
+	}
+	b.closed = true // what is on disk may be further than what is in memory
+	return fmt.Errorf("buffer key change not finished, open the buffer again: %w", err)
 }
 
 // rewrite does steps 2 to 4 for everything that is not under the current key.
