@@ -75,6 +75,9 @@ func (OS) Remove(name string) error { return WhileInUse(func() error { return os
 // Link gives the file from the second name to, if to is free.
 func (OS) Link(from, to string) error { return os.Link(from, to) }
 
+// SameFile reports whether a and b, from ReadDir, are the same file.
+func (OS) SameFile(a, b fs.FileInfo) bool { return os.SameFile(a, b) }
+
 // SyncDir implements FS.
 func (OS) SyncDir(dir string) error { return syncDir(dir) }
 
@@ -85,7 +88,8 @@ func (OS) SyncDir(dir string) error { return syncDir(dir) }
 // bring the old content back on some POSIX file systems. The temporary name is
 // "." + the name + "-" and random digits; a crash can leave it behind.
 //
-// When only the last step fails, path already has the new content.
+// When only the last step fails, path already has the new content, and the error
+// is ErrNotSynced.
 func Replace(fsys FS, path string, b []byte) error {
 	name, err := writeTemp(fsys, path, b)
 	if err != nil {
@@ -95,8 +99,15 @@ func Replace(fsys FS, path string, b []byte) error {
 		_ = fsys.Remove(name)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	return syncParent(fsys, path)
+	if err := syncParent(fsys, path); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSynced, err)
+	}
+	return nil
 }
+
+// ErrNotSynced means that Replace has put the new content in its place, but a power loss
+// can still bring the old one back.
+var ErrNotSynced = errors.New("replaced, but not safe from a power loss")
 
 // LinkFS is an FS that can give a file a second name.
 type LinkFS interface {

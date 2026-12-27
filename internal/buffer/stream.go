@@ -95,9 +95,18 @@ func (b *Buffer) survey() ([]found, error) {
 		return nil, err
 	}
 	var all []found
+	var reserve fs.FileInfo
+	var positions []fs.FileInfo
 	for _, d := range top {
+		if d.Name() == reserveName && d.Type().IsRegular() {
+			reserve, _ = d.Info() // nil: it is written again
+		}
 		if d.Name() == "buffer.log" || d.Name() == "held.log" {
 			return nil, unsupported(filepath.Join(b.opts.Dir, d.Name()), fsutil.ErrUnsupported)
+		}
+		if strings.HasPrefix(d.Name(), "."+reserveName+"-") {
+			b.reserveTemps = append(b.reserveTemps, filepath.Join(b.opts.Dir, d.Name()))
+			continue
 		}
 		isStream := validStream(strings.TrimSuffix(d.Name(), heldSuffix))
 		if (isStream || d.Name() == unreadableDir) && d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
@@ -162,6 +171,9 @@ func (b *Buffer) survey() ([]found, error) {
 					return nil, unsupported(path, err)
 				}
 				f.hasPosition = true
+				if fi, err := e.Info(); err == nil {
+					positions = append(positions, fi)
+				}
 				if err == nil && h.stream == f.name && h.owner == b.owner && h.number <= maxNumber {
 					f.position, f.positionKey = &h.number, h.key
 				}
@@ -174,6 +186,7 @@ func (b *Buffer) survey() ([]found, error) {
 			all = append(all, f)
 		}
 	}
+	b.lookForReserve(reserve, positions)
 	return all, nil
 }
 
@@ -443,7 +456,7 @@ func (s *Stream) append(obs []submit.Observation) error {
 	// newest one.
 	var active *segment
 	size, size0 := int64(headerSize), int64(0)
-	if n := len(s.segs); n > 0 && !s.untidy && s.segs[n-1].end == s.next {
+	if n := len(s.segs); n > 0 && !s.untidy && s.segs[n-1].end == s.next && s.segs[n-1].key == s.b.key.number {
 		active = s.segs[n-1]
 		size, size0 = active.size, active.size
 	}
@@ -472,6 +485,18 @@ func (s *Stream) append(obs []submit.Observation) error {
 			return fmt.Errorf("buffer write: %w", err)
 		}
 		s.made = true
+	}
+	if !s.positioned {
+		// From here on each position replaces another one, so on a full disk the
+		// reserve is never used up.
+		b, err := s.sealPosition(s.acked)
+		if err == nil {
+			err = fsutil.Replace(s.fs(), filepath.Join(s.dir(), positionName), b)
+		}
+		if err != nil {
+			return fmt.Errorf("buffer write: %w", err)
+		}
+		s.positioned, s.positionKey = true, s.b.key.number
 	}
 	before := *s // for undo
 	for i, run := range runs {
@@ -567,11 +592,15 @@ func (seg *segment) encode(b []byte, base int64, run [][]byte, at time.Time) ([]
 // sync after its rename failed; left behind, it would hide records that later
 // calls write with numbers from its own on. When a file cannot be removed, it
 // and the ones before it stay valid, because the records must follow each other
-// without a gap.
+// without a gap. For the same reason each deletion is durable before the next
+// one: after a power loss a later file must not be back without an earlier one.
 func (s *Stream) undo(before *Stream, active *segment, size int64) {
 	s.untidy = true
 	gone := func(number uint64) bool {
 		err := s.fs().Remove(s.path(&segment{number: number}))
+		if err == nil {
+			_ = s.fs().SyncDir(s.dir()) // a failure matters only with a power loss
+		}
 		return err == nil || errors.Is(err, fs.ErrNotExist)
 	}
 	if !gone(s.next) {
@@ -645,23 +674,29 @@ func (s *Stream) passLoss(seq uint64) uint64 {
 // segment is deleted: a segment missing after the position is damage.
 func (s *Stream) ack(seq uint64) error {
 	seq = s.passLoss(seq)
-	k := s.b.key
-	b, err := sealHeader(k.aead, positionText, header{stream: s.name, number: seq, key: k.number, epoch: s.b.epoch, owner: s.b.owner})
+	b, err := s.sealPosition(seq)
 	if err != nil {
 		return err
 	}
-	if err := fsutil.Replace(s.fs(), filepath.Join(s.dir(), positionName), b); err != nil {
+	if err := s.b.writePosition(filepath.Join(s.dir(), positionName), b); err != nil {
 		return err
 	}
-	s.acked, s.positioned, s.positionKey = seq, true, k.number
+	s.acked, s.positioned, s.positionKey = seq, true, s.b.key.number
 	i := 0
 	for i < len(s.pending) && s.pending[i].seq <= seq {
 		i++
 	}
 	s.pending = s.pending[i:]
 	s.dropDelivered()
+	s.b.ensureReserve()
+	s.b.dropIdleKeys()
 	s.b.renewIdleKey()
 	return nil
+}
+
+func (s *Stream) sealPosition(seq uint64) ([]byte, error) {
+	k := s.b.key
+	return sealHeader(k.aead, positionText, header{stream: s.name, number: seq, key: k.number, epoch: s.b.epoch, owner: s.b.owner})
 }
 
 // dropDelivered deletes the segments before the position. One that cannot be

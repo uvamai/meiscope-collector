@@ -64,7 +64,8 @@ const (
 	mainStream      = "main"
 	heldSuffix      = ".held"
 	unreadableDir   = "unreadable"
-	epochFull       = "full" // host names as they are
+	reserveName     = "reserve" // see writePosition
+	epochFull       = "full"    // host names as they are
 )
 
 var (
@@ -75,8 +76,18 @@ var (
 	// ErrOtherOwner is returned by Open when the directory holds observations
 	// of another Owner. They are not sent or changed.
 	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity; nothing was sent or changed. Use the identity that collected them, or move the buffer directory away: then they are not sent")
+	// ErrDiskLow is returned by Enqueue when the disk has too little free
+	// space (DiskLow). As with ErrFull nothing was taken: the caller keeps its
+	// data (an adapter does not advance its cursor) and tries again later. Going
+	// on with Flush is right, because that makes room.
+	ErrDiskLow = errors.New("the disk is nearly full; the caller keeps its data and tries again later")
 
 	errClosed = errors.New("buffer is closed")
+	// ErrNoRoom is returned by Rekey and FinishRekey when the disk has no room
+	// for the key change. The buffer stays open and works. New observations go
+	// under the new key, if it was made already; the old key stays on disk as
+	// long as KeyChangePending says so.
+	ErrNoRoom = errors.New("not enough free space to finish the key change; the old key is kept for the old segments")
 	// errNoOwnKeys is for a system where nothing shows who may read a key file.
 	errNoOwnKeys = errors.New("a buffer cannot keep its own keys on this system: who may read a key file cannot be checked here")
 )
@@ -102,6 +113,10 @@ type Options struct {
 	Lock *statedir.Lock
 
 	fs fsutil.FS // for tests; the real one by default
+	// FreeSpace returns the free and total bytes of the file system that holds
+	// a directory, as an unprivileged user sees them, and whether that is
+	// known. The real one by default.
+	FreeSpace func(dir string) (free, total uint64, ok bool)
 }
 
 // Submitter sends observations to the core (submit.Client).
@@ -128,7 +143,16 @@ type Buffer struct {
 	named   map[uint32]bool // numbers that segments name which no key opened
 	closed  bool
 	started bool
-	lock    *statedir.Lock // nil: the caller's, or given back
+	// rewriting: a key change is under way (rewrite).
+	rewriting bool
+	lock      *statedir.Lock // nil: the caller's, or given back
+
+	// freeUnknown remembers that the unknown free space was logged once.
+	freeUnknown bool
+	// reserveMissing: the reserve has to be written; reserveLogged: that it
+	// could not be was logged.
+	reserveMissing, reserveLogged bool
+	reserveTemps                  []string // what a crash left while it was written
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
@@ -164,6 +188,9 @@ func Open(opts Options) (*Buffer, error) {
 	testDisk := opts.fs != nil // no directory that could hold a lock
 	if !testDisk {
 		opts.fs = fsutil.OS{}
+	}
+	if opts.FreeSpace == nil {
+		opts.FreeSpace = fsutil.FreeSpace
 	}
 	keys := map[uint32]key{}
 	if !opts.OwnKeys {
@@ -250,17 +277,21 @@ func (b *Buffer) start() error {
 		}
 	}
 	if err := b.rewrite(); err != nil {
-		return fmt.Errorf("key change not finished: %w", err)
+		if !errors.Is(err, ErrNoRoom) {
+			return fmt.Errorf("key change not finished: %w", err)
+		}
+		b.opts.Log.Warn("buffer: " + KeyChangeWaits)
 	}
 	b.started = true
 	b.renewIdleKey()
+	b.ensureReserve()
 	return b.pruneUnreadable()
 }
 
 var streamName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 func validStream(name string) bool {
-	return streamName.MatchString(name) && name != unreadableDir && !strings.HasPrefix(name, keyPrefix)
+	return streamName.MatchString(name) && name != unreadableDir && name != reserveName && !strings.HasPrefix(name, keyPrefix)
 }
 
 // Named returns the stream with this name: up to 48 lower-case letters, digits,
@@ -330,7 +361,9 @@ func (s *Stream) Corrupt() int {
 
 // Files are the names a buffer with only the stream "main" uses in its
 // directory, beside its lock (statedir.DataLock).
-func Files() []string { return []string{mainStream, mainStream + heldSuffix, unreadableDir} }
+func Files() []string {
+	return []string{mainStream, mainStream + heldSuffix, unreadableDir, reserveName}
+}
 
 // Enqueue appends observations durably (written and synced) in order. It
 // refuses the whole call, writing nothing, when any observation carries
@@ -345,6 +378,15 @@ func (s *Stream) Enqueue(_ context.Context, obs []submit.Observation) error {
 	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if s.b.closed {
+		return errClosed
+	}
+	s.expire()
+	s.dropDelivered()
+	if len(obs) > 0 && s.b.diskLow() {
+		return ErrDiskLow
+	}
+	s.b.ensureReserve()
 	if len(s.held.pending) > 0 {
 		if local, others := submit.SplitLocalStore(obs); len(local) > 0 {
 			if err := s.append(others); err != nil {

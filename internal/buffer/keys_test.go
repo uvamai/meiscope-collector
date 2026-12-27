@@ -50,7 +50,7 @@ func newClock() *clock.Fake { return clock.NewFake(time.Date(2026, 10, 24, 0, 0,
 // keysOn returns the names of the key files, except those set aside.
 func keysOn(d *powerloss.Disk) (names []string) {
 	for name := range d.Files() {
-		if path.Dir(filepath.ToSlash(name)) == dirOnDisk && !strings.HasPrefix(path.Base(name), ".") {
+		if path.Dir(filepath.ToSlash(name)) == dirOnDisk && strings.HasPrefix(path.Base(name), keyPrefix) {
 			names = append(names, path.Base(name))
 		}
 	}
@@ -143,7 +143,7 @@ func TestRekey(t *testing.T) {
 			}
 		}
 	}
-	if n != 4 || positions != 2 {
+	if n != 4 || positions != 4 {
 		t.Fatalf("%d segments, %d positions", n, positions)
 	}
 	c := &core{} // without a restart
@@ -297,49 +297,104 @@ func TestEverySyncWithKeysIsNeeded(t *testing.T) {
 	}
 }
 
-// TestRekeyFails: each operation in turn fails. Either the old key stays in use
-// or the buffer is closed until Open finishes the change; nothing is sent in
-// between and nothing is lost.
+// TestRekeyFails: each operation in turn fails. Either the buffer works on with
+// the old keys, or it is closed until Open finishes the change. Then nothing is
+// sent in between. Nothing is lost. A full disk closes it only when a file is
+// already replaced or deleted.
 func TestRekeyFails(t *testing.T) {
-	closed := 0
+	needOwnKeys(t)
+	for _, why := range []syscall.Errno{syscall.EIO, errFull} {
+		t.Run(why.Error(), func(t *testing.T) { rekeyFails(t, why) })
+	}
+}
+
+func rekeyFails(t *testing.T, why syscall.Errno) {
+	closed, waits := 0, 0
 	for fail := 1; ; fail++ {
 		d, clk, n := powerloss.New(), newClock(), 0
 		b, _ := openOwn(t, d, clk)
 		if err := fourParts(b); err != nil {
 			t.Fatal(err)
 		}
+		failed := ""
 		d.Hook = func(op, _ string) error {
 			if op == "read" || op == "open" || op == "readdir" {
 				return nil
 			}
 			if n++; n == fail {
-				return syscall.ENOSPC
+				failed = op
+				return why
 			}
 			return nil
 		}
 		err := b.Rekey()
 		d.Hook = nil
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.ENOSPC) {
+		writes := failed == "create" || failed == "write" || failed == "sync"
+		switch c := (&core{calls: 1 << 30}); {
+		case err == nil && failed == "": // every operation was tried
+			if why == syscall.EIO && (closed < 20 || waits > 0) || why == errFull && waits != 15 {
+				t.Fatalf("closed %d times, waited %d times", closed, waits)
+			}
+			return
+		case err == nil: // a position was written with the reserve
+			if why != errFull {
+				t.Fatalf("operation %d, %s: no error", fail, failed)
+			}
+		case !errors.Is(err, why):
 			t.Fatalf("operation %d: %v", fail, err)
-		}
-		c := &core{calls: 1 << 30}
-		if b.closed {
+		case b.closed:
 			closed++
 			if _, err := b.Flush(ctx, c, 0); !errors.Is(err, errClosed) || len(c.got) > 0 {
 				t.Fatalf("operation %d: %v, sent %v", fail, err, c.got)
 			}
-		} else if _, err := b.Flush(ctx, &core{}, 0); err == nil || errors.Is(err, errClosed) {
-			t.Fatalf("operation %d: the old key is not in use: %v", fail, err)
+			if why == errFull && writes || errors.Is(err, ErrNoRoom) {
+				t.Fatalf("operation %d, %s: closed by a full disk: %v", fail, failed, err)
+			}
+		default:
+			if why == errFull && writes {
+				if waits++; !errors.Is(err, ErrNoRoom) {
+					t.Fatalf("operation %d, %s: %v", fail, failed, err)
+				}
+			}
+			if err := b.Enqueue(ctx, nil); err != nil {
+				t.Fatalf("operation %d: %v", fail, err)
+			}
+			if b.KeyChangePending() {
+				if err := b.FinishRekey(); err != nil || b.KeyChangePending() || !slices.Equal(keysOn(d), []string{"key-2"}) {
+					t.Fatalf("operation %d: %v, keys %v", fail, err, keysOn(d))
+				}
+			}
 		}
 		if err := complete(d, clk, inFourParts); err != nil {
 			t.Fatalf("operation %d: %v", fail, err)
 		}
 	}
-	if closed < 20 {
-		t.Fatalf("closed %d times", closed)
+}
+
+// TestRekeyAgainAfterAFailedSync: a new key that is perhaps not durable is not
+// used, and does not stop the next change.
+func TestRekeyAgainAfterAFailedSync(t *testing.T) {
+	d := powerloss.New()
+	b, _ := openOwn(t, d, newClock())
+	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+		t.Fatal(err)
+	}
+	d.Hook = func(op, _ string) error {
+		if op == "syncdir" {
+			return syscall.EIO
+		}
+		return nil
+	}
+	if err := b.Rekey(); !errors.Is(err, syscall.EIO) || b.closed || b.KeyChangePending() {
+		t.Fatalf("%v, closed %t", err, b.closed)
+	}
+	d.Hook = nil
+	if err := b.Rekey(); err != nil || len(keysOn(d)) != 1 {
+		t.Fatalf("%v, keys %v", err, keysOn(d))
+	}
+	c := &core{}
+	if err := drain(b, c); err != nil || len(c.got) != 3 {
+		t.Fatalf("%v, delivered %v", err, c.got)
 	}
 }
 
@@ -358,8 +413,8 @@ func TestRekeyAfterAFailedCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Hook = nil
-	if n := len(d.Files()); n != 2 {
-		t.Fatalf("%d files, want the key and the leftover", n)
+	if n := len(d.Files()); n != 3 {
+		t.Fatalf("%d files, want the key, the reserve and the leftover", n)
 	}
 	if err := b.Rekey(); err != nil {
 		t.Fatal(err)
@@ -426,7 +481,12 @@ func TestLostKey(t *testing.T) {
 			if err := fourParts(b); err != nil {
 				t.Fatal(err)
 			}
-			segments := len(d.Files()) - 3 // the key and two positions
+			segments := 0
+			for name := range d.Files() {
+				if strings.HasSuffix(name, segmentSuffix) {
+					segments++
+				}
+			}
 			spoil(d)
 			spoiled, kept := d.Files()[file]
 			b, log := openOwn(t, d, clk)

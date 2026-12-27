@@ -34,9 +34,11 @@ import (
 //  3. and renamed over the old one, so at any time it is the old or the new one.
 //  4. When no segment uses them any more, the other keys are deleted.
 //
-// Nothing can be sent before the last step, and steps 2 and 3 need free space
-// for a copy of the largest segment: on a full disk Open fails until there is
-// room. Data under a deleted key cannot be read any more, but deleting a file does not prove that an SSD or a snapshot
+// Steps 2 and 3 need free space for a copy of one segment at a time. Without it
+// the change waits (KeyChangePending): the buffer works with both keys, new
+// observations go under the new one, and FinishRekey, the next start or the
+// delivery of the old segments ends the change. Data under a deleted key cannot
+// be read any more, but deleting a file does not prove that an SSD or a snapshot
 // has no copy of the key.
 const (
 	keyPrefix = "key-"
@@ -191,6 +193,9 @@ func (b *Buffer) newKey() error {
 		return err
 	}
 	if err := fsutil.Replace(b.fs, path, raw); err != nil {
+		if errors.Is(err, fsutil.ErrNotSynced) {
+			_ = b.fs.Remove(path) // nothing uses it, and the next call needs the name
+		}
 		return err
 	}
 	b.lastKey = number
@@ -199,9 +204,18 @@ func (b *Buffer) newKey() error {
 	return nil
 }
 
+// KeyChangeWaits says what to do when KeyChangePending is true, for a log or a
+// status page.
+const KeyChangeWaits = "the change of the buffer's key waits for free space; until it is finished the previous key stays on this host. Free space on the disk that holds the buffer; the change then goes on"
+
 // Rekey encrypts everything in the buffer with a new key and deletes the old
-// one. When it fails after the new key was made, nothing more can be sent or
-// written: after Close, Open finishes the change.
+// one. Only when it returns nil, nothing is left under a key that was there
+// before the call. An earlier change that waits is finished first, so that a
+// full disk does not collect keys.
+//
+// After ErrNoRoom the buffer works on. After any other error behind the first
+// step nothing more can be sent or written: after Close, Open finishes the
+// change.
 func (b *Buffer) Rekey() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -211,14 +225,59 @@ func (b *Buffer) Rekey() error {
 	if !b.opts.OwnKeys {
 		return errors.New("the buffer does not make its keys itself")
 	}
+	if err := b.finishRekey(); err != nil {
+		return err
+	}
 	if err := b.newKey(); err != nil {
-		return fmt.Errorf("buffer key: %w", err)
+		return fmt.Errorf("buffer key: %w", noRoom(err))
+	}
+	return b.finishRekey()
+}
+
+// KeyChangePending reports whether a key change is not finished: the previous
+// key is still on disk.
+func (b *Buffer) KeyChangePending() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.keys) > 1
+}
+
+// FinishRekey goes on with a key change that waits, and does nothing when there
+// is none. It makes no new key. Its errors are those of Rekey.
+func (b *Buffer) FinishRekey() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return errClosed
+	}
+	return b.finishRekey()
+}
+
+func (b *Buffer) finishRekey() error {
+	err := b.rewrite()
+	if err == nil || errors.Is(err, ErrNoRoom) {
+		return err
+	}
+	b.closed = true // what is on disk may be further than what is in memory
+	return fmt.Errorf("buffer key change not finished, close the buffer and open it again: %w", err)
+}
+
+// dropIdleKeys ends a key change that waits when no segment has an old key any
+// more, because then nothing has to be copied. A failure is no reason to stop.
+func (b *Buffer) dropIdleKeys() {
+	if !b.started || b.rewriting || len(b.keys) == 1 {
+		return
+	}
+	for _, s := range b.streams {
+		for _, seg := range slices.Concat(s.segs, s.held.segs) {
+			if seg.key != b.key.number {
+				return
+			}
+		}
 	}
 	if err := b.rewrite(); err != nil {
-		b.closed = true // what is on disk may be further than what is in memory
-		return fmt.Errorf("buffer key change not finished, close the buffer and open it again: %w", err)
+		b.opts.Log.Warn("buffer: could not delete the previous key", "error", err)
 	}
-	return nil
 }
 
 // rewrite does steps 2 to 4 for everything that is not under the current key.
@@ -226,6 +285,8 @@ func (b *Buffer) rewrite() error {
 	if len(b.keys) == 1 {
 		return nil // every segment in use has one of the keys
 	}
+	b.rewriting = true
+	defer func() { b.rewriting = false }()
 	for _, name := range slices.Sorted(maps.Keys(b.streams)) {
 		for _, s := range []*Stream{b.streams[name], b.streams[name].held} {
 			s.dropDelivered()
@@ -247,7 +308,7 @@ func (b *Buffer) rewrite() error {
 			}
 			if s.positioned && s.positionKey != b.key.number {
 				if err := s.ack(s.acked); err != nil {
-					return err
+					return noRoom(err)
 				}
 			}
 			// A deleted segment must not come back after a power loss when its
@@ -298,8 +359,11 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 			return fmt.Errorf("%s: %w: record %d cannot be reached any more; the file was not changed", s.path(seg), fsutil.ErrDamaged, e.seq)
 		}
 	}
-	if err := fsutil.Replace(s.fs(), s.path(seg), out); err != nil {
+	if err := s.b.roomFor(int64(len(out))); err != nil {
 		return err
+	}
+	if err := fsutil.Replace(s.fs(), s.path(seg), out); err != nil {
+		return noRoom(err)
 	}
 	*s.used() += int64(len(out)) - seg.size
 	seg.sealer, seg.key, seg.size = next, s.b.key.number, int64(len(out))
@@ -315,7 +379,7 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 // again; before all streams are loaded that is not known. A failure is no
 // reason to stop: the old key still works.
 func (b *Buffer) renewIdleKey() {
-	if !b.started || !b.opts.OwnKeys || b.opts.Clock.Now().Sub(b.key.made) < maxKeyAge {
+	if !b.started || b.rewriting || !b.opts.OwnKeys || b.opts.Clock.Now().Sub(b.key.made) < maxKeyAge {
 		return
 	}
 	for _, s := range b.streams {

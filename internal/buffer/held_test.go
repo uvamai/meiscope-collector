@@ -108,6 +108,15 @@ func snapshot(t *testing.T, dir string, sub ...string) map[string][]byte {
 
 func content(m map[string][]byte) []byte { return bytes.Join(slices.Collect(maps.Values(m)), nil) }
 
+// contentWithoutReserve is content(snapshot(t, dir)) without the buffer's
+// reserve file, which is not part of the buffer's data.
+func contentWithoutReserve(t *testing.T, dir string) []byte {
+	t.Helper()
+	m := snapshot(t, dir)
+	delete(m, filepath.Join(dir, "reserve"))
+	return content(m)
+}
+
 // restore puts the files in the directories sub of dir, or all, back to a
 // snapshot; others are removed.
 func restore(t *testing.T, dir string, m map[string][]byte, sub ...string) {
