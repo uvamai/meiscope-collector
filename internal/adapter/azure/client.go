@@ -64,6 +64,8 @@ type statusError struct {
 	status       int
 }
 
+func (e *statusError) HTTPStatus() int { return e.status }
+
 func (e *statusError) Error() string {
 	return fmt.Sprintf("azure: %s %s: HTTP %d", e.method, e.path, e.status)
 }

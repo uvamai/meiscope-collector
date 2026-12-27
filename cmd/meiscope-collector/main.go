@@ -108,7 +108,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	return 0
 }
 
-func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) error {
+func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) (err error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
@@ -118,10 +118,11 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	if err != nil {
 		return err
 	}
-	log, err := platform.NewLogger(stderr, cfg)
+	log, shown, err := newLog(stderr, cfg, getenv)
 	if err != nil {
 		return err
 	}
+	defer func() { shown.lastError(&err) }()
 	dir := stateDir(getenv)
 	// Waits for an enrol that is under way.
 	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)
@@ -133,14 +134,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	}
 	defer func() { giveBack(mode) }()
 	if err := identity.Clean(dir); err != nil {
-		log.Warn("temporary files that an interrupted enrolment or renewal left in "+dir+" could not be removed; one of them can hold a private key, readable by its owner only", "error", err.Error())
+		log.Warn("temporary files that an interrupted enrolment or renewal left in the state directory could not be removed; one of them can hold a private key, readable by its owner only", "state_directory", dir, "error", err)
 	}
 	if enrolled {
 		rt, err := newEnrolledRuntime(getenv, cfg, log, defaultEnrolledDeps())
 		if err != nil {
 			return err
 		}
-		rt.mode = mode
+		rt.mode, rt.shown = mode, shown
 		ln, err := net.Listen("tcp", cfg.HealthAddr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", cfg.HealthAddr, err)
@@ -156,12 +157,12 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	submits := false
 	switch {
 	case getenv(envScopeFile) == "":
-		log.Warn("this collector is not enrolled (no identity in " + dir + "): nothing is collected or sent; run \"meiscope-collector enrol\" (docs/install.md)")
+		log.Warn("this collector is not enrolled (no identity in the state directory): nothing is collected or sent; run \"meiscope-collector enrol\" (docs/install.md)", "state_directory", dir)
 	case cfg.CoreURL == "":
 	case !unenrolledSubmitAllowed:
 		return errNotEnrolled(dir)
 	default:
-		log.Warn(unenrolledWarning(dir, "the system roots"))
+		log.Warn(unenrolledWarning, "state_directory", dir, "trusts", "the system roots")
 		submits = true
 	}
 	var form modeSource
@@ -171,6 +172,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 			return err
 		}
 		form = inMode(policy)
+		shown.set(policy)
 	}
 	var sub *submit.Client
 	if submits {
@@ -220,6 +222,7 @@ func serveWith(ctx context.Context, ln net.Listener, log *slog.Logger, interval 
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
+		ErrorLog:          platform.ServerErrors(log),
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()

@@ -60,6 +60,10 @@ This file is renamed to the version at its release.
   sent under its new name".
 - `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
   kept for keys of the collector itself.
+- What Go itself reports about the local HTTP servers (`/healthz` and the
+  receiver) is in the log in the format and with a level like everything else.
+  Two warnings name the state directory in the new field `state_directory`
+  instead of in their text.
 - On Linux the collector asks the kernel not to write its memory to a file after
   a crash, because it holds keys and credentials. The packaged service also has
   `LimitCORE=0`. A crash reporter of the system can have rules of its own.

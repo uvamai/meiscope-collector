@@ -37,7 +37,7 @@ func defaultCTDeps() ctDeps {
 	}
 }
 
-func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps ctDeps) error {
+func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps ctDeps) (err error) {
 	fs := flag.NewFlagSet("ct-poll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	every := fs.Duration("every", 0, "repeat the poll at this interval (e.g. 1h) until stopped; 0 polls once")
@@ -52,22 +52,24 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if err != nil {
 		return err
 	}
-	log, err := platform.NewLogger(stderr, cfg)
+	log, shown, err := newLog(stderr, cfg, getenv)
 	if err != nil {
 		return err
 	}
+	defer func() { shown.lastError(&err) }()
 	ctCfg, err := ct.LoadConfig(getenv)
 	if err != nil {
 		return err
 	}
 	if cfg.CoreURL == "" && len(ctCfg.Domains) == 0 {
-		return errors.New("no owned domains: set MEISCOPE_CORE_URL to read them from the core, or MEISCOPE_CT_DOMAINS for a dry run")
+		return plain("no owned domains: set MEISCOPE_CORE_URL to read them from the core, or MEISCOPE_CT_DOMAINS for a dry run")
 	}
 	policy, held, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
 	defer release()
+	shown.set(policy)
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return err
@@ -91,7 +93,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		}
 		if coreHC == nil {
 			coreHC = deps.core
-			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots"))
+			log.Warn(unenrolledWarning, "state_directory", stateDir(getenv), "trusts", "the system roots")
 		}
 		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
 		if err != nil {
@@ -277,7 +279,9 @@ func ownedDomains(ctx context.Context, sub *submit.Client, log *slog.Logger) (ct
 	return ct.ParseDomains(ok)
 }
 
-func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps ctDeps) error {
+func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps ctDeps) (err error) {
+	shown := newLogMode(getenv)
+	defer func() { shown.lastError(&err) }()
 	fs := flag.NewFlagSet("ct-baseline", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	domain := fs.String("domain", "", "owned domain to measure (required)")
@@ -286,7 +290,7 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return err
 	}
 	if *domain == "" || fs.NArg() > 0 {
-		return errors.New("usage: ct-baseline --domain example.com [--json]")
+		return plain("usage: ct-baseline --domain example.com [--json]")
 	}
 	ctCfg, err := ct.LoadConfig(getenv)
 	if err != nil {
@@ -296,10 +300,11 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	_, _, release, err := holdMode(ctx, getenv)
+	policy, _, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
+	shown.set(policy)
 	defer release()
 	creds, err := deps.creds(getenv)
 	if err != nil {

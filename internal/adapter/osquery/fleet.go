@@ -85,6 +85,8 @@ type statusError struct {
 	status int
 }
 
+func (e *statusError) HTTPStatus() int { return e.status }
+
 func (e *statusError) Error() string { return fmt.Sprintf("fleet: GET %s: HTTP %d", e.path, e.status) }
 
 // detectFamily picks the reports endpoints when Fleet has them.

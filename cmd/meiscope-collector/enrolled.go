@@ -69,15 +69,14 @@ func sameURL(a, b string) bool {
 // errNotEnrolled is a release build's refusal to submit from a host with no
 // identity in dir.
 func errNotEnrolled(dir string) error {
-	return fmt.Errorf("this host is not enrolled (no identity in %s): observations are sent to the core only with the collector certificate, over the pinned connection made at enrolment; run \"meiscope-collector enrol\" (docs/install.md), or unset MEISCOPE_CORE_URL for a dry run", dir)
+	return tell("this host is not enrolled: observations are sent to the core only from an enrolled host; run \"meiscope-collector enrol\" (docs/install.md), or unset MEISCOPE_CORE_URL for a dry run",
+		fmt.Errorf("this host is not enrolled (no identity in %s): observations are sent to the core only with the collector certificate, over the pinned connection made at enrolment; run \"meiscope-collector enrol\" (docs/install.md), or unset MEISCOPE_CORE_URL for a dry run", dir))
 }
 
 // unenrolledWarning is what a development build logs before it submits from
-// a host with no identity in dir; roots names what the core's certificate is
-// checked against instead of the pinned CA.
-func unenrolledWarning(dir, roots string) string {
-	return fmt.Sprintf("this host is not enrolled (no identity in %s) and this is a development build: the core is reached without a collector certificate and its TLS certificate is checked against %s, not a pinned CA; release builds refuse to submit (docs/install.md)", dir, roots)
-}
+// a host with no identity. The attribute "trusts" names what the core's
+// certificate is checked against instead of the pinned CA.
+const unenrolledWarning = "this host is not enrolled (no identity in the state directory) and this is a development build: the core is reached without a collector certificate and its TLS certificate is not checked against a pinned CA; release builds refuse to submit (docs/install.md)"
 
 // enrolledCoreClient returns the client that a standalone command (adapter
 // run, ct-poll) uses for the core at coreURL when this host is enrolled:
@@ -109,15 +108,15 @@ func enrolledCoreClient(held bool, getenv func(string) string, coreURL string, b
 		return nil, nil, nil // development build, not enrolled: no pinned client
 	}
 	if !held {
-		return nil, nil, fmt.Errorf("this collector was enrolled a moment ago (identity in %s): run the command again", dir)
+		return nil, nil, tell("this collector was enrolled a moment ago: run the command again", fmt.Errorf("this collector was enrolled a moment ago (identity in %s): run the command again", dir))
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !sameURL(coreURL, store.CoreURL()) {
-		return nil, nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
-			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL()))
+		return nil, nil, tell("MEISCOPE_CORE_URL is not the core this collector enrolled with: set it to that core, or enrol again against the new core", fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: set MEISCOPE_CORE_URL to that core, or enrol again against the new core",
+			platform.RedactURL(coreURL), platform.RedactURL(store.CoreURL())))
 	}
 	if base == nil {
 		// As in run, MEISCOPE_CA_BUNDLE is not read: this transport only
@@ -209,6 +208,7 @@ type enrolledRuntime struct {
 	ctPoll  func(context.Context) error // nil when CT polling is off
 	clk     clock.Clock
 	log     *slog.Logger
+	shown   *logMode // the mode of log; nil in tests
 
 	readMode func(context.Context) (privacy.Policy, error) // see loadMode
 
@@ -233,16 +233,16 @@ type enrolledRuntime struct {
 func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *slog.Logger, deps enrolledDeps) (*enrolledRuntime, error) {
 	dir := stateDir(getenv)
 	if getenv(envScopeFile) != "" {
-		return nil, fmt.Errorf("%s is set, but this collector is enrolled (identity in %s) and takes its scopes from the core: unset %s and %s",
-			envScopeFile, dir, envScopeFile, envScopeKeys)
+		return nil, tell(envScopeFile+" is set, but this collector is enrolled and takes its scopes from the core: unset it and "+envScopeKeys, fmt.Errorf("%s is set, but this collector is enrolled (identity in %s) and takes its scopes from the core: unset %s and %s",
+			envScopeFile, dir, envScopeFile, envScopeKeys))
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.CoreURL != "" && !sameURL(cfg.CoreURL, store.CoreURL()) {
-		return nil, fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: unset MEISCOPE_CORE_URL, or enrol again against the new core",
-			platform.RedactURL(cfg.CoreURL), platform.RedactURL(store.CoreURL()))
+		return nil, tell("MEISCOPE_CORE_URL is not the core this collector enrolled with: unset it, or enrol again against the new core", fmt.Errorf("MEISCOPE_CORE_URL is %s, but this collector enrolled with the core at %s: unset MEISCOPE_CORE_URL, or enrol again against the new core",
+			platform.RedactURL(cfg.CoreURL), platform.RedactURL(store.CoreURL())))
 	}
 	refresh, err := durationSetting(getenv, envScopeRefresh, scopesync.DefaultRefresh, scopesync.MinRefresh, scopesync.MaxRefresh, false)
 	if err != nil {
@@ -538,7 +538,7 @@ func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 // idle is called every idle interval by serve.
 func (rt *enrolledRuntime) idle() {
 	if rt.isExpired() {
-		rt.log.Error("the collector certificate has expired: the collector no longer calls the core", "action", enrol.ErrExpired.Error())
+		rt.log.Error("the collector certificate has expired: the collector no longer calls the core", "action", enrol.ErrExpired)
 	}
 }
 

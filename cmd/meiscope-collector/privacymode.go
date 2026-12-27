@@ -25,7 +25,20 @@ const (
 
 // errModeUnsupported refuses to collect in a mode in which this version would
 // send host names as they are.
-var errModeUnsupported = errors.New("this collector is set up for metadata-only mode, which this version cannot collect in: nothing is collected or sent")
+var errModeUnsupported = plain("this collector is set up for metadata-only mode, which this version cannot collect in: nothing is collected or sent")
+
+// modeBeforeCollecting is the mode of the log until the mode to collect in is
+// known. Nothing was collected then, so there can be no name to hide unless one
+// of the two signs says so now. The answer is not good enough to collect in.
+func modeBeforeCollecting(getenv func(string) string) privacy.Policy {
+	if v := strings.TrimSpace(getenv(envPrivacyMode)); v != "" && v != modeFull {
+		return privacy.Policy{}
+	}
+	if _, marked, err := identity.ReadMark(stateDir(getenv)); marked || errors.Is(err, identity.ErrMark) {
+		return privacy.Policy{}
+	}
+	return privacy.Full()
+}
 
 // modeToCollect returns the mode to collect in, or why nothing may be
 // collected. On an enrolled host the caller holds statedir.PrivacyLock, taken
@@ -50,7 +63,8 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 	if enrolled {
 		var err error
 		if mark, marked, err = identity.ReadMark(stateDir(getenv)); err != nil {
-			return privacy.Policy{}, fmt.Errorf("nobody can tell whether host names may be sent, so nothing is collected or sent: %w (state directory %s)", err, stateDir(getenv))
+			return privacy.Policy{}, tell("nobody can tell whether host names may be sent, so nothing is collected or sent: identity.pem in the state directory cannot be read, or its mark of metadata-only mode is damaged",
+				fmt.Errorf("nobody can tell whether host names may be sent, so nothing is collected or sent: %w (state directory %s)", err, stateDir(getenv)))
 		}
 	}
 	set := false
@@ -59,22 +73,24 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 	case modeMetadataOnly:
 		set = true
 	default:
-		return privacy.Policy{}, fmt.Errorf("%s is %s: it can be %s or %s; nothing is collected or sent", envPrivacyMode, strconv.QuoteToASCII(platform.Clip(v, 50)), modeFull, modeMetadataOnly)
+		return privacy.Policy{}, tell(envPrivacyMode+" can be "+modeFull+" or "+modeMetadataOnly+"; nothing is collected or sent",
+			fmt.Errorf("%s is %s: it can be %s or %s; nothing is collected or sent", envPrivacyMode, strconv.QuoteToASCII(platform.Clip(v, 50)), modeFull, modeMetadataOnly))
 	}
 	switch {
 	case !marked && !set:
 		return privacy.Full(), nil
 	case !set:
-		return privacy.Policy{}, fmt.Errorf("this collector is set up for metadata-only mode, but %s=%s is missing in its settings: add it; nothing is collected or sent", envPrivacyMode, modeMetadataOnly)
+		return privacy.Policy{}, plain("this collector is set up for metadata-only mode, but " + envPrivacyMode + "=" + modeMetadataOnly + " is missing in its settings: add it; nothing is collected or sent")
 	case !marked:
-		return privacy.Policy{}, fmt.Errorf("%s is %s, but this collector is not set up for metadata-only mode: nothing is collected or sent", envPrivacyMode, modeMetadataOnly)
+		return privacy.Policy{}, plain(envPrivacyMode + " is " + modeMetadataOnly + ", but this collector is not set up for metadata-only mode: nothing is collected or sent")
 	}
 	key, err := hostnameKey(ctx, getenv)
 	if err != nil {
 		return privacy.Policy{}, err
 	}
 	if id := key.ID(); id != mark.KeyID {
-		return privacy.Policy{}, fmt.Errorf("the hostname key is not the one this collector was set up with (expected id %s, found %s): put the right key back from your backup; nothing is collected or sent", mark.KeyID, id)
+		return privacy.Policy{}, tell("the hostname key is not the one this collector was set up with: put the right key back from your backup; nothing is collected or sent",
+			fmt.Errorf("the hostname key is not the one this collector was set up with (expected id %s, found %s): put the right key back from your backup; nothing is collected or sent", mark.KeyID, id))
 	}
 	return privacy.MetadataOnly(key)
 }
@@ -92,7 +108,8 @@ func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, 
 		text, err = src.Get(ctx, credential.RefHostnameKey)
 	}
 	if err != nil {
-		return privacy.Key{}, fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup; nothing is collected or sent", credential.RefHostnameKey, err)
+		return privacy.Key{}, tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup; nothing is collected or sent",
+			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup; nothing is collected or sent", credential.RefHostnameKey, err))
 	}
 	key, err := privacy.ParseKey(text.Reveal())
 	if err != nil {
