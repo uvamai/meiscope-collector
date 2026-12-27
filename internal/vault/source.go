@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -88,21 +87,11 @@ func ReadFile(path string, env Env) (*Config, error) {
 // for ever.
 func readAdmin(path string, limit int64) ([]byte, error) {
 	path = filepath.Clean(path)
-	f, err := os.OpenFile(path, os.O_RDONLY|nonblock, 0) //nolint:gosec // a file the admin names
+	f, err := openAdmin(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	if err := onlyAdmin(path, st); err != nil {
-		return nil, err
-	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err

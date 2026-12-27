@@ -1,9 +1,19 @@
 package vault
 
-import "io/fs"
+import (
+	"errors"
+	"fmt"
+	"os"
 
-const nonblock = 0
+	"github.com/uvamai/meiscope-collector/internal/winsec"
+)
 
-// onlyAdmin checks nothing on Windows: a file has no owner and mode there that
-// Go could tell.
-func onlyAdmin(string, fs.FileInfo) error { return nil }
+// openAdmin opens a file that only the system, the administrators and the user
+// who runs the command can change.
+func openAdmin(path string) (*os.File, error) {
+	f, err := winsec.OpenTrusted(path)
+	if errors.Is(err, winsec.ErrRefused) {
+		return nil, fmt.Errorf("%w: it says where the sign-in secret is sent. Check its content, and keep it in a file that only administrators can change", err)
+	}
+	return f, err
+}
