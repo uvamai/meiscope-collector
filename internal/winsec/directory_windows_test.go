@@ -309,7 +309,11 @@ func TestASecondNameForAnAdministratorsFile(t *testing.T) {
 // TestADriveWithoutRights: FAT has no owners and no access lists.
 func TestADriveWithoutRights(t *testing.T) {
 	dir := base(t)
-	disk, letter := filepath.Join(dir, "fat.vhd"), ""
+	// Beside dir, which has to be gone at the end: a disk that stays attached
+	// cannot be removed.
+	disks := dir + "-disk"
+	mkdir(t, disks, "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	disk, letter := filepath.Join(disks, "fat.vhd"), ""
 	drives, err := windows.GetLogicalDrives()
 	check(t, err)
 	for i := 25; i > 3 && letter == ""; i-- {
@@ -317,17 +321,24 @@ func TestADriveWithoutRights(t *testing.T) {
 			letter = string(rune('A' + i))
 		}
 	}
-	diskpart := func(lines ...string) {
-		t.Helper()
+	diskpart := func(lines ...string) error {
 		script := filepath.Join(dir, "script.txt")
-		check(t, os.WriteFile(script, []byte(strings.Join(lines, "\r\n")+"\r\n"), 0o600))
-		if out, err := exec.CommandContext(context.Background(), "diskpart", "/s", script).CombinedOutput(); err != nil { //nolint:gosec // a path of the test
-			t.Fatalf("diskpart: %v: %s", err, out)
+		if err := os.WriteFile(script, []byte(strings.Join(lines, "\r\n")+"\r\n"), 0o600); err != nil {
+			return err
 		}
+		if out, err := exec.CommandContext(context.Background(), "diskpart", "/s", script).CombinedOutput(); err != nil { //nolint:gosec // a path of the test
+			return fmt.Errorf("diskpart: %w: %s", err, out)
+		}
+		return nil
 	}
 	choose := fmt.Sprintf(`select vdisk file="%s"`, disk)
-	diskpart(fmt.Sprintf(`create vdisk file="%s" maximum=100 type=fixed`, disk), choose, "attach vdisk", "create partition primary", "format fs=fat32 quick", "assign letter="+letter)
-	t.Cleanup(func() { diskpart(choose, "detach vdisk") })
+	t.Cleanup(func() {
+		tidy(t.Logf, "remove the disk", time.Second, func() error { return os.RemoveAll(disks) })
+	})
+	check(t, diskpart(fmt.Sprintf(`create vdisk file="%s" maximum=100 type=fixed`, disk), choose, "attach vdisk", "create partition primary", "format fs=fat32 quick", "assign letter="+letter))
+	t.Cleanup(func() {
+		tidy(t.Logf, "detach the disk", time.Second, func() error { return diskpart(choose, "detach vdisk") })
+	})
 	there := letter + `:\there`
 	check(t, os.Mkdir(there, 0o700))
 	_, err = OpenRoot(there, ServiceWrites)
