@@ -10,12 +10,15 @@ Apache-2.0. The source code is public so that you can read and verify
 exactly what runs in your network; release binaries are built by the public
 pipeline in `.github/workflows` and signed (cosign keyless, SBOM, provenance).
 
-In short: this licence lets you read the source code, run the official signed
-releases unchanged, and build from source only to check that a build matches an
-official release or to test its security. It does not let you distribute the
+In short: this licence lets you read the source code to understand it and check
+its security; run the official signed releases, unchanged, in your own networks
+and those you are authorised to manage, to use or evaluate the Meiscope service;
+and build from source only to check that a build matches an official release or
+to test its security, never for production. It does not let you distribute the
 collector, change it or run a changed version, use it in another product or
 service, or remove, bypass or falsify its signatures, integrity checks, scan limits
-or identification. This summary is not the licence; the text in LICENSE applies.
+or identification. The full list, and the rights for security research, are in
+LICENSE. This summary is not the licence; the text in LICENSE applies.
 
 See [docs/review.md](docs/review.md) for how to read the source and verify a release.
 
