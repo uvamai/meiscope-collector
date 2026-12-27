@@ -60,7 +60,7 @@ func TestErrorText(t *testing.T) {
 		"scope: invalid":                                         fmt.Errorf("%w: zz-marker", scope.ErrInvalid),
 		`scope: invalid: target 2: host "[hidden]" is not a single DNS name or IP address`: scopeWith(t, "zz marker"),
 		"what to do": fmt.Errorf("zz-marker: %w", tell("what to do", name)),
-		(&privacy.FormError{Index: 3, Field: "target.host"}).Error(): fmt.Errorf("zz-marker: %w", &privacy.FormError{Index: 3, Field: "target.host"}),
+		(&privacy.FormError{Index: 3, Field: "target.host"}).Error():                   fmt.Errorf("zz-marker: %w", &privacy.FormError{Index: 3, Field: "target.host"}),
 		"the internal deny line is not valid: entry 2 is not an address or CIDR block": denyErr,
 	} {
 		if got := errorText(err); got != want {

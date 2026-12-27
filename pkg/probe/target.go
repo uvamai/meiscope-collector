@@ -46,15 +46,15 @@ func forbiddenPrefixes() []netip.Prefix {
 		// Reserved ranges that are never probed: shared address space, IETF
 		// protocol assignments, benchmarking, class E, and the deprecated or
 		// special IPv6 ranges.
-		netip.MustParsePrefix("100.64.0.0/10"),   // shared address space, carrier-grade NAT (RFC 6598)
-		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
-		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
-		netip.MustParsePrefix("240.0.0.0/4"),     // class E, reserved
-		netip.MustParsePrefix("fec0::/10"),       // site-local, deprecated
-		netip.MustParsePrefix("2002::/16"),       // 6to4
-		netip.MustParsePrefix("2001::/32"),       // Teredo
-		netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix (RFC 8215)
-		netip.MustParsePrefix("::/96"),           // IPv4-compatible IPv6, deprecated
+		netip.MustParsePrefix("100.64.0.0/10"),  // shared address space, carrier-grade NAT (RFC 6598)
+		netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+		netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
+		netip.MustParsePrefix("240.0.0.0/4"),    // class E, reserved
+		netip.MustParsePrefix("fec0::/10"),      // site-local, deprecated
+		netip.MustParsePrefix("2002::/16"),      // 6to4
+		netip.MustParsePrefix("2001::/32"),      // Teredo
+		netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 local-use prefix (RFC 8215)
+		netip.MustParsePrefix("::/96"),          // IPv4-compatible IPv6, deprecated
 	}
 }
 
