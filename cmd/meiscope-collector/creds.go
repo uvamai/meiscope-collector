@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,7 +41,8 @@ func showRefs(refs []string) string {
 
 // Credential file settings: MEISCOPE_CREDENTIAL_FILE is the age-encrypted
 // credential file, MEISCOPE_CREDENTIAL_KEY_FILE the collector's age identity
-// file (its keystore).
+// file (its keystore). With neither, both are in the state directory
+// (credential.DefaultFile, credential.DefaultKeyFile).
 const (
 	envCredentialFile = "MEISCOPE_CREDENTIAL_FILE"     //nolint:gosec // an environment variable name
 	envCredentialKey  = "MEISCOPE_CREDENTIAL_KEY_FILE" //nolint:gosec // an environment variable name
@@ -50,17 +53,37 @@ const (
 // source to all its parts.
 type credentialSource func(getenv func(string) string) (credential.Source, error)
 
-// fileSource returns the configured encrypted-file source, or false when
-// neither variable is set. One without the other is an error.
-func fileSource(getenv func(string) string) (credential.FileSource, bool, error) {
+// credentialFiles returns where the credential file and its key are, and
+// whether settings say so. One setting without the other is an error.
+func credentialFiles(getenv func(string) string) (src credential.FileSource, set bool, err error) {
 	f, k := getenv(envCredentialFile), getenv(envCredentialKey)
 	switch {
 	case f == "" && k == "":
-		return credential.FileSource{}, false, nil
+		dir := stateDir(getenv)
+		return credential.FileSource{Path: filepath.Join(dir, credential.DefaultFile), IdentityPath: filepath.Join(dir, credential.DefaultKeyFile)}, false, nil
 	case f == "" || k == "":
 		return credential.FileSource{}, false, fmt.Errorf("set both %s and %s, or neither", envCredentialFile, envCredentialKey)
 	}
 	return credential.FileSource{Path: f, IdentityPath: k}, true, nil
+}
+
+// fileSource returns the encrypted-file source, or false when there is none:
+// no setting names one, and the state directory holds no credential file. A
+// key alone is no source, nothing was stored yet. A state directory that
+// cannot be looked into is an error, not "no credentials".
+func fileSource(getenv func(string) string) (credential.FileSource, bool, error) {
+	src, set, err := credentialFiles(getenv)
+	if err != nil || set {
+		return src, set, err
+	}
+	_, err = os.Lstat(src.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return credential.FileSource{}, false, nil
+	}
+	if err != nil {
+		return credential.FileSource{}, false, fmt.Errorf("credential file: %w (run as the service user or root, or check MEISCOPE_STATE_DIR)", err)
+	}
+	return src, true, nil
 }
 
 // httpDebugGuard refuses to run with Go's HTTP/2 debug log switched on: it
@@ -159,23 +182,20 @@ func readLine(r io.Reader) (string, error) {
 // which would land in shell history), delete removes one, list prints the
 // references only, and vault names the credentials that come from a vault.
 func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
-	fs := flag.NewFlagSet("credential", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	flags := flag.NewFlagSet("credential", flag.ContinueOnError)
+	flags.SetOutput(stderr)
 	if len(args) == 0 {
 		return errors.New("usage: credential init | set REF (value on stdin) | delete REF | list")
 	}
 	sub, rest := args[0], args[1:]
 	if sub != "vault" { // it has flags of its own
-		if err := fs.Parse(rest); err != nil {
+		if err := flags.Parse(rest); err != nil {
 			return err
 		}
 	}
-	src, ok, err := fileSource(getenv)
+	src, _, err := credentialFiles(getenv)
 	if err != nil {
 		return err
-	}
-	if !ok {
-		return fmt.Errorf("set both %s and %s", envCredentialFile, envCredentialKey)
 	}
 	switch sub {
 	case "init":
@@ -185,29 +205,32 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		fmt.Fprintf(stdout, "created the identity file %s (mode 0600); back it up separately from the credential file\n", src.IdentityPath)
 		return nil
 	case "set":
-		if fs.NArg() != 1 {
+		if flags.NArg() != 1 {
 			return errors.New("usage: credential set REF (the value is read from standard input)")
 		}
-		if err := notFromVault(getenv, fs.Arg(0)); err != nil { // before the value is typed
+		if err := credential.MaySet(flags.Arg(0)); err != nil { // before the value is typed
 			return err
 		}
-		value, err := readValue(stdin, stderr, "value for "+fs.Arg(0))
+		if err := notFromVault(getenv, flags.Arg(0)); err != nil {
+			return err
+		}
+		value, err := readValue(stdin, stderr, "value for "+flags.Arg(0))
 		if err != nil {
 			return fmt.Errorf("%w; nothing was stored", err)
 		}
 		err = src.WithLock(ctx, true, func(l *credential.Locked) error {
-			if err := notFromVault(getenv, fs.Arg(0)); err != nil {
+			if err := notFromVault(getenv, flags.Arg(0)); err != nil {
 				return err
 			}
-			return l.Set(fs.Arg(0), value)
+			return l.Set(flags.Arg(0), value)
 		})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "stored credential %s\n", fs.Arg(0))
+		fmt.Fprintf(stdout, "stored credential %s in %s\n", flags.Arg(0), src.Path)
 		return nil
 	case "delete":
-		if fs.NArg() != 1 {
+		if flags.NArg() != 1 {
 			return errors.New("usage: credential delete REF")
 		}
 		err := src.WithLock(ctx, false, func(l *credential.Locked) error {
@@ -215,16 +238,16 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 			if err != nil {
 				return err
 			}
-			v, _ := c.Get(fs.Arg(0))
-			if err := notTheBufferKey(getenv, fs.Arg(0), v); err != nil {
+			v, _ := c.Get(flags.Arg(0))
+			if err := notTheBufferKey(getenv, flags.Arg(0), v); err != nil {
 				return err
 			}
-			return l.Delete(fs.Arg(0))
+			return l.Delete(flags.Arg(0))
 		})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "deleted credential %s\n", fs.Arg(0))
+		fmt.Fprintf(stdout, "deleted credential %s in %s\n", flags.Arg(0), src.Path)
 		return nil
 	case "vault":
 		return vaultCmd(ctx, rest, stdout, stderr, getenv, src)

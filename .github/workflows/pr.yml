@@ -62,7 +62,7 @@ jobs:
       # (internal/statedir, internal/credential, internal/vault,
       # internal/identity, a full disk in internal/buffer and internal/enrol,
       # which root has to mount, and enrol without CAP_CHOWN or CAP_FOWNER and
-      # "credential vault" in cmd/meiscope-collector). The
+      # the credential commands in cmd/meiscope-collector). The
       # step fails when those tests are skipped or missing, not only when they
       # fail. Last in the job, so no later step builds into a Go cache that
       # root has written to; the setup-go post step that saves the cache
@@ -76,7 +76,7 @@ jobs:
           sudo mkdir /mnt/coarse
           sudo mount -o loop "$RUNNER_TEMP/coarse.img" /mnt/coarse
           sudo -E env "PATH=$PATH" TEST_COARSE_DIR=/mnt/coarse go test -count=1 -v ./internal/statedir/... ./internal/credential/... ./internal/vault/... ./internal/identity/... >"$out" 2>&1 || { cat "$out"; exit 1; }
-          sudo -E env "PATH=$PATH" go test -count=1 -v -run '^(TestEnrolWithoutCAP(CHOWN|FOWNER)KeepsTheCode|TestRootGivesTheVaultSetupToTheService)$' ./cmd/meiscope-collector/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
+          sudo -E env "PATH=$PATH" go test -count=1 -v -run '^(TestEnrolWithoutCAP(CHOWN|FOWNER)KeepsTheCode|TestRootGivesTheVaultSetupToTheService|TestRootSetsUpCredentialsForTheService)$' ./cmd/meiscope-collector/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
           # Two small file systems that the tests fill completely.
           truncate -s 64M "$RUNNER_TEMP/full.img"
           mkfs.ext4 -q -m 0 "$RUNNER_TEMP/full.img"
@@ -117,6 +117,8 @@ jobs:
           grep -q -e '^--- PASS: TestEnrolWithoutCAPCHOWNKeepsTheCode ' "$out"
           grep -q -e '^--- PASS: TestEnrolWithoutCAPFOWNERKeepsTheCode ' "$out"
           grep -q -e '^--- PASS: TestRootGivesTheVaultSetupToTheService ' "$out"
+          grep -q -e '^--- PASS: TestRootSetsUpCredentialsForTheService ' "$out"
+          grep -q -e '^--- PASS: TestInspectAsRoot ' "$out"
 
   zoo:
     name: probe plugins (TLS zoo)

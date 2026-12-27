@@ -3,7 +3,9 @@ package buffer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,6 +26,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -36,7 +39,7 @@ const dirOnDisk = "/state/buffer"
 
 func options(d *powerloss.Disk, log *bytes.Buffer) Options {
 	return Options{
-		Dir: dirOnDisk, Key: credential.NewSecret(strings.Repeat("\x07", KeySize)), MaxBytes: 12_000, fs: d,
+		Dir: dirOnDisk, Policy: privacy.Full(), Key: credential.NewSecret(strings.Repeat("\x07", KeySize)), MaxBytes: 12_000, fs: d,
 		Clock: clock.NewFake(time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)),
 		Log:   slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -71,6 +74,8 @@ type core struct {
 	ordered bool
 	off     bool
 	calls   int
+	// number, when set, is asked for the number of an observation.
+	number func(submit.Observation) int
 }
 
 func (c *core) Submit(_ context.Context, obs []submit.Observation) (submit.Result, error) {
@@ -81,6 +86,9 @@ func (c *core) Submit(_ context.Context, obs []submit.Observation) (submit.Resul
 	c.calls--
 	for i, o := range obs {
 		n, _ := strconv.Atoi(o.Target.Path[1:])
+		if c.number != nil {
+			n = c.number(o)
+		}
 		if c.off {
 			r.Rejected = append(r.Rejected, submit.Rejection{Index: i, Code: "invalid_target", Message: submit.LocalStoreDisabled + ": off"})
 			continue
@@ -1156,16 +1164,121 @@ func TestMissingPositionIsReported(t *testing.T) {
 	}
 }
 
-// TestAnotherEpochIsRefused: see TestAnotherOwnerOrKeyIsRefused.
-func TestAnotherEpochIsRefused(t *testing.T) {
-	d := powerloss.New()
-	b, _ := mustOpen(t, d)
-	b.epoch[0] ^= 1
-	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
+// whole is numbered with all that metadata-only mode asks for.
+func whole(from, n int) []submit.Observation {
+	out := numbered(from, n)
+	for i := range out {
+		out[i].Outcome = submit.OutcomeReached
+		out[i].Adapter = &submit.AdapterEvidence{Source: "osquery", File: &submit.FileDigest{SHA256: strings.Repeat("0a", 32)}}
+	}
+	return out
+}
+
+func hashing(t *testing.T) privacy.Policy {
+	t.Helper()
+	p, err := privacy.MetadataOnly(privacy.NewKey())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(options(d, &bytes.Buffer{})); !errors.Is(err, ErrOtherOwner) {
+	return p
+}
+
+// TestAnotherModeIsRefused: see TestAnotherOwnerOrKeyIsRefused. What waits stays
+// as it is, and goes on when the mode is back. Once nothing waits, any mode may
+// use the directory.
+func TestAnotherModeIsRefused(t *testing.T) {
+	if _, err := Open(Options{Dir: t.TempDir(), Key: options(nil, nil).Key}); !errors.Is(err, privacy.ErrNoPolicy) {
+		t.Fatalf("without a mode: %v", err)
+	}
+	one, two := hashing(t), hashing(t)
+	for name, c := range map[string]struct {
+		was, is privacy.Policy
+		err     error
+	}{
+		"clear to hashed": {privacy.Full(), one, ErrClearWaits}, // with OwnKeys see TestSwitch
+		"hashed to clear": {one, privacy.Full(), ErrOtherMode}, "another key": {one, two, ErrOtherMode},
+	} {
+		d := powerloss.New()
+		open := func(p privacy.Policy) (*Buffer, error) {
+			o := options(d, &bytes.Buffer{})
+			o.Policy = p
+			return Open(o)
+		}
+		b, err := open(c.was)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Enqueue(ctx, whole(0, 2)); err != nil {
+			t.Fatal(err)
+		}
+		before := d.Files()
+		if _, err := open(c.is); !errors.Is(err, c.err) || !maps.EqualFunc(before, d.Files(), bytes.Equal) {
+			t.Errorf("%s: %v, or the disk changed", name, err)
+		}
+		if b, err = open(c.was); err != nil || b.Depth() != 2 {
+			t.Fatalf("%s: back again: %v", name, err)
+		}
+		if err := drain(b, &core{}); err != nil {
+			t.Fatal(err)
+		}
+		if b, err = open(c.is); err != nil || b.Depth() != 0 {
+			t.Errorf("%s, nothing waits: %v", name, err)
+		}
+	}
+}
+
+// TestTheClearFormIsTheOldOne: a buffer of a version that had no mode is one of
+// the mode that sends names as they are.
+func TestTheClearFormIsTheOldOne(t *testing.T) {
+	if b, _ := mustOpen(t, powerloss.New()); b.epoch != sha256.Sum256([]byte("full")) {
+		t.Errorf("%x", b.epoch)
+	}
+}
+
+// TestTheBufferHoldsTheForm: the records on the disk are in the form of the
+// mode, those that are held for the core's switch too. What has no form is
+// counted in the log. A private key is still refused.
+func TestTheBufferHoldsTheForm(t *testing.T) {
+	const name = "h.example.test"
+	d, p := powerloss.New(), hashing(t)
+	var log bytes.Buffer
+	o := options(d, &log)
+	o.Policy, o.Log = p, slog.New(slog.NewTextHandler(&log, nil))
+	b, err := Open(o)
+	if err != nil {
 		t.Fatal(err)
+	}
+	none := whole(9, 1)[0]
+	none.Outcome = "unknown"
+	collected := append(whole(0, 3), none)
+	if text, err := json.Marshal(collected[0]); err != nil || !strings.Contains(string(text), name) {
+		t.Fatalf("%v: no name in %s", err, text)
+	}
+	if err := b.Enqueue(ctx, collected); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), privacy.DroppedMessage) || strings.Contains(log.String(), name) || b.Depth() != 3 {
+		t.Errorf("depth %d, log: %s", b.Depth(), log.String())
+	}
+	look := func(where string, s *Stream) {
+		t.Helper()
+		s.b.mu.Lock()
+		obs, damaged, err := s.read(s.pending)
+		s.b.mu.Unlock()
+		text, jsonErr := json.Marshal(obs)
+		if err := errors.Join(err, jsonErr, p.Check(obs)); err != nil || damaged != 0 || len(obs) != 3 || strings.Contains(string(text), name) {
+			t.Errorf("%s: %v, %d damaged, %s", where, err, damaged, text)
+		}
+	}
+	look("waiting", b.Stream)
+	if _, err := b.Flush(ctx, &core{off: true, calls: 1}, 10); err != nil {
+		t.Fatal(err)
+	}
+	look("held", b.held)
+	key := numbered(4, 1)
+	key[0].Target.Path = "-----BEGIN " + "PRIVATE" + " KEY-----"
+	if err := b.Enqueue(ctx, key); !errors.Is(err, submit.ErrPrivateKeyMaterial) {
+		t.Errorf("a private key: %v", err)
 	}
 }
 
@@ -1233,7 +1346,7 @@ func TestSetAsideIsDurable(t *testing.T) {
 // changed and without waiting for it.
 func TestDirectoriesOnDisk(t *testing.T) {
 	base := t.TempDir()
-	o := Options{Dir: filepath.Join(base, "a", "buffer"), Key: credential.NewSecret(strings.Repeat("\x07", KeySize))}
+	o := Options{Dir: filepath.Join(base, "a", "buffer"), Policy: privacy.Full(), Key: credential.NewSecret(strings.Repeat("\x07", KeySize))}
 	b, err := Open(o)
 	if err != nil {
 		t.Fatal(err)

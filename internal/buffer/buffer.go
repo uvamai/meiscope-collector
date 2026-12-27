@@ -8,7 +8,8 @@
 //	<stream>/position      the last delivered record, replaced atomically
 //	<stream>.held/         the same for held observations (below)
 //	key-<n>                a key, with Options.OwnKeys (keys.go)
-//	unreadable/            damaged segments and keys, at most 64 MiB for 72 hours
+//	unreadable/            damaged segments and keys, at most 64 MiB for 72
+//	                       hours; nothing is kept in metadata-only mode
 //
 // Every source of observations can have its own stream (Named); the methods of
 // Buffer itself use the stream "main". There is no compaction: delivered data
@@ -18,6 +19,11 @@
 // acknowledged on disk right after the core accepts it, so a restart replays
 // only what the core has not accepted. Only a crash between the core's answer
 // and that write resends one batch, which the core counts as duplicates.
+//
+// Mode: every segment names the privacy mode and key of its records
+// (Options.Policy). When metadata-only mode was set up and the buffer has keys of
+// its own, Open changes what waits in the clear to the form of the mode, under a
+// new key, before anything can be sent (switchMode in keys.go).
 //
 // A damaged file costs only what it held. A file that is intact but has a
 // format this version does not know, and the files buffer.log and held.log of
@@ -49,6 +55,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -65,7 +72,6 @@ const (
 	heldSuffix      = ".held"
 	unreadableDir   = "unreadable"
 	reserveName     = "reserve" // see writePosition
-	epochFull       = "full"    // host names as they are
 )
 
 var (
@@ -76,6 +82,14 @@ var (
 	// ErrOtherOwner is returned by Open when the directory holds observations
 	// of another Owner. They are not sent or changed.
 	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity; nothing was sent or changed. Use the identity that collected them, or move the buffer directory away: then they are not sent")
+	// ErrOtherMode is returned by Open when the directory holds observations of
+	// another Policy, or of the same mode with another key. They are not sent or
+	// changed.
+	ErrOtherMode = errors.New("the buffer holds observations collected in another privacy mode or with another hostname key; nothing was sent or changed. Set the mode and the key back until they are sent, or move the buffer directory away: then they are not sent")
+	// ErrClearWaits is returned by Open in metadata-only mode when observations
+	// wait in the clear and the buffer cannot change them, because its key comes
+	// from the credentials. They are not sent or changed.
+	ErrClearWaits = errors.New("the buffer holds observations with readable names from before metadata-only mode was set up, and its key comes from the credentials, so they cannot be changed here; nothing was sent or changed. Go back to the earlier mode until they are sent, or move the buffer directory away: then they are not sent")
 	// ErrDiskLow is returned by Enqueue when the disk has too little free
 	// space (DiskLow). As with ErrFull nothing was taken: the caller keeps its
 	// data (an adapter does not advance its cursor) and tries again later. Going
@@ -99,6 +113,11 @@ type Options struct {
 	// OwnKeys, instead of Key, lets the buffer make its keys itself and keep
 	// them in Dir.
 	OwnKeys bool
+	// Policy is the mode the observations are collected in. Enqueue brings them
+	// into its form before they are written, and its epoch is in every segment.
+	// Segments of another one are refused, except readable ones in metadata-only
+	// mode with OwnKeys: Open changes those. There is no buffer without it.
+	Policy privacy.Policy
 	// Owner says whose observations these are. It is written into every
 	// segment, and segments of another one are refused.
 	Owner    string
@@ -129,6 +148,13 @@ type Buffer struct {
 	opts         Options
 	fs           fsutil.FS
 	epoch, owner [sha256.Size]byte
+	// hashing: Policy is not the one that sends names as they are.
+	hashing bool
+	// switching: Open found readable data from before the mode, and Open must not
+	// succeed before none is left.
+	switching    bool
+	switched     int // observations that waited, and what the mode took away of them
+	switchCounts privacy.Counts
 	segmentBytes int64
 	maxBytes     [2]int64 // by Stream.kind
 
@@ -162,6 +188,9 @@ type Buffer struct {
 // touches the buffer has to go through internal/statedir first: in a
 // directory another user can change, a path is not safe for root.
 func Open(opts Options) (*Buffer, error) {
+	if !opts.Policy.Valid() {
+		return nil, fmt.Errorf("buffer: %w", privacy.ErrNoPolicy)
+	}
 	if opts.OwnKeys && !opts.Key.Empty() {
 		return nil, errors.New("a buffer that makes its own keys takes none")
 	}
@@ -198,7 +227,8 @@ func Open(opts Options) (*Buffer, error) {
 	}
 	b := &Buffer{
 		opts: opts, fs: opts.fs, keys: keys, key: keys[0], named: map[uint32]bool{},
-		epoch: sha256.Sum256([]byte(epochFull)), owner: sha256.Sum256([]byte(opts.Owner)),
+		epoch: sha256.Sum256([]byte(opts.Policy.Epoch())), owner: sha256.Sum256([]byte(opts.Owner)),
+		hashing: opts.Policy.Epoch() != privacy.ClearEpoch,
 		// A quarter, so that a small buffer gets space back before it is empty.
 		segmentBytes: min(maxSegment, opts.MaxBytes/4),
 		// Held ones have room for twice the bound: a whole buffer moved there
@@ -256,9 +286,17 @@ func (b *Buffer) start() error {
 	if err != nil {
 		return err
 	}
+	if b.hashing {
+		if err := b.pruneUnreadable(); err != nil { // it can hold readable names, and room
+			return err
+		}
+	}
 	if b.opts.OwnKeys {
 		if err := b.settleKeys(all, damaged, temps); err != nil {
 			return err
+		}
+		if err := b.switchMode(all); err != nil {
+			return b.switchError(err)
 		}
 	}
 	b.Stream = b.stream(mainStream)
@@ -272,10 +310,18 @@ func (b *Buffer) start() error {
 		}
 	}
 	if err := b.rewrite(); err != nil {
+		if b.switching {
+			return b.switchError(err)
+		}
 		if !errors.Is(err, ErrNoRoom) {
 			return fmt.Errorf("key change not finished: %w", err)
 		}
 		b.opts.Log.Warn("buffer: " + KeyChangeWaits)
+	}
+	if b.switching {
+		b.opts.Log.Info("buffer: what waited was changed to the form of metadata-only mode", "observations", b.switched)
+		b.switchCounts.Log(context.Background(), b.opts.Log, b.switched)
+		b.switching = false
 	}
 	b.started = true
 	b.renewIdleKey()
@@ -363,14 +409,21 @@ func Files() []string {
 // Enqueue appends observations durably (written and synced) in order. It
 // refuses the whole call, writing nothing, when any observation carries
 // private-key armour (submit.ErrPrivateKeyMaterial): a key must not reach
-// the disk either.
+// the disk either. What goes to the disk is in the form of Options.Policy; the
+// observations that have none are left out and counted in the log.
 //
 // While observations are held, it takes the others in obs and returns
 // submit.ErrWithheld for the local-store ones: the caller keeps its data.
-func (s *Stream) Enqueue(_ context.Context, obs []submit.Observation) error {
+func (s *Stream) Enqueue(ctx context.Context, obs []submit.Observation) error {
 	if err := submit.CheckObservations(obs); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
+	collected := len(obs)
+	obs, counts, err := s.b.opts.Policy.Apply(obs)
+	if err != nil {
+		return fmt.Errorf("buffer: %w", err)
+	}
+	counts.Log(ctx, s.b.opts.Log, collected)
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	if s.b.closed {
@@ -468,11 +521,19 @@ func (s *Stream) flush(ctx context.Context, sub Submitter, batch int) (FlushResu
 		if len(ents) == 0 {
 			break
 		}
+		// A later version can be stricter than the one that wrote the record. The
+		// gate of the client would refuse it then, and everything behind it with it.
+		collected := len(obs)
+		obs, counts, err := s.b.opts.Policy.Apply(obs)
+		if err != nil {
+			return res, fmt.Errorf("buffer flush: %w", err)
+		}
 		last, n := ents[len(ents)-1].seq, len(obs)
-		if n == 0 { // all of them damaged
+		if n == 0 { // all of them damaged, or without a form in the mode
 			if err := s.acknowledge(last, damaged); err != nil {
 				return res, err
 			}
+			counts.Log(ctx, s.b.opts.Log, collected)
 			continue
 		}
 		r, err := sub.Submit(ctx, obs)
@@ -511,6 +572,7 @@ func (s *Stream) flush(ctx context.Context, sub Submitter, batch int) (FlushResu
 		if err := s.acknowledge(last, damaged); err != nil {
 			return res, err
 		}
+		counts.Log(ctx, s.b.opts.Log, collected)
 		delete(r.Reasons, submit.LocalStoreDisabled) // counted as Held
 		res.Add(FlushResult{
 			Sent: n, Accepted: r.Accepted, Duplicates: r.Duplicates,

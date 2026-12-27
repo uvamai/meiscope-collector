@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -44,7 +45,7 @@ func TestScopesFetchesTheSignedList(t *testing.T) {
 		_, _ = w.Write([]byte(scopeList))
 	}))
 	defer srv.Close()
-	cl, err := submit.New(srv.URL, srv.Client(), submit.WithClock(clock.NewFake(t0)))
+	cl, err := submit.New(srv.URL, srv.Client(), privacy.Full(), submit.WithClock(clock.NewFake(t0)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestScopesRefusesAnswerWithoutList(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(body))
 		}))
-		cl, _ := submit.New(srv.URL, srv.Client())
+		cl, _ := submit.New(srv.URL, srv.Client(), privacy.Full())
 		if _, err := cl.Scopes(context.Background()); err == nil {
 			t.Errorf("accepted %s", body)
 		}
@@ -79,7 +80,7 @@ func TestScopesRefusesAnswerWithoutList(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	cl, _ := submit.New(srv.URL, srv.Client())
+	cl, _ := submit.New(srv.URL, srv.Client(), privacy.Full())
 	if _, err := cl.Scopes(context.Background()); !submit.IsPermanent(err) || calls.Load() != 1 {
 		t.Fatalf("%v after %d calls", err, calls.Load())
 	}

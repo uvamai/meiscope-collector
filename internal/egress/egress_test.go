@@ -21,6 +21,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -131,7 +132,7 @@ func TestSubmissionThroughAuthenticatedProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, _ := submit.New(core.URL, egress.Client(tr, 10*time.Second))
+	cl, _ := submit.New(core.URL, egress.Client(tr, 10*time.Second), privacy.Full())
 	res, err := cl.Submit(context.Background(), []submit.Observation{obs()})
 	if err != nil || res.Accepted != 1 {
 		t.Fatalf("%+v %v; core errors %v", res, err, core.Errors())
@@ -165,7 +166,7 @@ func TestProxyFailuresNeverLeakCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, _ := submit.New(core.URL, egress.Client(tr, 5*time.Second), submit.WithRetry(retry.Policy{Attempts: 0}))
+	cl, _ := submit.New(core.URL, egress.Client(tr, 5*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}))
 	_, err = cl.Submit(context.Background(), []submit.Observation{obs()})
 	if err == nil {
 		t.Fatal("submission succeeded with the wrong proxy credential")
@@ -177,13 +178,13 @@ func TestProxyFailuresNeverLeakCredential(t *testing.T) {
 
 	// A missing credential names the reference, never a value.
 	tr, _ = egress.Transport(cfg, credSource{}, egress.Options{})
-	cl, _ = submit.New(core.URL, egress.Client(tr, 5*time.Second), submit.WithRetry(retry.Policy{Attempts: 0}))
+	cl, _ = submit.New(core.URL, egress.Client(tr, 5*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}))
 	if _, err = cl.Submit(context.Background(), []submit.Observation{obs()}); err == nil || !strings.Contains(err.Error(), "proxy_credential") {
 		t.Fatalf("missing credential: %v", err)
 	}
 	// A malformed credential value is not echoed.
 	tr, _ = egress.Transport(cfg, credSource{"proxy_credential": "no-colon-secret-value"}, egress.Options{})
-	cl, _ = submit.New(core.URL, egress.Client(tr, 5*time.Second), submit.WithRetry(retry.Policy{Attempts: 0}))
+	cl, _ = submit.New(core.URL, egress.Client(tr, 5*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}))
 	if _, err = cl.Submit(context.Background(), []submit.Observation{obs()}); err == nil || strings.Contains(err.Error(), "no-colon-secret-value") {
 		t.Fatalf("malformed credential: %v", err)
 	}
@@ -277,7 +278,7 @@ func TestEnvironmentProxyUsedWhenNotConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, _ := submit.New(core.URL, egress.Client(tr, 10*time.Second))
+	cl, _ := submit.New(core.URL, egress.Client(tr, 10*time.Second), privacy.Full())
 	if res, err := cl.Submit(context.Background(), []submit.Observation{obs()}); err != nil || res.Accepted != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}

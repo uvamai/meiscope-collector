@@ -22,6 +22,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/adapter/fixture"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -244,7 +245,7 @@ func accepted(t *testing.T, core *submittest.Core, obs []submit.Observation) {
 	if len(obs) == 0 {
 		t.Fatal("no observations to submit")
 	}
-	cl, err := submit.New(core.URL, core.Client())
+	cl, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}

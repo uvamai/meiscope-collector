@@ -113,13 +113,15 @@ func TestAFileThatCannotBeDecryptedSaysTheWayOut(t *testing.T) {
 
 func TestDelete(t *testing.T) {
 	f := newStore(t)
-	for _, ref := range []string{"api_token", RefBufferKey, RefHostnameKey, RefHostnameKeyPrevious, RefVaultSecretID, RefVaultClientSecret} {
+	for _, ref := range []string{"api_token", RefBufferKey, RefVaultSecretID, RefVaultClientSecret} {
 		if err := f.Set(ref, "v"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Set(RefSignInMarkKey, "x"); !errors.Is(err, ErrReserved) {
-		t.Errorf("a key only the collector makes was set: %v", err)
+	for _, ref := range []string{RefHostnameKey, RefHostnameKeyPrevious, RefSignInMarkKey} {
+		if err := f.Set(ref, "x"); !errors.Is(err, ErrReserved) {
+			t.Errorf("a key only the collector makes was set: %s, %v", ref, err)
+		}
 	}
 	for _, ref := range []string{RefHostnameKey, RefHostnameKeyPrevious, RefBufferKey, RefSignInMarkKey} {
 		if err := f.Delete(ref); !errors.Is(err, ErrReserved) {

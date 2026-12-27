@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -41,10 +42,17 @@ const MaxWireBytes = 10 << 20
 // DefaultRetry is the back-off for submissions.
 var DefaultRetry = retry.Policy{Attempts: 5, Base: time.Second, Max: time.Minute, MaxRetryAfter: 5 * time.Minute}
 
+// Gate looks at every batch right before it is encoded. An error means that
+// the batch is not in the form in which it may leave this host; it is not sent.
+type Gate interface {
+	Check(obs []Observation) error
+}
+
 // Client submits observation batches.
 type Client struct {
 	base      *url.URL
 	hc        *http.Client
+	gate      Gate
 	clk       clock.Clock
 	policy    retry.Policy
 	batch     int
@@ -82,8 +90,12 @@ func WithLogger(l *slog.Logger) Option { return func(cl *Client) { cl.log = l } 
 func WithUserAgent(ua string) Option { return func(cl *Client) { cl.userAgent = ua } }
 
 // New returns a client for the core at base (an absolute URL). hc carries the
-// collector's mTLS identity once enrolment exists.
-func New(base string, hc *http.Client, opts ...Option) (*Client, error) {
+// collector's mTLS identity once enrolment exists. gate is asked about every
+// batch; there is no client without one.
+func New(base string, hc *http.Client, gate Gate, opts ...Option) (*Client, error) {
+	if v := reflect.ValueOf(gate); !v.IsValid() || (v.Kind() == reflect.Func || v.Kind() == reflect.Pointer) && v.IsNil() {
+		return nil, errors.New("submit: no gate")
+	}
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, errors.New("core URL: cannot be parsed as a URL") // the parse error can quote part of it (P43-2)
@@ -96,7 +108,7 @@ func New(base string, hc *http.Client, opts ...Option) (*Client, error) {
 	}
 	hc = redirect.Client(hc) // never replay a batch to a URL nobody configured
 	c := &Client{
-		base: u, hc: hc, clk: clock.System{}, policy: DefaultRetry, batch: MaxBatch, maxWire: MaxWireBytes,
+		base: u, hc: hc, gate: gate, clk: clock.System{}, policy: DefaultRetry, batch: MaxBatch, maxWire: MaxWireBytes,
 		log: slog.New(slog.DiscardHandler), unknown: map[string]bool{},
 	}
 	for _, o := range opts {
@@ -154,7 +166,7 @@ func (c *Client) Submit(ctx context.Context, obs []Observation) (Result, error) 
 // sendSplit sends one batch, halving it while the compressed body exceeds
 // the wire limit.
 func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, res *Result) error {
-	body, err := encode(obs)
+	body, err := c.encode(obs)
 	if err != nil {
 		return fmt.Errorf("batch starting at observation %d: %w", offset, err)
 	}
@@ -218,7 +230,10 @@ func (c *Client) unknownReason(r Rejection) string {
 // encode returns the gzip-compressed JSON batch. It refuses a batch with
 // private-key armour in any field (ErrPrivateKeyMaterial): nothing that
 // looks like a private key is ever put on the wire.
-func encode(obs []Observation) ([]byte, error) {
+func (c *Client) encode(obs []Observation) ([]byte, error) {
+	if err := c.gate.Check(obs); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(ObservationBatch{Observations: obs})
 	if err != nil {
 		return nil, fmt.Errorf("encode batch: %w", err)

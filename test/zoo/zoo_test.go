@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/runner"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -142,7 +143,7 @@ func TestZoo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	cl, err := submit.New(core.URL, core.Client())
+	cl, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}

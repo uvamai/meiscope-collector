@@ -18,6 +18,8 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
+	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
 func ownKeys(d *powerloss.Disk, clk clock.Clock, log *bytes.Buffer) Options {
@@ -54,20 +56,22 @@ const inFourParts = 40
 
 // fourParts puts observations 0 to 39 into two streams and their held parts,
 // each a segment of ten. The streams have a position.
-func fourParts(b *Buffer) error {
+func fourParts(b *Buffer) error { return fourPartsOf(b, numbered) }
+
+func fourPartsOf(b *Buffer, collected func(from, n int) []submit.Observation) error {
 	ct, err := b.Named("ct")
 	if err != nil {
 		return err
 	}
 	for i, s := range []*Stream{ct, b.Stream} {
-		err = errors.Join(err, s.Enqueue(ctx, numbered(20*i, 10)))
+		err = errors.Join(err, s.Enqueue(ctx, collected(20*i, 10)))
 		if _, e := s.Flush(ctx, &core{off: true, calls: 1}, 0); e != nil {
 			err = errors.Join(err, e)
 		}
 	}
 	for i, s := range []*Stream{ct, b.Stream} {
 		s.b.mu.Lock()
-		err = errors.Join(err, s.append(numbered(20*i+10, 10)))
+		err = errors.Join(err, s.append(collected(20*i+10, 10)))
 		s.b.mu.Unlock()
 	}
 	return err
@@ -185,7 +189,7 @@ func eachSegmentOpens(d *powerloss.Disk) error {
 		return fmt.Errorf("keys %v damaged, %w", damaged, err)
 	}
 	for name, content := range d.Files() {
-		if strings.HasSuffix(name, segmentSuffix) {
+		if strings.HasSuffix(name, segmentSuffix) && !strings.Contains(name, unreadableDir) {
 			if _, err := openHeader(b.keys, segmentText, content); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
@@ -238,7 +242,7 @@ type loss func(n int, seed uint64, hook func(op, name string) error) (bool, erro
 // changed, every segment is the old or the new one with its key beside it, the
 // next start finishes, and nothing is taken for damage.
 func TestPowerLossWithKeys(t *testing.T) {
-	for name, at := range map[string]loss{"rekey": rekeyLoss, "idle": idleLoss} {
+	for name, at := range map[string]loss{"rekey": rekeyLoss, "idle": idleLoss, "switch": switchLoss} {
 		t.Run(name, func(t *testing.T) {
 			n := 1
 			for over := false; !over; n++ {
@@ -267,6 +271,10 @@ func TestEverySyncWithKeysIsNeeded(t *testing.T) {
 		"rewritten segment":  {"sync", "/*/.*.seg-*", rekeyLoss},
 		"its name":           {"syncdir", "/*", rekeyLoss},
 		"deletions of a day": {"syncdir", "/*", idleLoss},
+		"new key, switch":    {"sync", "/.key-*", switchLoss},
+		"segment, switch":    {"sync", "/*/.*.seg-*", switchLoss},
+		"its name, switch":   {"syncdir", "/*", switchLoss},
+		"unreadable, switch": {"syncdir", "/" + unreadableDir, switchLoss},
 	} {
 		t.Run(what, func(t *testing.T) {
 			lie := func(op, name string) error {
@@ -732,7 +740,7 @@ func TestKindsOfKeyDoNotMix(t *testing.T) {
 func TestKeyFile(t *testing.T) {
 	posix := runtime.GOOS != "windows"
 	dir := t.TempDir()
-	o := Options{Dir: dir, OwnKeys: true}
+	o := Options{Dir: dir, Policy: privacy.Full(), OwnKeys: true}
 	b, err := Open(o)
 	if err != nil {
 		t.Fatal(err)

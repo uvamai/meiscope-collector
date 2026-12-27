@@ -20,8 +20,10 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/scopesync"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -89,7 +91,12 @@ func unenrolledWarning(dir, roots string) string {
 // renewed by run. base carries the proxy settings and is cloned; nil builds
 // it from the egress settings, as run does. The store the client presents
 // is returned with it, for renewedSince.
-func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, *identity.Store, error) {
+//
+// held says that the command holds the lock under which an enrolled host
+// collects (holdMode). Without it an identity is refused: an enrolment ended
+// after the command had looked, and nothing would keep a change of the setup
+// away while the command runs.
+func enrolledCoreClient(held bool, getenv func(string) string, coreURL string, base *http.Transport, creds credential.Source, timeout time.Duration) (*http.Client, *identity.Store, error) {
 	dir := stateDir(getenv)
 	enrolled, err := identity.Exists(dir)
 	if err != nil {
@@ -100,6 +107,9 @@ func enrolledCoreClient(getenv func(string) string, coreURL string, base *http.T
 			return nil, nil, errNotEnrolled(dir)
 		}
 		return nil, nil, nil // development build, not enrolled: no pinned client
+	}
+	if !held {
+		return nil, nil, fmt.Errorf("this collector was enrolled a moment ago (identity in %s): run the command again", dir)
 	}
 	store, err := identity.Load(dir)
 	if err != nil {
@@ -200,8 +210,13 @@ type enrolledRuntime struct {
 	clk     clock.Clock
 	log     *slog.Logger
 
-	mu      sync.Mutex
-	expired bool
+	readMode func(context.Context) (privacy.Policy, error) // see loadMode
+
+	mu        sync.Mutex
+	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
+	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
+	policyErr error          // why there is none
+	expired   bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
 	// that is confirmed (noteCoreAnswer).
@@ -260,7 +275,10 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	hc := egress.Client(&answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
 		rt.noteCoreAnswer(ctx, gen, status)
 	}}, time.Minute)
-	sub, err := submit.New(store.CoreURL(), hc, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log))
+	// Until the mode is read nothing is sent; renewal, scopes and owned domains
+	// do not pass the gate.
+	mode := modeSource(func() privacy.Policy { return rt.currentMode() })
+	sub, err := submit.New(store.CoreURL(), hc, mode, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log))
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +300,8 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt = &enrolledRuntime{
 		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
-		renewer: &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
+		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
+		readMode: func(ctx context.Context) (privacy.Policy, error) { return modeToCollect(ctx, getenv, true) },
 	}
 	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
 	// The probe schedule runs exactly the scopes the set holds now and
@@ -295,10 +314,15 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if err != nil {
 		return nil, err
 	}
-	rt.sched = newSchedule(func() ([]scope.Signed, error) { return rt.scopes.Signed(), nil }, keys, schedTracker, log)
+	rt.sched = newSchedule(func() ([]scope.Signed, error) {
+		if !rt.mayCollect() {
+			return nil, nil
+		}
+		return rt.scopes.Signed(), nil
+	}, keys, schedTracker, log)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
-	send := submitTo(sub, log)
+	send := submitTo(mode, sub, log)
 	rt.sched.submit = func(ctx context.Context, obs []submit.Observation) error {
 		// A refused collector sends nothing: what the cancelled run gathered
 		// under scopes the core has withdrawn is discarded.
@@ -326,7 +350,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 			return nil, err
 		}
 		rt.ctPoll = func(ctx context.Context) error {
-			return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, "", io.Discard, log)
+			return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, "", io.Discard, log)
 		}
 	}
 	return rt, nil
@@ -334,7 +358,8 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 
 // run calls the core until ctx ends or the certificate expires: renewal,
 // scope refresh and CT polling, each in its own goroutine. It returns when
-// all of them have stopped. After an expiry nothing calls the core again.
+// all of them have stopped. Without the lock of the state directory only the
+// renewal runs, and without a mode only that and the scope refresh. After an expiry nothing calls the core again.
 func (rt *enrolledRuntime) run(ctx context.Context) {
 	ctInterval := "off"
 	if rt.ctPoll != nil {
@@ -357,10 +382,15 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 			stop()
 		}
 	})
-	wg.Go(func() { rt.scopes.Run(coreCtx, rt.refresh) })
-	if rt.ctPoll != nil {
-		wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
-	}
+	wg.Go(func() {
+		if !rt.waitForMode(coreCtx) {
+			return
+		}
+		if rt.loadMode(coreCtx) && rt.ctPoll != nil {
+			wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
+		}
+		rt.scopes.Run(coreCtx, rt.refresh) // the schedule has no scopes before, and none without a mode
+	})
 	wg.Wait()
 }
 
@@ -514,7 +544,10 @@ func (rt *enrolledRuntime) idle() {
 
 // enrolledStatus is the GET /status answer: enrolment state, never secrets.
 type enrolledStatus struct {
-	Enrolled    bool             `json:"enrolled"`
+	Enrolled bool `json:"enrolled"`
+	// Blocked is why nothing is scanned or polled: blockedByLock,
+	// blockedByMode, or empty.
+	Blocked     string           `json:"blocked,omitempty"`
 	CollectorID string           `json:"collector_id"`
 	CoreURL     string           `json:"core_url"`
 	Certificate certificateState `json:"certificate"`
@@ -522,6 +555,12 @@ type enrolledStatus struct {
 	Probing     scheduleStatus   `json:"probing"`
 	CT          ctPollState      `json:"ct"`
 }
+
+// blockedByLock: the service does not hold statedir.PrivacyLock (waitForMode).
+const blockedByLock = "state_directory_locked"
+
+// blockedByMode: the mode does not allow it (loadMode). The log has the cause.
+const blockedByMode = "privacy_mode"
 
 type certificateState struct {
 	State     string              `json:"state"` // valid, renewal_failing, refused or expired
@@ -571,6 +610,13 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		if st.Probing.State == "active" {
 			st.Probing.State = "refused" // nothing runs, whatever the schedule would do
 		}
+	}
+	switch {
+	case state == "expired":
+	case rt.mode == nil:
+		st.Blocked = blockedByLock
+	case rt.policyErr != nil:
+		st.Blocked = blockedByMode
 	}
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
 	if rt.ctPoll != nil {

@@ -19,7 +19,7 @@ func devCredentialGuard() error {
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "MEISCOPE_DEV_CREDENTIAL_") {
 			return errors.New("MEISCOPE_DEV_CREDENTIAL_* variables are set, but this build has no development credential source; " +
-				"store credentials with \"meiscope-collector credential set\" and set MEISCOPE_CREDENTIAL_FILE and MEISCOPE_CREDENTIAL_KEY_FILE (development builds: task build:dev)")
+				"store credentials with \"meiscope-collector credential set\" (docs/install.md; development builds: task build:dev)")
 		}
 	}
 	return nil

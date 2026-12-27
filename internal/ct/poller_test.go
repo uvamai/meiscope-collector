@@ -7,9 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -21,6 +24,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -375,7 +379,7 @@ func TestObservationsSubmittedToFakeCore(t *testing.T) {
 	if len(obs) != 4+2+4+2 {
 		t.Fatalf("%d observations, want 12", len(obs))
 	}
-	sub, err := submit.New(core.URL, core.Client(), submit.WithClock(clk), submit.WithBatchSize(5))
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk), submit.WithBatchSize(5))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,6 +494,12 @@ func TestStateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Save(path); !errors.Is(err, ErrNoEpoch) {
+		t.Fatalf("saved without a mode: %v", err)
+	}
+	if logs, changed := st.Enter("full"); logs != 0 || changed {
+		t.Fatal("a new state is of another mode")
+	}
 	st.CertSpotterAfter["owned.example"] = "42"
 	st.LogNext["https://log.example/"] = 7
 	st.Seen["ab"] = t0
@@ -504,6 +514,84 @@ func TestStateRoundTrip(t *testing.T) {
 	}
 	if got.CertSpotterAfter["owned.example"] != "42" || got.LogNext["https://log.example/"] != 7 || len(got.Seen) != 1 {
 		t.Fatalf("state %+v", got)
+	}
+}
+
+// TestStateOfAnotherMode: progress counts only in the mode and with the key in
+// which it was made. A file without either is of the first mode, and stays in its
+// old form there.
+func TestStateOfAnotherMode(t *testing.T) {
+	const old = `{"certspotter_after":{"owned.example":"42"},"log_next":{"https://log.example/":7},"seen":{"ab":"2026-01-01T00:00:00Z"},"seen_serials":{"01":"2026-01-01T00:00:00Z"}}`
+	path := filepath.Join(t.TempDir(), "state.json")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func() *State {
+		t.Helper()
+		st, err := LoadState(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	file := func() string {
+		t.Helper()
+		b, err := os.ReadFile(path) //nolint:gosec // a file of the test
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	kept := func(st *State) bool {
+		return st.CertSpotterAfter["owned.example"] == "42" && len(st.Seen) == 1 && len(st.SeenSerials) == 1
+	}
+	write(old)
+	st := load()
+	if _, changed := st.Enter("full"); changed || !kept(st) {
+		t.Fatalf("the first mode with an old file: %+v", st)
+	}
+	if err := st.Save(path); err != nil || strings.Contains(file(), "epoch") {
+		t.Fatalf("%v, %s", err, file())
+	}
+	was := "full"
+	for _, is := range []string{"h1:one", "h1:two", "full"} { // set up, another key, turned off
+		st := load()
+		if st.Epoch != was {
+			t.Fatalf("the file is of %q, want %q", st.Epoch, was)
+		}
+		st.CertSpotterAfter["owned.example"], st.Seen["ab"], st.SeenSerials["01"] = "42", t0, t0
+		logs, changed := st.Enter(is)
+		if logs != 1 || !changed || len(st.CertSpotterAfter)+len(st.Seen)+len(st.SeenSerials) != 0 || st.LogNext["https://log.example/"] != 7 {
+			t.Fatalf("%s to %s: %d, %v, %+v", was, is, logs, changed, st)
+		}
+		if _, changed := st.Enter(is); changed {
+			t.Fatal("changed at the next poll too")
+		}
+		if err := st.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		was = is
+	}
+
+	// A run that began before the change does not bring its progress back.
+	write(old)
+	before := load()
+	before.Enter("full")
+	after := load()
+	after.Enter("h1:one")
+	if err := after.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	now := file()
+	if err := before.Save(path); !errors.Is(err, ErrOtherEpoch) || file() != now {
+		t.Errorf("an old run saved: %v, %s", err, file())
+	}
+	write(old) // and once a run has saved, the mode it found counts no more
+	if err := after.Save(path); !errors.Is(err, ErrOtherEpoch) || file() != old {
+		t.Errorf("saved over the first mode: %v, %s", err, file())
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -158,7 +159,7 @@ func TestAdapterRunBuffersWhileCoreIsDownAndReplays(t *testing.T) {
 
 // drain consumes any forced failures left in the fake core.
 func drain(core *submittest.Core) {
-	cl, _ := submit.New(core.URL, core.Client(), submit.WithRetry(submitNoRetry))
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithRetry(submitNoRetry))
 	for i := 0; i < 50; i++ {
 		_, err := cl.OwnedDomains(context.Background())
 		if err == nil {

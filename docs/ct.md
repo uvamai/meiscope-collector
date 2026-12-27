@@ -142,3 +142,8 @@ meiscope-collector ct-baseline --domain example.com [--json]
 once, and compares certificates by serial number (crt.sh shows a
 precertificate and its certificate as one row) and DNS names, for unexpired
 certificates. It does not submit anything.
+
+Both commands stop when there is a state directory (`MEISCOPE_STATE_DIR`) that
+they cannot read, also in a dry run: run them as root on a packaged install. On
+an enrolled host they do not run while another command changes the setup of the
+collector ([install.md](install.md), "Locks in the state directory").

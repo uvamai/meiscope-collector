@@ -19,6 +19,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -244,7 +245,7 @@ func TestHeldObservationsDoNotBlockTheBuffer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, creds, s.deps.clk, quietLog())
+			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, creds, privacy.Full(), s.deps.clk, quietLog())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -283,7 +284,7 @@ func TestDirectSinkSendsTheOthers(t *testing.T) {
 	}
 	defer core.Close()
 	core.SetLocalStore(false)
-	sub, err := submit.New(core.URL, core.Client())
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +302,7 @@ func TestDirectSinkSendsTheOthers(t *testing.T) {
 			ObservedAt: at.Add(time.Duration(cycle) * time.Hour), Outcome: submit.OutcomeRefused,
 		}}
 	}
-	d := directSink{sub: sub, sw: &coreSwitch{log: quietLog()}, log: quietLog()}
+	d := directSink{mode: inMode(privacy.Full()), sub: sub, sw: &coreSwitch{log: quietLog()}, log: quietLog()}
 	for cycle := 1; cycle <= 2; cycle++ {
 		if err := d.Enqueue(context.Background(), mixed(cycle)); !errors.Is(err, submit.ErrWithheld) || len(core.Accepted()) != cycle {
 			t.Fatalf("cycle %d: %v, %d stored", cycle, err, len(core.Accepted()))
@@ -323,7 +324,7 @@ func TestDirectSinkRemembersTheSwitch(t *testing.T) {
 	}
 	defer core.Close()
 	core.SetLocalStore(false)
-	sub, err := submit.New(core.URL, core.Client())
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +342,7 @@ func TestDirectSinkRemembersTheSwitch(t *testing.T) {
 		ObservedAt: at, Outcome: submit.OutcomeRefused,
 	}
 	var logs bytes.Buffer
-	d := directSink{sub: sub, sw: &coreSwitch{log: slog.New(slog.NewTextHandler(&logs, nil))}, log: quietLog()}
+	d := directSink{mode: inMode(privacy.Full()), sub: sub, sw: &coreSwitch{log: slog.New(slog.NewTextHandler(&logs, nil))}, log: quietLog()}
 	ctx := context.Background()
 	if err := d.Enqueue(ctx, files); !errors.Is(err, submit.ErrWithheld) {
 		t.Fatal(err)

@@ -21,6 +21,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/adapter/osquery"
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -227,7 +228,7 @@ func TestFeatureFlag(t *testing.T) {
 			name string
 			core *submittest.Core
 		}{{"current contract 0.9.0", vendored}, {"proposed contract 0.5.0", proposed}} {
-			cl, _ := submit.New(tc.core.URL, tc.core.Client(), submit.WithRetry(retry.Policy{Attempts: 0}))
+			cl, _ := submit.New(tc.core.URL, tc.core.Client(), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}))
 			var accepted int
 			var serr error
 			if len(res.Observations) > 0 {
@@ -393,7 +394,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 	// Through the encrypted on-disk buffer to the fake core.
 	bufDir := t.TempDir()
 	key := credential.NewSecret(strings.Repeat("\x09", buffer.KeySize))
-	buf, err := buffer.Open(buffer.Options{Dir: bufDir, Key: key, Clock: env.Clock, Log: env.Log})
+	buf, err := buffer.Open(buffer.Options{Dir: bufDir, Policy: privacy.Full(), Key: key, Clock: env.Clock, Log: env.Log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +408,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 		b, _ := os.ReadFile(f) //nolint:gosec // test buffer directory
 		disk = append(disk, b...)
 	}
-	buf, err = buffer.Open(buffer.Options{Dir: bufDir, Key: key, Clock: env.Clock, Log: env.Log})
+	buf, err = buffer.Open(buffer.Options{Dir: bufDir, Policy: privacy.Full(), Key: key, Clock: env.Clock, Log: env.Log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +418,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	if r, err := buf.Flush(context.Background(), cl, 10); err != nil || r.Accepted != 1 {
 		t.Fatalf("flush %+v %v %v", r, err, core.Errors())
 	}

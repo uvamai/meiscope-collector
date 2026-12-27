@@ -31,7 +31,9 @@ Installing the package starts nothing. Enrol first, then start the service.
 If the service was started before `enrol`, it runs without an identity (it
 logs that it is not enrolled and collects nothing) and reads the identity
 only when it starts: after `enrol`, run `sudo systemctl restart
-meiscope-collector`. `enrol` run as root gives the identity files to the
+meiscope-collector`. A service that is enrolled, and every other command of the
+collector, must have ended before `enrol` ("Locks in the state directory"
+below). `enrol` run as root gives the identity files to the
 service's user when that user already owns the state directory, so the
 service can read them. An upgrade of the package restarts a running
 collector.
@@ -305,7 +307,7 @@ uid …, not by the collector's user") and any other user cannot read the
 directory. The enrolled service polls Certificate Transparency itself, so
 `ct-poll` is not needed there. Adapter collection (`adapter run`) to
 Meiscope's service is therefore not available from a packaged install in
-this release; it works as a dry run, and against a core only where the
+this release; it works as a dry run by root, and against a core only where the
 command runs as the user that owns the state directory (the container
 image, or a host where `MEISCOPE_STATE_DIR` belongs to that user).
 
@@ -334,7 +336,9 @@ identity:
   restarted after it (see the install steps above).
 
 Without `MEISCOPE_CORE_URL` the commands do a dry run, as before: the
-observations are written out and nothing is sent.
+observations are written out and nothing is sent. A dry run also needs to read
+the state directory when there is one; without a state directory it works for
+every user.
 
 Only a development build (`task build:dev`, `-tags devcredentials`; never
 shipped) submits from a host that is not enrolled: it calls the core without
@@ -346,7 +350,8 @@ only.
 "No identity" means the identity file is missing. A state directory that
 cannot be examined (no permission, a path that is not a directory) is an
 error, "state directory …: the identity could not be read", for `enrol`,
-`run`, `adapter run` and `ct-poll`; it is never treated as "not enrolled".
+`run`, `adapter run`, `ct-poll`, `ct-baseline` and `receiver run`; it is never
+treated as "not enrolled".
 
 No HTTP client of the collector follows redirects (to the core, CT services
 or adapter APIs): a 3xx answer is an error that names the status and the
@@ -451,6 +456,16 @@ $ curl -s http://127.0.0.1:8090/status
 }
 ```
 
+`blocked` is there only while nothing is scanned or polled because of the setup
+of this host. `state_directory_locked` means that the service does not have the
+lock of the state directory ("Locks in the state directory" below).
+`privacy_mode` means that `MEISCOPE_PRIVACY_MODE` or a mark in `identity.pem`
+asks for metadata-only mode. This version has no such mode, so it collects
+nothing rather than send host names; the log says what it found. The certificate
+is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
+`ct-baseline` and `receiver run` then stop with the same message. The service
+looks once, at its start: restart it after a change.
+
 `probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
 core refuses the collector, see `certificate.state`; a paused collector
 stays `paused`) or `stopped` (the certificate expired). `certificate.state` is `valid`, `renewal_failing` (renewal is being retried;
@@ -484,13 +499,38 @@ run one anyway, do not point its `MEISCOPE_CT_STATE_FILE` at the service's
 On a packaged install only root and the service's user can read the state
 directory. A standalone `adapter run` or `ct-poll` started as any other
 user stops with "state directory …: the identity could not be read"; it does
-not submit. Being able to read the directory is not enough either: the
+not submit, and a dry run stops too. Being able to read the directory is not enough either: the
 identity is loaded only when its files belong to the user running the
 command or to root. Until the service has first started, the files written
 by `sudo … enrol` are root's and the command must run as root. Once the
 service has started, they belong to the service's user: the command must
 then run as that user, and as root it stops with "… is owned by uid …, not
 by the collector's user (uid 0) or root".
+
+### Locks in the state directory
+
+The collector keeps empty lock files (`*.lock`) in the state directory. They
+stay there; do not delete one while the collector runs.
+
+On an enrolled host the service and the commands `adapter run`, `ct-poll`,
+`ct-baseline` and `receiver run` share the lock `privacy.lock` as long as they
+run. They do not disturb each other. A command that changes the setup of the
+collector needs the lock alone. `enrol` is one: it waits up to 10 seconds, then
+it stops with "stop the service first", and its code was not used.
+
+- A command that finds the lock taken waits up to 10 seconds, then it stops with
+  "another command is changing the setup of this collector". Run it again
+  later.
+- The service starts all the same and renews its certificate, but it scans and
+  polls nothing. It tries again every minute. The log says so once, and
+  `GET /status` shows `"blocked": "state_directory_locked"`. If this lasts, look
+  for a command of the collector that still runs, or for a state directory on
+  which the service cannot write.
+
+With containers this holds for all that use the same volume: stop every one of
+them before you enrol again. The lock works between containers on one host
+when the volume is on a local file system; do not share a state directory
+between hosts.
 
 ## The Meiscope CA bundle
 
@@ -664,28 +704,41 @@ Credentials (the Fleet API token, the Cert Spotter key, the proxy login, the
 buffer key) are read from an age-encrypted file; the process environment is
 not a credential source in release builds.
 
-Put both files into the collector's state directory. The packaged service runs
-under a user that systemd picks, and that directory is the only place whose
-files belong to this user; in a directory of another user it cannot read
-them. Add these lines to `/etc/meiscope-collector/collector.env`:
-
-```sh
-MEISCOPE_CREDENTIAL_FILE=/var/lib/meiscope-collector/credentials.age
-# the collector's keystore
-MEISCOPE_CREDENTIAL_KEY_FILE=/var/lib/meiscope-collector/credentials-key.txt
-```
-
-Then, in a root shell (`sudo -s`):
+The file is `credentials.age` in the state directory
+(`/var/lib/meiscope-collector`), and its key, the collector's keystore, is
+`credentials-key.txt` beside it. No setting is needed. In a root shell
+(`sudo -s`):
 
 ```sh
 set -a; . /etc/meiscope-collector/collector.env; set +a
-meiscope-collector credential init                    # creates the age identity
+meiscope-collector credential init                    # creates the key
 meiscope-collector credential set fleet_api_token     # asks for the value
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
 meiscope-collector credential list                    # names only, never values
 meiscope-collector credential delete fleet_api_token  # removes one
-systemctl restart meiscope-collector                  # after a change in collector.env
+systemctl restart meiscope-collector                  # after the first "credential set"
 ```
+
+The first line loads the settings of the service: a command started with `sudo`
+does not see them. `credential set` and `credential delete` print the file they
+changed.
+
+To keep the two files elsewhere, set both `MEISCOPE_CREDENTIAL_FILE` and
+`MEISCOPE_CREDENTIAL_KEY_FILE` in `/etc/meiscope-collector/collector.env`. The
+files in the state directory are then not read. The packaged service runs under a
+user that systemd picks, and the state directory is the only place whose files
+belong to this user; in a directory of another user it cannot read them.
+
+With both files in one directory the encryption helps only when the credential
+file is copied alone. Whoever can read the directory, as root can, has both. The
+same holds for the private key of the collector, which is there too.
+
+An image of the memory after a crash (core dump) would hold these values. On
+Linux the program therefore asks the kernel not to write one, for the service,
+for every command and in a container. The packaged service also has
+`LimitCORE=0`; for a container `docker run --ulimit core=0` does the same. A
+crash reporter of the system, such as apport or systemd-coredump, has rules of
+its own: if you use one, check what it keeps.
 
 Run as root, `credential init`, `credential set` and `enrol` give each file
 they write to the user that owns the directory, so the service can read it. In
@@ -700,7 +753,7 @@ other, for up to 10 seconds; then the second one stops with "in use by another
 process" and changes nothing. They use the file `credentials.lock` beside the
 credential file. It is empty and stays there: do not delete it while the
 collector runs.
-`identity.lock` in the state directory is the same for `enrol` and the renewal
+The file `identity.lock` in the state directory does the same for `enrol` and the renewal
 of the certificate. If one of these is interrupted, for example by a power
 loss, a temporary file with the new private key can stay behind, readable by
 the collector and root only: the next start of the service removes it.
@@ -710,7 +763,9 @@ name in `MEISCOPE_BUFFER_KEY_REF`), `hostname_key`, `hostname_key_previous`,
 `signin_mark_key`, `vault_secret_id` and `vault_client_secret`. No adapter,
 proxy, CT or receiver setting can use one of them as its credential, and
 `credential delete` refuses the first four, because data that waits on the
-host cannot be read without its key. A command that does not see
+host cannot be read without its key. `credential set` refuses
+`hostname_key`, `hostname_key_previous` and `signin_mark_key`: only the
+collector itself writes them. A command that does not see
 `MEISCOPE_BUFFER_KEY_REF` (the lines above load it from `collector.env`)
 cannot know another name of the buffer key. `credential delete` then refuses
 every value that has the form of one, 32 bytes in base64, and says how to go

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/winsec"
 	"github.com/uvamai/meiscope-collector/internal/winsec/winsectest"
 )
@@ -22,7 +23,7 @@ import (
 // and returns how many observations wait then.
 func inBuffer(do func(b *Buffer) error) func([]string) (string, error) {
 	return func(a []string) (string, error) {
-		b, err := Open(Options{Dir: a[0], OwnKeys: true})
+		b, err := Open(Options{Dir: a[0], Policy: privacy.Full(), OwnKeys: true})
 		if err != nil {
 			return "", err
 		}

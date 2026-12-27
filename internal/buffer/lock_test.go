@@ -16,6 +16,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -23,7 +24,7 @@ import (
 const envHolder = "TEST_BUFFER_HOLDER"
 
 func lockOptions(dir string) buffer.Options {
-	return buffer.Options{Dir: dir, Key: credential.NewSecret(strings.Repeat("\x05", buffer.KeySize)), Clock: clock.NewFake(t0)}
+	return buffer.Options{Dir: dir, Policy: privacy.Full(), Key: credential.NewSecret(strings.Repeat("\x05", buffer.KeySize)), Clock: clock.NewFake(t0)}
 }
 
 // TestTwoProcesses: while one process has the buffer, another one is refused

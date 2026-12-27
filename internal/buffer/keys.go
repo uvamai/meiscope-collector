@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
+	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
 // With Options.OwnKeys the buffer makes its keys itself and keeps each in a
@@ -166,13 +169,49 @@ func (b *Buffer) settleKeys(all []found, damaged []uint32, temps []string) error
 		if err := b.setAside(b.keyPath(n), keyName(n)); err != nil {
 			return err
 		}
-		b.opts.Log.Error("buffer: set a key aside that is damaged or was replaced; what it encrypted is lost", "key", n)
+		b.opts.Log.Error("buffer: "+b.asideText()+" a key that is damaged or was replaced; what it encrypted is lost", "key", n)
 	}
 	if len(b.keys) == 0 {
 		return b.newKey()
 	}
 	b.key = b.keys[slices.Max(slices.Collect(maps.Keys(b.keys)))]
 	return nil
+}
+
+// switchMode finds out whether something in the buffer is from before
+// metadata-only mode. If so, it makes a new key, and rewrite then does the rest:
+// every record in the clear is changed to the form of the mode, segment by
+// segment, and the old key, which opens what the disk may keep of the old
+// segments, is deleted at the end. After a crash the next Open goes on; no
+// segment in the clear is under the current key then, and no other key is made.
+func (b *Buffer) switchMode(all []found) error {
+	underCurrent := false
+	for _, f := range all {
+		for _, seg := range f.segs {
+			b.switching = b.switching || seg.clear
+			underCurrent = underCurrent || seg.clear && seg.key == b.key.number
+		}
+		b.switching = b.switching || f.clearPosition
+		underCurrent = underCurrent || f.clearPosition && f.positionKey == b.key.number
+	}
+	if !underCurrent {
+		return nil
+	}
+	return noRoom(b.newKey())
+}
+
+func (b *Buffer) switchError(err error) error {
+	return fmt.Errorf("what waits from before metadata-only mode could not be changed to its form, so nothing is sent or collected; the next start goes on: %w", err)
+}
+
+// everyStream returns all streams and the held part of each. What is done to
+// the whole buffer is done to these.
+func (b *Buffer) everyStream() []*Stream {
+	var all []*Stream
+	for _, name := range slices.Sorted(maps.Keys(b.streams)) {
+		all = append(all, b.streams[name], b.streams[name].held)
+	}
+	return all
 }
 
 // newKey makes the next key and the current one, under the first number above
@@ -284,8 +323,8 @@ func (b *Buffer) dropIdleKeys() {
 	if !b.started || b.rewriting || len(b.keys) == 1 {
 		return
 	}
-	for _, s := range b.streams {
-		for _, seg := range slices.Concat(s.segs, s.held.segs) {
+	for _, s := range b.everyStream() {
+		for _, seg := range s.segs {
 			if seg.key != b.key.number {
 				return
 			}
@@ -303,35 +342,33 @@ func (b *Buffer) rewrite() error {
 	}
 	b.rewriting = true
 	defer func() { b.rewriting = false }()
-	for _, name := range slices.Sorted(maps.Keys(b.streams)) {
-		for _, s := range []*Stream{b.streams[name], b.streams[name].held} {
-			s.dropDelivered()
-			for _, seg := range s.segs {
-				if seg.key == b.key.number {
-					continue
-				}
-				if seg.end <= s.acked+1 {
-					return fmt.Errorf("%s: a delivered segment with an old key cannot be deleted", s.path(seg))
-				}
-				if err := s.rewriteSegment(seg); err != nil {
-					return err
-				}
+	for _, s := range b.everyStream() {
+		s.dropDelivered()
+		for _, seg := range s.segs {
+			if seg.key == b.key.number {
+				continue
 			}
-			// A failed call may have left the file with the next number behind
-			// (undo). It would be taken for a loss without its key.
-			if err := b.fs.Remove(s.path(&segment{number: s.next})); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if seg.end <= s.acked+1 {
+				return fmt.Errorf("%s: a delivered segment with an old key cannot be deleted", s.path(seg))
+			}
+			if err := s.rewriteSegment(seg); err != nil {
 				return err
 			}
-			if s.positioned && s.positionKey != b.key.number {
-				if err := s.ack(s.acked); err != nil {
-					return noRoom(err)
-				}
+		}
+		// A failed call may have left the file with the next number behind
+		// (undo). It would be taken for a loss without its key.
+		if err := b.fs.Remove(s.path(&segment{number: s.next})); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if s.positioned && s.positionKey != b.key.number {
+			if err := s.ack(s.acked); err != nil {
+				return noRoom(err)
 			}
-			// A deleted segment must not come back after a power loss when its
-			// key is gone.
-			if err := b.fs.SyncDir(s.dir()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+		}
+		// A deleted segment must not come back after a power loss when its
+		// key is gone.
+		if err := b.fs.SyncDir(s.dir()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	for n := range b.keys {
@@ -347,10 +384,11 @@ func (b *Buffer) rewrite() error {
 }
 
 // rewriteSegment replaces seg by one with the same records under the current
-// key. A damaged record keeps its place, as one without content. When a record
-// that waits cannot be reached any more, because the file was damaged after
-// the start, nothing is replaced: the file is what shows the damage, and the
-// next Open counts and reports it.
+// key, and in the form of the mode when seg is from before it. A damaged record
+// keeps its place, as one without content. When a record that waits cannot be
+// reached any more, because the file was damaged after the start, nothing is
+// replaced: the file is what shows the damage, and the next Open counts and
+// reports it.
 func (s *Stream) rewriteSegment(seg *segment) error {
 	out, next, err := s.newHeader(seg.number)
 	if err != nil {
@@ -359,10 +397,23 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 	type place struct{ off, n int64 }
 	places := map[uint64]place{}
 	var sealErr error
+	var taken privacy.Counts
+	dropped := map[uint64]bool{}
 	_, _, _, err = s.walk(seg, seg.end, func(seq uint64, _, _ int64, pt []byte) {
 		off := int64(len(out)) + frameSize
 		var err error
-		if out, err = next.seal(out, seq, pt); err != nil {
+		if seg.clear && pt != nil {
+			var one privacy.Counts
+			pt, one, err = s.b.inForm(pt)
+			if seq > s.acked {
+				taken.Add(one)
+			}
+			dropped[seq] = len(one.Dropped) > 0
+		}
+		if err == nil {
+			out, err = next.seal(out, seq, pt)
+		}
+		if err != nil {
 			sealErr = err
 		}
 		places[seq] = place{off, int64(len(out)) - off}
@@ -382,13 +433,42 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 		return noRoom(err)
 	}
 	*s.used() += int64(len(out)) - seg.size
-	seg.sealer, seg.key, seg.size = next, s.b.key.number, int64(len(out))
 	for i, e := range s.pending {
 		if e.seg == seg {
 			s.pending[i].off, s.pending[i].n = places[e.seq].off, places[e.seq].n
+			if seg.clear {
+				s.b.switched++
+			}
 		}
 	}
+	s.pending = slices.DeleteFunc(s.pending, func(e entry) bool { return e.seg == seg && dropped[e.seq] })
+	s.b.switchCounts.Add(taken)
+	seg.sealer, seg.key, seg.size, seg.clear = next, s.b.key.number, int64(len(out)), false
 	return nil
+}
+
+// inForm returns the plain text of a record in the form of the mode, with the
+// time it has.
+func (b *Buffer) inForm(pt []byte) ([]byte, privacy.Counts, error) {
+	var rec record
+	if json.Unmarshal(pt, &rec) != nil {
+		return nil, privacy.Counts{}, nil // as a damaged one
+	}
+	obs, counts, err := b.opts.Policy.Apply([]submit.Observation{rec.Obs})
+	if err != nil {
+		return nil, counts, err
+	}
+	if len(obs) == 1 {
+		rec.Obs = obs[0]
+		out, err := json.Marshal(rec)
+		if err != nil || len(out) <= maxPlain {
+			return out, counts, err
+		}
+		counts = privacy.Counts{Dropped: map[privacy.Reason]int{privacy.TooLarge: 1}} // the next start would take it for damage
+	}
+	rec.Obs, rec.Dropped = submit.Observation{}, true
+	out, err := json.Marshal(rec)
+	return out, counts, err
 }
 
 // renewIdleKey changes a key older than a day while there is nothing to write
@@ -398,8 +478,8 @@ func (b *Buffer) renewIdleKey() {
 	if !b.started || b.rewriting || !b.opts.OwnKeys || b.opts.Clock.Now().Sub(b.key.made) < maxKeyAge {
 		return
 	}
-	for _, s := range b.streams {
-		if len(s.segs)+len(s.held.segs) > 0 {
+	for _, s := range b.everyStream() {
+		if len(s.segs) > 0 {
 			return
 		}
 	}

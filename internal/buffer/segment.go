@@ -52,10 +52,13 @@ const (
 	headerSize    = fieldsSize + nonceSize + tagSize + 4
 	frameSize     = 8
 	recordExtra   = frameSize + nonceSize + tagSize
+	maxPlain      = maxRecord - nonceSize - tagSize // of the plain text
 	// maxNumber leaves room to count on; no stream gets there.
 	maxNumber = 1 << 62
-	// maxFile is more than a segment can have: one record of the largest size.
-	maxFile = 2 * maxRecord
+	// maxFile is more than a segment can have: one record of the largest size, or
+	// small ones that a change of the mode made up to 3.5 times as long. It is less
+	// than maxUnreadable.
+	maxFile = 7 * maxRecord / 2
 )
 
 var errWrongKey = errors.New("not encrypted with this key")
@@ -70,6 +73,9 @@ type header struct {
 type record struct {
 	At  time.Time          `json:"at"`
 	Obs submit.Observation `json:"obs"`
+	// Dropped: the observation had no form in the mode. The record only keeps the
+	// place, so that no loss is reported.
+	Dropped bool `json:"dropped,omitempty"`
 }
 
 func segmentName(number uint64) string { return fmt.Sprintf("%020d%s", number, segmentSuffix) }

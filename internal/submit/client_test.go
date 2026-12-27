@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -45,7 +46,7 @@ func newCore(t *testing.T) *submittest.Core {
 
 func TestSubmitBatchesOfAtMost1000(t *testing.T) {
 	core := newCore(t)
-	cl, err := submit.New(core.URL, core.Client())
+	cl, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func TestSubmitRetriesWithBackoff(t *testing.T) {
 	core := newCore(t)
 	core.FailNext(http.StatusServiceUnavailable, http.StatusTooManyRequests)
 	clk := clock.NewFake(t0)
-	cl, _ := submit.New(core.URL, core.Client(), submit.WithClock(clk))
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk))
 	res, err := cl.Submit(context.Background(), []submit.Observation{ctObservation(1)})
 	if err != nil || res.Accepted != 1 {
 		t.Fatalf("result %+v, %v", res, err)
@@ -91,7 +92,7 @@ func TestSubmitRetriesWithBackoff(t *testing.T) {
 func TestSubmitInvalidIsPermanent(t *testing.T) {
 	core := newCore(t)
 	clk := clock.NewFake(t0)
-	cl, _ := submit.New(core.URL, core.Client(), submit.WithClock(clk))
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk))
 	bad := ctObservation(1)
 	bad.CTEntry.Source = "rfc6962" // not a CTEntry.source of the contract
 	_, err := cl.Submit(context.Background(), []submit.Observation{bad})
@@ -161,7 +162,7 @@ func TestFakeCoreRejectsUnknownFields(t *testing.T) {
 // prose are answered as rejections, with the core's codes.
 func TestFakeCoreAppliesContractRules(t *testing.T) {
 	core := newCore(t)
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	probeCTLog := ctObservation(1)
 	probeCTLog.Method, probeCTLog.CTEntry = submit.MethodProbe, nil
 	withSNI := ctObservation(2)
@@ -200,7 +201,7 @@ func TestOwnedDomains(t *testing.T) {
 	core.SetDomains("example.com", "owned.example")
 	core.FailNext(http.StatusServiceUnavailable)
 	clk := clock.NewFake(t0)
-	cl, _ := submit.New(core.URL, core.Client(), submit.WithClock(clk))
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk))
 	got, err := cl.OwnedDomains(context.Background())
 	if err != nil || !reflect.DeepEqual(got, []string{"example.com", "owned.example"}) {
 		t.Fatalf("domains %v, %v", got, err)
@@ -257,7 +258,7 @@ func TestSpecValidator(t *testing.T) {
 }
 
 func TestNewRejectsRelativeURL(t *testing.T) {
-	if _, err := submit.New("/collector/v1", nil); err == nil {
+	if _, err := submit.New("/collector/v1", nil, privacy.Full()); err == nil {
 		t.Fatal("relative URL accepted")
 	}
 }
@@ -271,7 +272,7 @@ func TestNewDoesNotPrintAnUnusableCoreURL(t *testing.T) {
 		"marker-value:hidden@core.example",
 		"https://ops:marker-value",
 	} {
-		_, err := submit.New(raw, nil)
+		_, err := submit.New(raw, nil, privacy.Full())
 		if err == nil {
 			t.Fatalf("%q accepted", raw)
 		}

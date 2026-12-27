@@ -151,7 +151,7 @@ func TestRedact(t *testing.T) {
 
 func TestCursors(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "cursors.json")
-	s, err := adapter.LoadCursors(p)
+	s, err := adapter.LoadCursors(p, "full")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestCursors(t *testing.T) {
 	if err := s.Set("a", c); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := adapter.LoadCursors(p)
+	s2, err := adapter.LoadCursors(p, "full")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,12 +171,88 @@ func TestCursors(t *testing.T) {
 		t.Fatal("bad cursor accepted")
 	}
 	_ = os.WriteFile(p, []byte("{"), 0o600)
-	if _, err := adapter.LoadCursors(p); err == nil {
+	if _, err := adapter.LoadCursors(p, "full"); err == nil {
 		t.Fatal("corrupt file accepted")
 	}
-	mem, _ := adapter.LoadCursors("")
+	mem, _ := adapter.LoadCursors("", "full")
 	if err := mem.Set("x", "1"); err != nil || mem.Get("x") != "1" {
 		t.Fatal("memory store")
+	}
+}
+
+// TestCursorsOfAnotherMode: a cursor counts only in the mode and with the key in
+// which it was saved. A file of cursors alone is of the first mode, and stays in
+// its old form there.
+func TestCursorsOfAnotherMode(t *testing.T) {
+	// The names of the other form are names of instances here.
+	const old = "{\n \"cursors\": \"7\",\n \"epoch\": \"h1:one\"\n}"
+	p := filepath.Join(t.TempDir(), "cursors.json")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(epoch string) *adapter.CursorStore {
+		t.Helper()
+		s, err := adapter.LoadCursors(p, epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	file := func() string {
+		t.Helper()
+		b, err := os.ReadFile(p) //nolint:gosec // a file of the test
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if _, err := adapter.LoadCursors(p, ""); err == nil {
+		t.Fatal("opened without a mode")
+	}
+	if load("h1:one").Changed() {
+		t.Fatal("no file is a change")
+	}
+	write(old)
+	s := load("full")
+	if err := s.Set("epoch", s.Get("epoch")); err != nil || s.Changed() || s.Get("cursors") != "7" || file() != old {
+		t.Fatalf("the first mode with an old file: %v, %s", err, file())
+	}
+	for _, is := range []string{"h1:one", "h1:two", "full"} { // set up, another key, turned off
+		was := file()
+		s := load(is)
+		if !s.Changed() || s.Get("cursors") != "" || file() != was {
+			t.Fatalf("%s: changed %v, cursor %q", is, s.Changed(), s.Get("cursors"))
+		}
+		if err := s.Set("cursors", "8"); err != nil || s.Changed() {
+			t.Fatalf("%s: %v, still changed: %v", is, err, s.Changed())
+		}
+		if s = load(is); s.Changed() || s.Get("cursors") != "8" || s.Get("epoch") != "" {
+			t.Fatalf("%s: not kept: %s", is, file())
+		}
+	}
+
+	// A run that began before the change does not bring its cursors back.
+	write(old)
+	before, after := load("full"), load("h1:one")
+	if err := after.Set("cursors", "9"); err != nil {
+		t.Fatal(err)
+	}
+	now := file()
+	if err := before.Set("cursors", "8"); !errors.Is(err, adapter.ErrOtherEpoch) || file() != now || before.Get("cursors") != "7" {
+		t.Errorf("an old run saved: %v, %s", err, file())
+	}
+	write(old) // and once a run has saved, the mode it found counts no more
+	if err := after.Set("cursors", "10"); !errors.Is(err, adapter.ErrOtherEpoch) || file() != old {
+		t.Errorf("saved over the first mode: %v, %s", err, file())
+	}
+	for _, bad := range []string{`{"cursors":{"a":"1"}}`, `[]`} {
+		write(bad)
+		if _, err := adapter.LoadCursors(p, "h1:one"); err == nil {
+			t.Errorf("%s is accepted", bad)
+		}
 	}
 }
 
@@ -218,7 +294,7 @@ func (s *sink) Enqueue(_ context.Context, obs []submit.Observation) error {
 }
 
 func TestRunOnceAdvancesCursorOnlyAfterSink(t *testing.T) {
-	cur, _ := adapter.LoadCursors("")
+	cur, _ := adapter.LoadCursors("", "full")
 	cfg := adapter.Config{Name: "c1", Adapter: "counter"}
 	failing := &sink{err: errors.New("buffer full")}
 	if _, err := adapter.RunOnce(context.Background(), adapter.Env{}, cfg, cur, failing); err == nil {
@@ -255,7 +331,7 @@ func TestRunOnceAdvancesCursorOnlyAfterSink(t *testing.T) {
 // observations because the core has them switched off is no error, and the
 // same delta is offered again until the core takes it.
 func TestRunOnceKeepsTheCursorWhileWithheld(t *testing.T) {
-	cur, _ := adapter.LoadCursors("")
+	cur, _ := adapter.LoadCursors("", "full")
 	cfg := adapter.Config{Name: "c1", Adapter: "counter"}
 	withheld := &sink{err: fmt.Errorf("sink: %w", submit.ErrWithheld)}
 	for range 2 {

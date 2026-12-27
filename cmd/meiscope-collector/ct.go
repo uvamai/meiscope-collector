@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/ct"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -62,6 +63,11 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if cfg.CoreURL == "" && len(ctCfg.Domains) == 0 {
 		return errors.New("no owned domains: set MEISCOPE_CORE_URL to read them from the core, or MEISCOPE_CT_DOMAINS for a dry run")
 	}
+	policy, held, release, err := holdMode(ctx, getenv)
+	if err != nil {
+		return err
+	}
+	defer release()
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return err
@@ -70,6 +76,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if err != nil {
 		return err
 	}
+	mode := inMode(policy)
 	var sub *submit.Client
 	var store *identity.Store // the identity the core client presents; nil: none
 	if cfg.CoreURL != "" {
@@ -78,7 +85,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		// identity a release build stops here; a development build submits
 		// with deps.core.
 		var coreHC *http.Client
-		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, nil, creds, time.Minute)
+		coreHC, store, err = enrolledCoreClient(held, getenv, cfg.CoreURL, nil, creds, time.Minute)
 		if err != nil {
 			return err
 		}
@@ -86,7 +93,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 			coreHC = deps.core
 			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots"))
 		}
-		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
+		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
 		if err != nil {
 			return err
 		}
@@ -97,7 +104,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written out, not submitted, and CT progress is not saved")
 	}
 	poll := func(ctx context.Context) error {
-		return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, *out, stdout, log)
+		return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, *out, stdout, log)
 	}
 	for {
 		reloadExpired(store, deps.clk, log)
@@ -153,7 +160,24 @@ func ctLoop(ctx context.Context, clk clock.Clock, every time.Duration, poll func
 	}
 }
 
-func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
+// Logged when the saved CT progress is of another mode or key (ct.State.Enter).
+// The second line only with positions in logs.
+const (
+	ctRestartMessage = "the privacy mode or the hostname key was changed: Cert Spotter is read again from the beginning"
+	ctGapMessage     = "the CT logs in MEISCOPE_CT_LOGS are not read again: a certificate that was found only there before the change is not sent under its new name"
+)
+
+func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, mode modeSource, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
+	policy := mode()
+	if !policy.Valid() {
+		return privacy.ErrNoPolicy
+	}
+	if logs, changed := st.Enter(policy.Epoch()); changed {
+		log.Warn(ctRestartMessage)
+		if logs > 0 {
+			log.Warn(ctGapMessage, "logs", logs)
+		}
+	}
 	if sub != nil {
 		ds, err := ownedDomains(ctx, sub, log)
 		if err != nil {
@@ -174,7 +198,11 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 		log.Info("CT source", "source", src, "scanned", s.Scanned, "matched", s.Matched, "new", s.New, "errors", s.Errors)
 	}
 	if sub == nil {
-		return ctDryRun(obs, out, stdout)
+		return ctDryRun(ctx, mode, obs, out, stdout, log)
+	}
+	obs, err := mode.apply(ctx, obs, log)
+	if err != nil {
+		return err
 	}
 	if len(obs) > 0 {
 		res, err := sub.Submit(ctx, obs)
@@ -202,14 +230,15 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 }
 
 // ctDryRun writes a poll's observations to the file out, or to stdout when
-// out is empty (ct-poll without a core). The private-key guard runs before
+// out is empty (ct-poll without a core). The checks run before
 // the file is created, so a refused batch leaves no file and does not
 // truncate an earlier one.
-func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
+func ctDryRun(ctx context.Context, mode modeSource, obs []submit.Observation, out string, stdout io.Writer, log *slog.Logger) error {
 	if out == "" {
-		return writeDryRun(stdout, obs, "  ")
+		return writeDryRun(ctx, stdout, mode, obs, "  ", log)
 	}
-	if err := submit.CheckObservations(obs); err != nil {
+	obs, err := dryRunForm(ctx, mode, obs, log)
+	if err != nil {
 		return err
 	}
 	f, err := os.Create(filepath.Clean(out))
@@ -217,7 +246,7 @@ func ctDryRun(obs []submit.Observation, out string, stdout io.Writer) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	return writeDryRun(f, obs, "  ")
+	return writeDryRun(ctx, f, mode, obs, "  ", log) // the form of a form is the same
 }
 
 // maxSkippedDomainLogs is how many skipped owned domains one poll logs by name.
@@ -267,6 +296,11 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
+	_, _, release, err := holdMode(ctx, getenv)
+	if err != nil {
+		return err
+	}
+	defer release()
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return err

@@ -100,6 +100,7 @@ func TestEnrolledScheduleRunsExactlyTheHeldScopes(t *testing.T) {
 	clk := clock.NewFake(time.Now().Truncate(time.Second))
 	f := newEnrolledFixture(t, clk, 0)
 	rt := f.runtime(t, platform.Config{})
+	rt.loadMode(context.Background()) // as run does when it has the lock
 	runs := newFakeRuns()
 	rt.sched.runFn = runs.run
 	ctx := context.Background()
@@ -182,6 +183,7 @@ func TestEnrolledScheduleExpiredScopeIsNotRun(t *testing.T) {
 	clk := clock.NewFake(time.Now().Truncate(time.Second))
 	f := newEnrolledFixture(t, clk, 365*24*time.Hour)
 	rt := f.runtime(t, platform.Config{})
+	rt.loadMode(context.Background()) // as run does when it has the lock
 	runs := newFakeRuns()
 	rt.sched.runFn = runs.run
 	ctx := context.Background()
