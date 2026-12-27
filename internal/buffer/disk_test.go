@@ -1245,7 +1245,7 @@ func TestTheBufferHoldsTheForm(t *testing.T) {
 	if err := b.Enqueue(ctx, collected); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(log.String(), privacy.LeftOutMessage) || strings.Contains(log.String(), name) || b.Depth() != 3 {
+	if !strings.Contains(log.String(), privacy.DroppedMessage) || strings.Contains(log.String(), name) || b.Depth() != 3 {
 		t.Errorf("depth %d, log: %s", b.Depth(), log.String())
 	}
 	look := func(where string, s *Stream) {

@@ -30,8 +30,6 @@ func (m modeSource) apply(ctx context.Context, obs []submit.Observation, log *sl
 	if len(obs) == 0 {
 		return obs, nil // a dry run writes nil and an empty batch differently
 	}
-	if !counts.Empty() {
-		log.InfoContext(ctx, privacy.LeftOutMessage, "observations", len(obs), "not_sent", counts)
-	}
+	counts.Log(ctx, log, len(obs))
 	return out, nil
 }

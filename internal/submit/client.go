@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -92,7 +93,7 @@ func WithUserAgent(ua string) Option { return func(cl *Client) { cl.userAgent = 
 // collector's mTLS identity once enrolment exists. gate is asked about every
 // batch; there is no client without one.
 func New(base string, hc *http.Client, gate Gate, opts ...Option) (*Client, error) {
-	if gate == nil {
+	if v := reflect.ValueOf(gate); !v.IsValid() || (v.Kind() == reflect.Func || v.Kind() == reflect.Pointer) && v.IsNil() {
 		return nil, errors.New("submit: no gate")
 	}
 	u, err := url.Parse(base)

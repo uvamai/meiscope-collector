@@ -14,6 +14,7 @@
 package privacy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -120,6 +121,23 @@ func (c *Counts) Add(d Counts) {
 // Empty reports whether nothing was taken away.
 func (c Counts) Empty() bool { return len(c.Dropped) == 0 && len(c.LeftOut) == 0 }
 
+// The messages of Log.
+const (
+	DroppedMessage = "metadata-only mode: observations were dropped, because they have no form without names; they are not sent later either"
+	LeftOutMessage = "metadata-only mode: values that have no form without names were left out"
+)
+
+// Log writes what was taken away from the collected observations, if anything:
+// a warning when some were dropped, because nothing reads them again.
+func (c Counts) Log(ctx context.Context, log *slog.Logger, collected int) {
+	switch {
+	case len(c.Dropped) > 0:
+		log.WarnContext(ctx, DroppedMessage, "observations", collected, "not_sent", c)
+	case len(c.LeftOut) > 0:
+		log.InfoContext(ctx, LeftOutMessage, "observations", collected, "not_sent", c)
+	}
+}
+
 // LogValue implements slog.LogValuer: one group with the numbers.
 func (c Counts) LogValue() slog.Value {
 	var a []slog.Attr
@@ -131,9 +149,6 @@ func (c Counts) LogValue() slog.Value {
 	}
 	return slog.GroupValue(a...)
 }
-
-// LeftOutMessage is logged with the Counts of an Apply that are not empty.
-const LeftOutMessage = "metadata-only mode: not everything collected has a form without names"
 
 // Apply returns obs in the form of the mode, in the same order, without the
 // observations that have none; dropped counts those. It never fails because

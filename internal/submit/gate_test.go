@@ -17,8 +17,10 @@ func (f gateFunc) Check(obs []submit.Observation) error { return f(obs) }
 // TestEveryBatchPassesTheGate: the gate sees exactly the observations of each
 // request, at every try to send, and what it refuses is not sent.
 func TestEveryBatchPassesTheGate(t *testing.T) {
-	if _, err := submit.New("https://core.example.test", nil, nil); err == nil {
-		t.Error("a client without a gate")
+	for _, none := range []submit.Gate{nil, gateFunc(nil), (*privacy.Policy)(nil)} {
+		if _, err := submit.New("https://core.example.test", nil, none); err == nil {
+			t.Errorf("a client without a gate (%T)", none)
+		}
 	}
 	core := newCore(t)
 	closed := errors.New("closed")

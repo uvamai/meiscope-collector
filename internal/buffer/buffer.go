@@ -393,9 +393,7 @@ func (s *Stream) Enqueue(ctx context.Context, obs []submit.Observation) error {
 	if err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	if !counts.Empty() {
-		s.b.opts.Log.InfoContext(ctx, privacy.LeftOutMessage, "observations", collected, "not_sent", counts)
-	}
+	counts.Log(ctx, s.b.opts.Log, collected)
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	if s.b.closed {

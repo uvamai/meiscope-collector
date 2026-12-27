@@ -58,8 +58,8 @@ func markedObservations() []submit.Observation {
 // observations into the form of the mode itself, so that the gate of the client
 // has nothing to refuse. Without a mode none of them sends anything.
 func TestSendersKeepNamesIn(t *testing.T) {
-	// CT names the service it asked. The names in a certificate are public, and
-	// it is sent as it is.
+	// CT names the service it asked. The certificate is sent as it is, so the
+	// names in it stay readable in this mode too.
 	const logHost = "127.0.0.1"
 	type sender func(t *testing.T, mode modeSource, log *slog.Logger) (core *submittest.Core, marker string, send func() error)
 	client := func(t *testing.T, mode modeSource) (*submittest.Core, *submit.Client) {
@@ -357,8 +357,14 @@ func TestWhatIsNotSentIsCounted(t *testing.T) {
 	if err != nil || len(out) != 2 {
 		t.Fatalf("%v, %d observations", err, len(out))
 	}
-	if s := log.String(); strings.Count(s, "\n") != 1 || !strings.Contains(s, "not_sent.dropped.") || strings.Contains(s, markedName) {
+	if s := log.String(); strings.Count(s, "\n") != 1 || !strings.Contains(s, "level=WARN") || !strings.Contains(s, "not_sent.dropped.") || strings.Contains(s, markedName) {
 		t.Errorf("log: %s", s)
+	}
+	log.Reset()
+	odd := markedObservations()[1:2]
+	odd[0].Adapter.Certificate = &submit.CertificateMetadata{SHA1: strings.Repeat("0a", 20), Serial: "not hex"}
+	if out, err := inMode(hashingPolicy(t)).apply(context.Background(), odd, l); err != nil || len(out) != 1 || !strings.Contains(log.String(), "level=INFO") || !strings.Contains(log.String(), "not_sent.left_out.") {
+		t.Errorf("a value left out: %v, %d observations, log: %s", err, len(out), log.String())
 	}
 	log.Reset()
 	if out, err := inMode(privacy.Full()).apply(context.Background(), markedObservations(), l); err != nil || len(out) != 3 || log.Len() != 0 {
