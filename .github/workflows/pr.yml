@@ -69,7 +69,12 @@ jobs:
       - name: state directory tests as root
         run: |
           out="$RUNNER_TEMP/identity-root.txt"
-          sudo -E env "PATH=$PATH" go test -count=1 -v ./internal/statedir/... ./internal/credential/... ./internal/vault/... ./internal/identity/... >"$out" 2>&1 || { cat "$out"; exit 1; }
+          # A file system that counts file times in whole seconds.
+          truncate -s 32M "$RUNNER_TEMP/coarse.img"
+          mkfs.ext4 -q -I 128 "$RUNNER_TEMP/coarse.img"
+          sudo mkdir /mnt/coarse
+          sudo mount -o loop "$RUNNER_TEMP/coarse.img" /mnt/coarse
+          sudo -E env "PATH=$PATH" TEST_COARSE_DIR=/mnt/coarse go test -count=1 -v ./internal/statedir/... ./internal/credential/... ./internal/vault/... ./internal/identity/... >"$out" 2>&1 || { cat "$out"; exit 1; }
           sudo -E env "PATH=$PATH" go test -count=1 -v -run '^(TestEnrolWithoutCAP(CHOWN|FOWNER)KeepsTheCode|TestRootGivesTheVaultSetupToTheService)$' ./cmd/meiscope-collector/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
           grep -e '^--- ' -e '^ok' -e '^FAIL' "$out"
           grep -q -e '^--- PASS: TestRootHandsOverWhatItMakes ' "$out"
@@ -79,6 +84,14 @@ jobs:
           grep -q -e '^--- PASS: TestOpenRootThroughStickyDirectories ' "$out"
           grep -q -e '^--- PASS: TestSwapsWhileRootWorks ' "$out"
           grep -q -e '^--- PASS: TestASwapWhileRootOpensTheDirectory ' "$out"
+          grep -q -e '^--- PASS: TestReadFileAsRoot ' "$out"
+          grep -q -e '^--- PASS: TestASwapWhileRootReadsAFile ' "$out"
+          grep -q -e '^--- PASS: TestEachLockFirstMadeByRoot ' "$out"
+          grep -q -e '^--- PASS: TestNamesInTheServiceDirectory ' "$out"
+          grep -q -e '^--- PASS: TestNamesInADirectoryOfSeveralUsers ' "$out"
+          grep -q -e '^--- PASS: TestNamesWithTimesInSeconds ' "$out"
+          grep -q -e '^--- PASS: TestLinkInAStickyDirectory ' "$out"
+          grep -q -e '^--- PASS: TestTheServiceTakesLocksOfRoot ' "$out"
           grep -q -e '^--- PASS: TestRootGivesTheCredentialFilesToTheService ' "$out"
           grep -q -e '^--- PASS: TestRootDoesNotFollowWhatTheServiceUserPlanted ' "$out"
           grep -q -e '^--- PASS: TestSetInAPlantedDirectory ' "$out"
