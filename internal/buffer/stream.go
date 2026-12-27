@@ -188,12 +188,20 @@ func (b *Buffer) readStart(path string, n int64) ([]byte, int64, error) {
 		return nil, 0, err
 	}
 	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
+	raw, st, err := startOf(f, n)
 	if err != nil {
 		return nil, 0, err
 	}
+	return raw, st.Size(), nil
+}
+
+func startOf(f fsutil.File, n int64) ([]byte, fs.FileInfo, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
 	raw := make([]byte, min(n, st.Size()))
-	return raw, st.Size(), readAt(f, raw, 0)
+	return raw, st, readAt(f, raw, 0)
 }
 
 // load takes over what survey found.

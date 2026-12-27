@@ -21,7 +21,7 @@ import (
 )
 
 // With Options.OwnKeys the buffer makes its keys itself and keeps each in a
-// file key-<n> beside the streams: 32 random bytes, mode 0600. The highest
+// file key-<n> beside the streams: 32 random bytes, which only this user may read. The highest
 // number is the current one. This protects a copied segment, not the directory:
 // a copy or backup of it holds data and keys together. One process uses a
 // directory; two that start in it at the same time can replace each other's key.
@@ -87,15 +87,15 @@ func (b *Buffer) readKeys() (damaged []uint32, temps []string, _ error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if !fi.Mode().IsRegular() || !privateFile(fi) {
-			return nil, nil, fmt.Errorf("%s must be a regular file with one link and mode 0600 that belongs to the user of the collector; nothing was changed, correct it and start again", path)
+		if !fi.Mode().IsRegular() {
+			return nil, nil, notPrivate(path, errors.New("it is not a regular file"))
 		}
-		raw, size, err := b.readStart(path, KeySize)
+		raw, fi, err := b.readKey(path)
 		if err != nil {
 			return nil, nil, err
 		}
 		b.lastKey = max(b.lastKey, number)
-		if size != KeySize || bytes.Equal(raw, make([]byte, KeySize)) {
+		if fi.Size() != KeySize || bytes.Equal(raw, make([]byte, KeySize)) {
 			clear(raw)
 			damaged = append(damaged, number)
 			continue
@@ -108,6 +108,21 @@ func (b *Buffer) readKeys() (damaged []uint32, temps []string, _ error) {
 		b.keys[number] = key{number, aead, fi.ModTime()}
 	}
 	return damaged, temps, nil
+}
+
+// readKey reads up to KeySize bytes of a key file. Owner and rights are those of
+// the open file, so what was checked is what is read.
+func (b *Buffer) readKey(path string) ([]byte, fs.FileInfo, error) {
+	f, err := openPrivate(b.fs, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return startOf(f, KeySize)
+}
+
+func notPrivate(path string, why error) error {
+	return fmt.Errorf("the key file %s is not used: %w. Only the user of the collector may have access to it (%s). Nothing was changed; correct it and start again", path, why, privateMeans)
 }
 
 // settleKeys sets the damaged keys aside, and those that open none of the
