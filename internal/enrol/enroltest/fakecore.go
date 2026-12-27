@@ -63,6 +63,9 @@ type Core struct {
 	// Submit serves GET /owned-domains and POST /observations (after the
 	// mTLS check here): set its domains, read its batches.
 	Submit *submittest.Core
+	// EndOld, when set before the first request, ends a certificate at the first
+	// use of the one that it was renewed to, as the real core does.
+	EndOld bool
 	// OnRequest, when set before the first request, is called with the path
 	// of each request before it is answered.
 	OnRequest func(path string)
@@ -78,6 +81,8 @@ type Core struct {
 	failing  map[string]int             // path -> status answered until cleared
 	issued   []identity.ScopeSigningKey // scope keys in later answers; nil: ScopeKeys()
 	serials  map[string][]string
+	before   map[string]string // serial of a renewed certificate -> the one before
+	ended    map[string]bool
 	// ClientSerials records the serial of the client certificate of each
 	// authenticated request, in order.
 	ClientSerials []string
@@ -100,6 +105,7 @@ func NewCore(t testing.TB) *Core {
 		t: t, redeemed: map[string]bool{}, Bodies: map[string][][]byte{},
 		scopes: []byte(`{"scopes":[]}`), now: time.Now,
 		failNext: map[string][]int{}, failing: map[string]int{}, serials: map[string][]string{},
+		before: map[string]string{}, ended: map[string]bool{},
 	}
 	sub, err := submittest.NewCore()
 	if err != nil {
@@ -313,6 +319,10 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		c.ClientSerials = append(c.ClientSerials, serial)
 	}
 	c.serials[r.URL.Path] = append(c.serials[r.URL.Path], serial)
+	if old := c.before[serial]; old != "" {
+		c.ended[old] = true
+	}
+	ended := c.EndOld && c.ended[serial]
 	forced := c.failing[r.URL.Path]
 	if q := c.failNext[r.URL.Path]; forced == 0 && len(q) > 0 {
 		forced, c.failNext[r.URL.Path] = q[0], q[1:]
@@ -323,6 +333,10 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if ended {
+		problem(w, http.StatusUnauthorized, "not authenticated")
+		return
+	}
 	authed := r.TLS != nil && len(r.TLS.PeerCertificates) > 0
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/collector/v1/enrol":
@@ -379,6 +393,13 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			problem(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		if b, _ := pem.Decode([]byte(cred.CertificateChain)); b != nil {
+			if leaf, err := x509.ParseCertificate(b.Bytes); err == nil {
+				c.mu.Lock()
+				c.before[leaf.SerialNumber.String()] = serial
+				c.mu.Unlock()
+			}
 		}
 		writeCred(w, cred)
 	case r.Method == http.MethodGet && r.URL.Path == "/collector/v1/scopes":

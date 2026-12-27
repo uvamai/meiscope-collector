@@ -9,6 +9,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// NamesCanBeLost says whether a power loss within seconds can take back a new
+// or replaced file although every call reported success.
+const NamesCanBeLost = true
+
 // Windows promises nowhere that a name is on the disk after a call. Writing out
 // the file under its new name, and then the directory, is the most there is: a
 // power loss within seconds may still take a new or replaced file back.
