@@ -14,8 +14,8 @@ import (
 
 // holdServer accepts and holds each connection open for d, then closes it,
 // before the probe's timeout would. The connection is counted open when it is
-// accepted, and the open counter falls only after it is closed, so the counter
-// never over-counts a connection the client has already finished with.
+// accepted, and the open counter falls only after the close, so for a moment
+// it can still include one connection the client has already finished with.
 func holdServer(t *testing.T, d time.Duration) *listener {
 	t.Helper()
 	return listen(t, func(net.Conn) { time.Sleep(d) })
@@ -153,7 +153,9 @@ func TestRunCancelClosesConnections(t *testing.T) {
 	if open() != 0 {
 		t.Fatalf("%d connections still open after cancel", open())
 	}
-	time.Sleep(500 * time.Millisecond)
+	// Wait past the pacer's next dial, due 2 s after the start: a queue that
+	// goes on dialling after Run returned would not be seen before then.
+	time.Sleep(2500 * time.Millisecond)
 	if after := conns(); after != 4 {
 		t.Fatalf("connections after cancel: %d, want %d", after, 4)
 	}
