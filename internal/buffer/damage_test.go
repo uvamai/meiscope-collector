@@ -10,6 +10,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // TestDamagedHeldRecordDoesNotStopTheBuffer: with one held observation, one bad
@@ -57,7 +58,9 @@ func TestFilesOfOldVersionsAreRefused(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "another version") || !strings.Contains(err.Error(), p) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if !maps.EqualFunc(before, snapshot(t, dir), bytes.Equal) {
+		after := snapshot(t, dir)
+		maps.DeleteFunc(after, func(n string, _ []byte) bool { return filepath.Base(n) == statedir.DataLock })
+		if !maps.EqualFunc(before, after, bytes.Equal) {
 			t.Errorf("%s: the directory changed", name)
 		}
 	}

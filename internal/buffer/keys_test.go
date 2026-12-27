@@ -682,7 +682,7 @@ func TestKeyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(b.Enqueue(ctx, numbered(0, 1)), b.Rekey()); err != nil {
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 1)), b.Rekey(), b.Close()); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, "key-2")
@@ -691,6 +691,9 @@ func TestKeyFile(t *testing.T) {
 	}
 	if b, err = Open(o); err != nil || b.Depth() != 1 {
 		t.Fatalf("reopen: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
 	}
 	other := filepath.Join(t.TempDir(), "other")
 	for what, c := range map[string]struct{ do, undo func() error }{
@@ -714,8 +717,12 @@ func TestKeyFile(t *testing.T) {
 		if err := c.undo(); err != nil {
 			t.Fatal(err)
 		}
-		if b, err := Open(o); err != nil || b.Depth() != 1 {
+		b, err := Open(o)
+		if err != nil || b.Depth() != 1 {
 			t.Fatalf("after %s: %v", what, err)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

@@ -104,7 +104,7 @@ a link there, and `enrol` run as root then creates the directory, or makes one
 as `/tmp` or `/var/lib`**: `enrol` closes it to every other user (mode 0700).
 As a guard `enrol` stops, before it changes anything or uses the code, at a
 directory with the sticky bit, and at one that is not 0700 yet and holds files
-other than the collector's own (its identity, state and buffer files, paths
+other than the collector's own (its identity, state, lock and buffer files, paths
 your settings name, `lost+found`). If such a directory is the collector's, run
 `chmod 700` on it first. The guard goes by what the directory holds, so **an
 empty shared directory without the sticky bit is not recognised**: `enrol`
@@ -118,6 +118,10 @@ The bundle is, in order:
 1. `--ca-bundle PATH`, if given;
 2. else `MEISCOPE_CA_BUNDLE`, if set;
 3. else the **Meiscope CA bundle built into the package**.
+
+The file has at most 16 MiB. A link is followed only where nobody but the user
+who runs `enrol` can change it: run with sudo, `enrol` refuses one in a
+directory of another user, and a file there that belongs to a third user.
 
 A file replaces the built-in bundle; it is never added to it. Whatever the
 source, the bundle must hold CA certificates only: a leaf certificate, a
@@ -741,8 +745,9 @@ Set `MEISCOPE_BUFFER_DIR` (and the `buffer_key` credential) so adapter
 observations survive a core outage: they are kept encrypted for 72 hours and
 replayed in order (docs/adapters.md). Observations that the core has switched off
 are kept there too, without that time limit, until its switch is on. Only one
-process may use the directory at a time. Before you unset the variable or
-install an older version, read the limits in docs/adapters.md, "When the core
+process can use the directory at a time: a second one stops with "in use by the
+collector service or another command". Leave the file `data.lock` there. Before
+you unset the variable or install an older version, read the limits in docs/adapters.md, "When the core
 has store and file observations switched off": observations can stay unsent or be
 lost.
 
