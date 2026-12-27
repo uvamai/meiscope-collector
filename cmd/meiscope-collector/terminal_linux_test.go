@@ -502,6 +502,32 @@ func TestCtrlZGivesTheTerminalBack(t *testing.T) {
 	}
 }
 
+// TestReadyBeforeHidden: Ctrl-Z is taken before the display is switched off.
+// Otherwise it could stop the command with the display off. A command that
+// reads a pipe does not take it.
+func TestReadyBeforeHidden(t *testing.T) {
+	_, terminal := openPTY(t)
+	called := 0
+	restore, err := hideInput(terminal, func() {
+		called++
+		if !echoes(t, terminal) {
+			t.Error("the display is already off")
+		}
+	})
+	if err != nil || called != 1 || echoes(t, terminal) {
+		t.Fatalf("called %d times, %v", called, err)
+	}
+	restore()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = r.Close(), w.Close() }()
+	if restore, err := hideInput(r, func() { called++ }); restore != nil || err != nil || called != 1 {
+		t.Errorf("a pipe: called %d times, %v", called, err)
+	}
+}
+
 type panicWriter struct{}
 
 func (panicWriter) Write([]byte) (int, error) { panic("synthetic") }

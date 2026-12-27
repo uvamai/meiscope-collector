@@ -15,7 +15,7 @@ func suspend() {}
 
 // hideInput cannot hide what is typed on this system, so it refuses every
 // character device but accepts pipes and files.
-func hideInput(f *os.File) (restore func(), err error) {
+func hideInput(f *os.File, _ func()) (restore func(), err error) {
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err
