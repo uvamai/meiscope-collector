@@ -12,30 +12,7 @@ internal/identity TestSaveWritesOwnerOnlyFiles # sets POSIX modes
 internal/identity TestLoadRefusesTrustFilesWritableByOthers # sets POSIX modes
 internal/identity TestLoadRefusesFilesOwnedByAnotherUser # needs chown
 internal/identity TestTheLockIsNotAnotherUsersFile # sets POSIX modes
-internal/buffer TestKeyFile # sets POSIX modes and owners
 internal/logfile TestFileMode # looks at POSIX modes
-
-# The buffer does not keep its own keys on Windows
-# (TestOwnKeysNeedPrivateFiles checks that it refuses to).
-internal/buffer TestCountOfAnUnopenedSegment # needs own keys
-internal/buffer TestDamagedFrameStopsTheKeyChange # needs own keys
-internal/buffer TestDamagedKeyOfAnEmptyBuffer # needs own keys
-internal/buffer TestForeignSegmentDoesNotCostTheKey # needs own keys
-internal/buffer TestEverySyncWithKeysIsNeeded # needs own keys
-internal/buffer TestKeyIsRenewedWhenNothingWaits # needs own keys
-internal/buffer TestKeyOfAnotherProcessIsNotOverwritten # needs own keys
-internal/buffer TestKindsOfKeyDoNotMix # needs own keys
-internal/buffer TestLastKeyNumber # needs own keys
-internal/buffer TestLostKey # needs own keys
-internal/buffer TestLostOldKey # needs own keys
-internal/buffer TestPositionProvesTheKey # needs own keys
-internal/buffer TestPowerLossWithKeys # needs own keys
-internal/buffer TestRekey # needs own keys
-internal/buffer TestRekeyAfterAFailedCall # needs own keys
-internal/buffer TestRekeyFails # needs own keys
-internal/buffer TestRewriteKeepsDamageInItsPlace # needs own keys
-internal/buffer TestSegmentThatNamesTheHighestKeyNumber # needs own keys
-internal/buffer TestUnreadableKeyIsNotLost # needs own keys
 
 # Windows does not allow what they do first.
 internal/identity TestSaveStaysInTheDirectoryItOpened # renames a directory that is open
