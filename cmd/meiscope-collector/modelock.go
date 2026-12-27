@@ -40,15 +40,20 @@ func takeMode(ctx context.Context, dir string, wait time.Duration) (*statedir.Lo
 	return d.Lock(ctx, statedir.PrivacyLock, statedir.Shared, wait)
 }
 
-// holdMode is shareMode for a command that collects. release gives the lock
+// holdMode is shareMode for a command that collects, and then looks at the mode
+// (modeToCollect): with an error nothing may be collected. release gives the lock
 // back. held is false on a host that is not enrolled: the command then must not
 // use an identity that appears later (enrolledCoreClient).
 func holdMode(ctx context.Context, getenv func(string) string) (held bool, release func(), err error) {
-	l, _, err := shareMode(ctx, stateDir(getenv), statedir.LockWait)
+	l, enrolled, err := shareMode(ctx, stateDir(getenv), statedir.LockWait)
 	if errors.Is(err, statedir.ErrLocked) {
 		return false, nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
 	}
 	if err != nil {
+		return false, nil, err
+	}
+	if _, err := modeToCollect(ctx, getenv, enrolled); err != nil {
+		giveBack(l)
 		return false, nil, err
 	}
 	return l != nil, func() { giveBack(l) }, nil
@@ -101,6 +106,31 @@ func (rt *enrolledRuntime) waitForMode(ctx context.Context) bool {
 		}
 	}
 	return true
+}
+
+// loadMode reads the mode, once and after waitForMode, never before: a command
+// may have changed it while the service waited. It reports whether anything may
+// be collected.
+func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
+	p, err := rt.readMode(ctx)
+	rt.mu.Lock()
+	rt.policy, rt.policyErr = p, err
+	rt.mu.Unlock()
+	if err != nil {
+		rt.log.ErrorContext(ctx, blockedByModeMessage, "error", err)
+	}
+	return err == nil
+}
+
+// blockedByModeMessage is logged when the mode does not allow the service to
+// collect.
+const blockedByModeMessage = "nothing is scanned or polled; the certificate is still renewed and scopes are still fetched; restart the service when the cause is removed"
+
+// mayCollect reports whether the service has a mode to collect in.
+func (rt *enrolledRuntime) mayCollect() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.policy.Valid()
 }
 
 func (rt *enrolledRuntime) hasMode() bool {

@@ -91,6 +91,7 @@ func newRefusedFixture(t *testing.T) *refusedFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rt.loadMode(context.Background()) // as run does when it has the lock
 	f.rt = rt
 	rt.sched.runFn = f.runs.run
 	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
@@ -612,6 +613,7 @@ func TestEnrolledRefusedStopsTheCTPollInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rt.loadMode(context.Background()) // as run does when it has the lock
 	f.rt = rt
 	if !f.fetch() {
 		t.Fatal("the first fetch failed")

@@ -456,9 +456,15 @@ $ curl -s http://127.0.0.1:8090/status
 }
 ```
 
-`blocked` is there only while nothing is scanned or polled because of the
-state directory: `state_directory_locked` means that the service does not have
-its lock ("Locks in the state directory" below).
+`blocked` is there only while nothing is scanned or polled because of the setup
+of this host. `state_directory_locked` means that the service does not have the
+lock of the state directory ("Locks in the state directory" below).
+`privacy_mode` means that `MEISCOPE_PRIVACY_MODE` or a mark in `identity.pem`
+asks for metadata-only mode. This version has no such mode, so it collects
+nothing rather than send host names; the log says what it found. The certificate
+is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
+`ct-baseline` and `receiver run` then stop with the same message. The service
+looks once, at its start: restart it after a change.
 
 `probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
 core refuses the collector, see `certificate.state`; a paused collector

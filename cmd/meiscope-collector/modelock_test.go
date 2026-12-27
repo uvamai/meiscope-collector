@@ -33,11 +33,18 @@ var errWorking = errors.New("the command is at work")
 // errWorking.
 func collecting(t *testing.T, state string, look func()) map[string]func(context.Context) error {
 	t.Helper()
+	return collectingWith(t, map[string]string{envStateDir: state}, look)
+}
+
+// collectingWith is collecting with other settings too.
+func collectingWith(t *testing.T, env map[string]string, look func()) map[string]func(context.Context) error {
+	t.Helper()
 	creds := func(func(string) string) (credential.Source, error) {
 		look()
 		return nil, errWorking
 	}
-	getenv := envOf(map[string]string{envStateDir: state, "MEISCOPE_CT_DOMAINS": "owned.example"})
+	env["MEISCOPE_CT_DOMAINS"] = "owned.example"
+	getenv := envOf(env)
 	config := writeConfig(t)
 	ad, ct := adapterTestDeps(nil), testDeps(nil)
 	ad.creds, ct.creds = creds, creds

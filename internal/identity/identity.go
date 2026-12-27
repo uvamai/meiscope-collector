@@ -42,7 +42,7 @@ import (
 
 // Files in the state directory.
 const (
-	identityFile  = "identity.pem"    // PRIVATE KEY + CERTIFICATE chain, 0600
+	identityFile  = "identity.pem"    // PRIVATE KEY + CERTIFICATE chain, and the Mark; 0600
 	caFile        = "ca.pem"          // the core's CA bundle, pinned
 	scopeKeysFile = "scope-keys.json" // the pinned scope-signing keys
 	metaFile      = "identity.json"   // collector id and core URL
@@ -122,6 +122,7 @@ type Store struct {
 	cert  *tls.Certificate
 	roots *x509.CertPool
 	keys  []ScopeSigningKey
+	mark  []byte // markBlock of identity.pem when it was loaded or written
 }
 
 // parsed is the checked content of a set of credentials.
@@ -534,6 +535,19 @@ func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Cre
 		}
 		defer func() { _ = lock.Unlock() }()
 	}
+	s.mu.RLock()
+	mark, renewal := s.mark, s.gen > 0
+	s.mu.RUnlock()
+	if renewal {
+		// Under the lock and from the disk: a command may have set the mark
+		// since this process read the file.
+		if now, err := readMarkBlock(s.dir); err == nil {
+			mark = now
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("state directory: %w", err)
+		}
+	}
+	idPEM = append(idPEM, mark...)
 	_ = clean(files.Dir) // not a reason to lose the new identity; the next start tries again and reports it
 	if err := writeFiles(files, map[string][]byte{
 		caFile:        []byte(cred.CABundle),
@@ -547,7 +561,7 @@ func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Cre
 	defer s.mu.Unlock()
 	s.gen++
 	s.id, s.core = cred.CollectorID, core
-	s.cert, s.roots = p.cert, p.roots
+	s.cert, s.roots, s.mark = p.cert, p.roots, mark
 	s.keys = append([]ScopeSigningKey(nil), cred.ScopeSigningKeys...)
 	return nil
 }
@@ -649,6 +663,7 @@ func parse(dir string, read func(name string) ([]byte, error)) (*Store, error) {
 			key = signer
 		case "CERTIFICATE":
 			chain = append(chain, pem.EncodeToMemory(b)...)
+		case markType: // read by ReadMark; a damaged one does not stop a renewal
 		default:
 			return nil, fmt.Errorf("%s: unexpected %q block", identityFile, b.Type)
 		}
@@ -675,7 +690,7 @@ func parse(dir string, read func(name string) ([]byte, error)) (*Store, error) {
 	}
 	return &Store{
 		dir: dir, gen: 1, id: m.CollectorID, core: m.CoreURL,
-		cert: p.cert, roots: p.roots, keys: keys,
+		cert: p.cert, roots: p.roots, keys: keys, mark: markBlock(raw),
 	}, nil
 }
 

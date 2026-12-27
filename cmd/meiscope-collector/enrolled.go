@@ -20,6 +20,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/scopesync"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
@@ -209,9 +210,13 @@ type enrolledRuntime struct {
 	clk     clock.Clock
 	log     *slog.Logger
 
-	mu      sync.Mutex
-	mode    *statedir.Lock // nothing is scanned or polled without it (waitForMode)
-	expired bool
+	readMode func(context.Context) (privacy.Policy, error) // see loadMode
+
+	mu        sync.Mutex
+	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
+	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
+	policyErr error          // why there is none
+	expired   bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
 	// that is confirmed (noteCoreAnswer).
@@ -292,7 +297,8 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt = &enrolledRuntime{
 		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
-		renewer: &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
+		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
+		readMode: func(ctx context.Context) (privacy.Policy, error) { return modeToCollect(ctx, getenv, true) },
 	}
 	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
 	// The probe schedule runs exactly the scopes the set holds now and
@@ -305,7 +311,12 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if err != nil {
 		return nil, err
 	}
-	rt.sched = newSchedule(func() ([]scope.Signed, error) { return rt.scopes.Signed(), nil }, keys, schedTracker, log)
+	rt.sched = newSchedule(func() ([]scope.Signed, error) {
+		if !rt.mayCollect() {
+			return nil, nil
+		}
+		return rt.scopes.Signed(), nil
+	}, keys, schedTracker, log)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
 	send := submitTo(sub, log)
@@ -345,7 +356,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 // run calls the core until ctx ends or the certificate expires: renewal,
 // scope refresh and CT polling, each in its own goroutine. It returns when
 // all of them have stopped. Without the lock of the state directory only the
-// renewal runs. After an expiry nothing calls the core again.
+// renewal runs, and without a mode only that and the scope refresh. After an expiry nothing calls the core again.
 func (rt *enrolledRuntime) run(ctx context.Context) {
 	ctInterval := "off"
 	if rt.ctPoll != nil {
@@ -372,10 +383,10 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 		if !rt.waitForMode(coreCtx) {
 			return
 		}
-		if rt.ctPoll != nil {
+		if rt.loadMode(coreCtx) && rt.ctPoll != nil {
 			wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
 		}
-		rt.scopes.Run(coreCtx, rt.refresh) // the schedule has no scopes before
+		rt.scopes.Run(coreCtx, rt.refresh) // the schedule has no scopes before, and none without a mode
 	})
 	wg.Wait()
 }
@@ -531,7 +542,8 @@ func (rt *enrolledRuntime) idle() {
 // enrolledStatus is the GET /status answer: enrolment state, never secrets.
 type enrolledStatus struct {
 	Enrolled bool `json:"enrolled"`
-	// Blocked is why nothing is scanned or polled: blockedByLock, or empty.
+	// Blocked is why nothing is scanned or polled: blockedByLock,
+	// blockedByMode, or empty.
 	Blocked     string           `json:"blocked,omitempty"`
 	CollectorID string           `json:"collector_id"`
 	CoreURL     string           `json:"core_url"`
@@ -543,6 +555,9 @@ type enrolledStatus struct {
 
 // blockedByLock: the service does not hold statedir.PrivacyLock (waitForMode).
 const blockedByLock = "state_directory_locked"
+
+// blockedByMode: the mode does not allow it (loadMode). The log has the cause.
+const blockedByMode = "privacy_mode"
 
 type certificateState struct {
 	State     string              `json:"state"` // valid, renewal_failing, refused or expired
@@ -593,8 +608,12 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 			st.Probing.State = "refused" // nothing runs, whatever the schedule would do
 		}
 	}
-	if rt.mode == nil && state != "expired" {
+	switch {
+	case state == "expired":
+	case rt.mode == nil:
 		st.Blocked = blockedByLock
+	case rt.policyErr != nil:
+		st.Blocked = blockedByMode
 	}
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
 	if rt.ctPoll != nil {

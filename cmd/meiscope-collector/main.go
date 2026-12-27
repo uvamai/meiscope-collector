@@ -166,6 +166,11 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 			return err
 		}
 	}
+	if getenv(envScopeFile) != "" { // without one nothing is collected
+		if _, err := modeToCollect(ctx, getenv, false); err != nil {
+			return err
+		}
+	}
 	sched, err := newProbeSchedule(getenv, sub, stdout, log)
 	if err != nil {
 		return err

@@ -47,6 +47,10 @@ This file is renamed to the version at its release.
   `credentials.age` in the state directory, with its key `credentials-key.txt`
   beside it. `credential set` and `credential delete` print the file they
   changed.
+- A collector whose settings or `identity.pem` ask for metadata-only mode, which
+  this version does not have, collects and sends nothing. `GET /status` then has
+  `"blocked": "privacy_mode"` (docs/install.md). A renewal keeps the mark of this
+  mode in `identity.pem`.
 - `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
   kept for keys of the collector itself.
 - On Linux the collector asks the kernel not to write its memory to a file after
