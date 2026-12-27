@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -44,7 +45,8 @@ func lookAt(f *os.File) (o object, err error) {
 	return o, err
 }
 
-func look(h windows.Handle) (object, error) {
+// shape says what is open, without owner and rights.
+func shape(h windows.Handle) (object, error) {
 	var o object
 	kind, err := windows.GetFileType(h)
 	if err != nil {
@@ -61,7 +63,14 @@ func look(h windows.Handle) (object, error) {
 	o.reparse = info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 	o.dir = info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
 	o.links = info.NumberOfLinks
+	return o, nil
+}
 
+func look(h windows.Handle) (object, error) {
+	o, err := shape(h)
+	if err != nil || !o.disk {
+		return o, err
+	}
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -140,73 +149,63 @@ func descriptor(r Rule, dir bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	return windows.SecurityDescriptorFromString(sddl(administratorsSID, wanted(r, dir, service)))
 }
 
-// openDir opens a directory without following a link in its last part. While
-// it is open, it cannot be renamed or removed.
-func openDir(path string) (*os.File, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	h, err := windows.CreateFile(p, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(h), path), nil
-}
-
-// holdAbove opens every directory above path and refuses a link among them.
-// The caller releases them when it has opened path.
-func holdAbove(path string) (release func(), err error) {
+// openAbove opens the directory that path is in and returns it with the last
+// part of path. After the drive, each directory is opened in the one before it
+// and must not be a link, so nothing is looked up by its path a second time.
+// The handles are not in the way of others and others cannot block them: they
+// may only read attributes.
+func openAbove(path string) (dir *os.File, name string, err error) {
 	volume := filepath.VolumeName(path)
 	if len(volume) != 2 || !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.Contains(path[2:], ":") {
-		return nil, fmt.Errorf("%s: %w", path, refuse("it is not a full path on a drive of this machine"))
+		return nil, "", fmt.Errorf("%s: %w", path, refuse("it is not a full path on a drive of this machine"))
 	}
-	drive, err := windows.UTF16PtrFromString(volume + `\`)
+	drive := volume + `\`
+	p, err := windows.UTF16PtrFromString(drive)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if windows.GetDriveType(drive) != windows.DRIVE_FIXED {
-		return nil, fmt.Errorf("%s: %w", path, refuse("it is not on a fixed drive of this machine"))
+	if windows.GetDriveType(p) != windows.DRIVE_FIXED {
+		return nil, "", fmt.Errorf("%s: %w", path, refuse("it is not on a fixed drive of this machine"))
 	}
-	var held []*os.File
-	release = func() {
-		for _, f := range held {
-			_ = f.Close()
-		}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, "", &os.PathError{Op: "open", Path: drive, Err: err}
 	}
-	for i := 3; i < len(path); i++ {
-		if i > 3 && path[i] != '\\' {
-			continue
-		}
-		f, err := openDir(path[:i])
+	dir = os.NewFile(uintptr(h), drive)
+	parts := strings.Split(path[len(drive):], `\`)
+	for _, part := range parts[:len(parts)-1] {
+		next, err := openAt(dir, part, windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+		_ = dir.Close()
 		if err != nil {
-			release()
-			return nil, err
+			return nil, "", err
 		}
-		held = append(held, f)
-		o, err := lookAt(f)
+		var o object
+		err = control(next, func(h windows.Handle) (err error) { o, err = shape(h); return err })
 		if err == nil && (o.reparse || !o.dir) {
 			err = refuse("it is a link or not a directory")
 		}
 		if err != nil {
-			release()
-			return nil, fmt.Errorf("%s: %w", path[:i], err)
+			_ = next.Close()
+			return nil, "", fmt.Errorf("%s: %w", next.Name(), err)
 		}
+		dir = next
 	}
-	return release, nil
+	return dir, parts[len(parts)-1], nil
 }
+
+// dirAccess is enough to look at a directory.
+const dirAccess = windows.FILE_READ_ATTRIBUTES | windows.READ_CONTROL
 
 // MakeDir makes the directory path with owner and rights in one step, as an
 // administrator. One that exists is accepted only when it is exactly what
 // MakeDir would have made; otherwise nothing is changed.
 func MakeDir(path string, r Rule) error {
-	release, err := holdAbove(path)
+	above, name, err := openAbove(path)
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer func() { _ = above.Close() }()
 	admin, err := asAdmin(r)
 	if err == nil && !admin {
 		err = errNeedsAdmin
@@ -218,16 +217,10 @@ func MakeDir(path string, r Rule) error {
 	if err != nil {
 		return err
 	}
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
+	f, err := openAt(above, name, dirAccess, windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE, sd)
+	if errors.Is(err, os.ErrExist) {
+		f, err = openAt(above, name, dirAccess, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
 	}
-	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(sa))
-	if err := windows.CreateDirectory(p, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return &os.PathError{Op: "mkdir", Path: path, Err: err}
-	}
-	f, err := openDir(path)
 	if err != nil {
 		return err
 	}
@@ -250,12 +243,12 @@ func MakeDir(path string, r Rule) error {
 // through it is in the directory that was checked, whatever happens to the
 // path. Its Name is only text; opening that again would need a new check.
 func OpenRoot(path string, r Rule) (*os.Root, error) {
-	release, err := holdAbove(path)
+	above, name, err := openAbove(path)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	f, err := openDir(path)
+	defer func() { _ = above.Close() }()
+	f, err := openAt(above, name, dirAccess, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +256,7 @@ func OpenRoot(path string, r Rule) (*os.Root, error) {
 	if err := Check(f, r); err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(path)
+	root, err := os.OpenRoot(path) // by path: a Root cannot be made from f
 	if err != nil {
 		return nil, err
 	}
@@ -369,17 +362,12 @@ func openOfUser(path string, access uint32, othersRead bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	release, err := holdAbove(path)
+	above, name, err := openAbove(path)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	root, err := os.OpenRoot(filepath.Dir(path)) // held, so it is the directory that was looked at
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	f, err := openIn(root, filepath.Base(path), access, windows.FILE_OPEN, nil)
+	defer func() { _ = above.Close() }()
+	f, err := openAt(above, name, access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -409,34 +397,48 @@ func Erase(f *os.File) error {
 	return errors.Join(f.Sync(), remove(f))
 }
 
+// openIn opens or makes a file in root.
 func openIn(root *os.Root, name string, access, disposition uint32, sd *windows.SECURITY_DESCRIPTOR) (*os.File, error) {
-	full := filepath.Join(root.Name(), name)
-	if !filepath.IsLocal(name) || strings.ContainsAny(name, `\/:`) || name == "." {
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return openAt(dir, name, access, disposition, windows.FILE_NON_DIRECTORY_FILE, sd)
+}
+
+// openAt opens or makes name in the open directory dir. A link of that name is
+// opened itself, not followed, and the caller refuses it.
+//
+// A directory that is open can still become a junction while it is empty.
+// Windows does not open anything relative to such a directory; with
+// OBJ_DONT_REPARSE that does not depend on its version.
+func openAt(dir *os.File, name string, access, disposition, kind uint32, sd *windows.SECURITY_DESCRIPTOR) (*os.File, error) {
+	full := filepath.Join(dir.Name(), name)
+	if !filepath.IsLocal(name) || strings.ContainsAny(name, `\/:`) || strings.TrimRight(name, ". ") != name || strings.ContainsFunc(name, unicode.IsControl) {
 		return nil, fmt.Errorf("%s: %w", full, refuse("it is not a plain file name"))
 	}
 	ntName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = dir.Close() }()
 	var h windows.Handle
 	err = control(dir, func(parent windows.Handle) error {
 		oa := windows.OBJECT_ATTRIBUTES{
 			RootDirectory:      parent,
 			ObjectName:         ntName,
-			Attributes:         windows.OBJ_CASE_INSENSITIVE,
+			Attributes:         windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
 			SecurityDescriptor: sd,
 		}
 		oa.Length = uint32(unsafe.Sizeof(oa))
 		var done windows.IO_STATUS_BLOCK
-		return windows.NtCreateFile(&h, access, &oa, &done, nil, windows.FILE_ATTRIBUTE_NORMAL,
+		return windows.NtCreateFile(&h, access|windows.SYNCHRONIZE, &oa, &done, nil, windows.FILE_ATTRIBUTE_NORMAL,
 			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, disposition,
-			windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+			windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT|kind, 0, 0)
 	})
+	if errors.Is(err, windows.STATUS_REPARSE_POINT_ENCOUNTERED) {
+		return nil, fmt.Errorf("%s: %w", full, refuse("there is a link in the way"))
+	}
 	if status := windows.NTStatus(0); errors.As(err, &status) {
 		err = status.Errno()
 	}
