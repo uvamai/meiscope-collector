@@ -1,0 +1,174 @@
+// Package winsec checks and sets owner and rights of the collector's files and
+// directories on Windows, on the open file and never on its name.
+//
+// The rule itself is plain Go and is tested on every system. What reads and
+// makes files is built for Windows only.
+package winsec
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+)
+
+// ErrRefused is the error for a file or directory that others could read or
+// change.
+var ErrRefused = errors.New("refused")
+
+// Rule says what the collector's service may do with a file or directory.
+// SYSTEM and Administrators may do everything, all others nothing.
+type Rule int
+
+const (
+	// ServiceReads is for what an administrator sets up: the service reads it
+	// and can never change it.
+	ServiceReads Rule = iota
+	// ServiceWrites is for the state of the service: it may own the file and
+	// change it, but not its rights.
+	ServiceWrites
+)
+
+// ServiceSID names the virtual account NT SERVICE\MeiscopeCollector. Windows
+// derives it from the name of the service, so it is the same on every machine.
+const ServiceSID = "S-1-5-80-1490276463-3235010084-586782751-1278192212-973518635"
+
+const (
+	systemSID         = "S-1-5-18"
+	administratorsSID = "S-1-5-32-544"
+	ownerRightsSID    = "S-1-3-4" // what an owner may do by being the owner
+)
+
+// Access rights as Windows numbers them.
+const (
+	readControl    = 0x00020000 // read owner and rights
+	fullAccess     = 0x001f01ff
+	modify         = 0x001301bf // read, write, execute and delete, not the rights
+	readExecute    = 0x001200a9
+	genericRead    = 0x80000000
+	genericWrite   = 0x40000000
+	genericExecute = 0x20000000
+)
+
+// Kinds and flags of the entries of an access list.
+const (
+	allowEntry   = 0
+	denyEntry    = 1
+	inheritToAll = 0x3 // to files and directories
+)
+
+type entry struct {
+	kind, flags uint8
+	mask        uint32
+	sid         string // empty for a kind that is not known here
+}
+
+// object is what Windows says about an open file or directory.
+type object struct {
+	disk      bool // a file on a disk, not a pipe or device
+	reparse   bool // a link, junction or other redirection
+	dir       bool
+	links     uint32
+	owner     string
+	hasList   bool // without a list everybody may do everything
+	protected bool // nothing is inherited from above
+	list      []entry
+}
+
+func refuse(format string, a ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrRefused}, a...)...)
+}
+
+func adminOwns(owner string) bool { return owner == systemSID || owner == administratorsSID }
+
+// judge applies the rule. An entry that is only inherited counts too: it gives
+// its rights to every file made in the directory later.
+func (o object) judge(r Rule, service string) error {
+	switch {
+	case !o.disk:
+		return refuse("it is not a file on a disk")
+	case o.reparse:
+		return refuse("it is a link")
+	case !o.dir && o.links != 1:
+		return refuse("the file has %d names", o.links)
+	case !adminOwns(o.owner) && (r != ServiceWrites || o.owner != service):
+		return refuse("its owner is %s", o.owner)
+	case !o.hasList:
+		return refuse("it has no access list")
+	}
+	serviceMay := uint32(readExecute | genericRead | genericExecute)
+	if r == ServiceWrites {
+		serviceMay = modify | genericRead | genericWrite | genericExecute
+	}
+	for _, e := range o.list {
+		if e.kind == denyEntry {
+			continue
+		}
+		if e.kind != allowEntry {
+			return refuse("its access list has an entry of the unknown kind %d", e.kind)
+		}
+		may := uint32(0)
+		switch e.sid {
+		case systemSID, administratorsSID:
+			continue
+		case service:
+			may = serviceMay
+		case ownerRightsSID:
+			may = readControl
+		}
+		if may == 0 || e.mask&^may != 0 {
+			return refuse("its access list gives %s the rights %#x", e.sid, e.mask)
+		}
+	}
+	return nil
+}
+
+// wanted is the access list of what the collector makes.
+func wanted(r Rule, dir bool, service string) []entry {
+	flags, mask := uint8(0), uint32(readExecute)
+	if dir {
+		flags = inheritToAll
+	}
+	if r == ServiceWrites {
+		mask = modify
+	}
+	return []entry{
+		{allowEntry, flags, fullAccess, systemSID},
+		{allowEntry, flags, fullAccess, administratorsSID},
+		{allowEntry, flags, mask, service},
+		{allowEntry, flags, readControl, ownerRightsSID},
+	}
+}
+
+// exact reports whether the object has our list, no more and no less, and
+// belongs to the system or the administrators.
+func (o object) exact(r Rule, service string) error {
+	if err := o.judge(r, service); err != nil {
+		return err
+	}
+	if !adminOwns(o.owner) {
+		return refuse("its owner is %s", o.owner)
+	}
+	want := wanted(r, o.dir, service)
+	if !o.protected || len(o.list) != len(want) {
+		return refuse("its access list is not the one that the collector sets")
+	}
+	for _, e := range want {
+		if !slices.Contains(o.list, e) {
+			return refuse("its access list does not give %s the rights %#x", e.sid, e.mask)
+		}
+	}
+	return nil
+}
+
+// sddl writes owner and list in the text form of Windows.
+func sddl(owner string, list []entry) string {
+	s := "O:" + owner + "G:" + systemSID + "D:P"
+	for _, e := range list {
+		flags := ""
+		if e.flags == inheritToAll {
+			flags = "OICI"
+		}
+		s += fmt.Sprintf("(A;%s;%#x;;;%s)", flags, e.mask, e.sid)
+	}
+	return s
+}

@@ -1,0 +1,150 @@
+package winsec
+
+import (
+	"crypto/sha1" //nolint:gosec // Windows derives the SID of a service with it
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf16"
+)
+
+const (
+	usersSID    = "S-1-5-32-545"
+	everyoneSID = "S-1-1-0"
+	personSID   = "S-1-5-21-1-2-3-1001"
+)
+
+// sidOf derives the SID of a service from its name, as Windows does.
+func sidOf(name string) string {
+	var b []byte
+	for _, c := range utf16.Encode([]rune(strings.ToUpper(name))) {
+		b = binary.LittleEndian.AppendUint16(b, c)
+	}
+	sum := sha1.Sum(b) //nolint:gosec // as above
+	s := "S-1-5-80"
+	for i := 0; i < len(sum); i += 4 {
+		s += fmt.Sprintf("-%d", binary.LittleEndian.Uint32(sum[i:]))
+	}
+	return s
+}
+
+func TestServiceSID(t *testing.T) {
+	// The well-known SID of the service TrustedInstaller proves the derivation.
+	if got := sidOf("TrustedInstaller"); got != "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" {
+		t.Fatalf("TrustedInstaller: %s", got)
+	}
+	if got := sidOf("MeiscopeCollector"); got != ServiceSID {
+		t.Errorf("the service has %s", got)
+	}
+}
+
+// made is what the collector makes under a rule.
+func made(r Rule, dir bool) object {
+	return object{disk: true, dir: dir, links: 1, owner: administratorsSID, hasList: true, protected: true, list: wanted(r, dir, ServiceSID)}
+}
+
+func TestWhatTheCollectorMakesPasses(t *testing.T) {
+	for _, r := range []Rule{ServiceReads, ServiceWrites} {
+		for _, dir := range []bool{false, true} {
+			o := made(r, dir)
+			if err := errors.Join(o.judge(r, ServiceSID), o.exact(r, ServiceSID)); err != nil {
+				t.Errorf("rule %d, directory %t: %v", r, dir, err)
+			}
+		}
+	}
+	o := made(ServiceWrites, false)
+	o.owner = ServiceSID
+	if err := o.judge(ServiceWrites, ServiceSID); err != nil {
+		t.Errorf("a file of the service: %v", err)
+	}
+	if err := o.exact(ServiceWrites, ServiceSID); !errors.Is(err, ErrRefused) {
+		t.Errorf("made by the service, not by an administrator: %v", err)
+	}
+}
+
+func TestJudge(t *testing.T) {
+	add := func(e entry) func(*object) { return func(o *object) { o.list = append(o.list, e) } }
+	both := []Rule{ServiceReads, ServiceWrites}
+	reads, writes := both[:1], both[1:]
+	for name, c := range map[string]struct {
+		rules  []Rule
+		change func(*object)
+		want   string // empty: accepted
+	}{
+		"pipe or device":              {both, func(o *object) { o.disk = false }, "not a file on a disk"},
+		"link":                        {both, func(o *object) { o.reparse = true }, "a link"},
+		"second name":                 {both, func(o *object) { o.links = 2 }, "2 names"},
+		"owned by a person":           {both, func(o *object) { o.owner = personSID }, "owner is " + personSID},
+		"owned by the service":        {reads, func(o *object) { o.owner = ServiceSID }, "owner is " + ServiceSID},
+		"no list":                     {both, func(o *object) { o.hasList, o.list = false, nil }, "no access list"},
+		"unknown kind of entry":       {both, add(entry{kind: 9}), "unknown kind 9"},
+		"users read":                  {both, add(entry{mask: 0x120089, sid: usersSID}), usersSID},
+		"everyone, one right":         {both, add(entry{mask: 1, sid: everyoneSID}), everyoneSID},
+		"everyone, no right":          {both, add(entry{sid: everyoneSID}), everyoneSID},
+		"a person":                    {both, add(entry{mask: 0x120089, sid: personSID}), personSID},
+		"only inherited":              {both, add(entry{flags: inheritToAll | 8, mask: 1, sid: usersSID}), usersSID},
+		"service writes":              {reads, add(entry{mask: 2, sid: ServiceSID}), "0x2"},
+		"service writes, generic":     {reads, add(entry{mask: genericWrite, sid: ServiceSID}), "0x40000000"},
+		"service changes rights":      {both, add(entry{mask: 0x40000, sid: ServiceSID}), "0x40000"},
+		"service takes over":          {both, add(entry{mask: 0x80000, sid: ServiceSID}), "0x80000"},
+		"service has everything":      {both, add(entry{mask: 0x10000000, sid: ServiceSID}), "0x10000000"},
+		"owner changes rights":        {both, add(entry{mask: readControl | 0x40000, sid: ownerRightsSID}), ownerRightsSID},
+		"another service":             {both, add(entry{mask: 1, sid: sidOf("Other")}), sidOf("Other")},
+		"denied to a person":          {both, add(entry{kind: denyEntry, mask: fullAccess, sid: personSID}), ""},
+		"owned by the system":         {both, func(o *object) { o.owner = systemSID }, ""},
+		"the service's own file":      {writes, func(o *object) { o.owner = ServiceSID }, ""},
+		"system and nobody else":      {both, func(o *object) { o.list = o.list[:1] }, ""},
+		"empty list, nobody may read": {both, func(o *object) { o.list = nil }, ""},
+	} {
+		for _, r := range c.rules {
+			o := made(r, false)
+			c.change(&o)
+			err := o.judge(r, ServiceSID)
+			if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("%s, rule %d: %v", name, r, err)
+			}
+		}
+	}
+	d := made(ServiceWrites, true)
+	d.links = 3
+	if err := d.judge(ServiceWrites, ServiceSID); err != nil {
+		t.Errorf("links of a directory: %v", err)
+	}
+}
+
+func TestExact(t *testing.T) {
+	for name, change := range map[string]func(*object){
+		"inherits from above": func(o *object) { o.protected = false },
+		"one entry less":      func(o *object) { o.list = o.list[:3] },
+		"one entry twice":     func(o *object) { o.list = append(o.list, o.list[0]) },
+		"another entry":       func(o *object) { o.list[3] = entry{kind: denyEntry, mask: 1, sid: personSID} },
+		"fewer rights":        func(o *object) { o.list[2].mask = 1 },
+		"not inherited below": func(o *object) { o.list[2].flags = 0 },
+	} {
+		o := made(ServiceWrites, true)
+		o.list = slices.Clone(o.list)
+		change(&o)
+		if err := o.exact(ServiceWrites, ServiceSID); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if o := made(ServiceReads, true); o.exact(ServiceWrites, ServiceSID) == nil {
+		t.Error("the list of the other rule was accepted")
+	}
+}
+
+func TestSDDL(t *testing.T) {
+	want := "O:S-1-5-32-544G:S-1-5-18D:P(A;OICI;0x1f01ff;;;S-1-5-18)(A;OICI;0x1f01ff;;;S-1-5-32-544)" +
+		"(A;OICI;0x1200a9;;;S-1-5-80-1)(A;OICI;0x20000;;;S-1-3-4)"
+	if got := sddl(administratorsSID, wanted(ServiceReads, true, "S-1-5-80-1")); got != want {
+		t.Errorf("directory: %s", got)
+	}
+	want = "O:S-1-5-80-1G:S-1-5-18D:P(A;;0x1f01ff;;;S-1-5-18)(A;;0x1f01ff;;;S-1-5-32-544)" +
+		"(A;;0x1301bf;;;S-1-5-80-1)(A;;0x20000;;;S-1-3-4)"
+	if got := sddl("S-1-5-80-1", wanted(ServiceWrites, false, "S-1-5-80-1")); got != want {
+		t.Errorf("file: %s", got)
+	}
+}
