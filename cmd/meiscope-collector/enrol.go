@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
 	"github.com/uvamai/meiscope-collector/internal/egress"
@@ -221,7 +222,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		s.CollectorID(), s.NotAfter().UTC().Format(time.RFC3339), s.RenewAt().UTC().Format(time.RFC3339), dir)
 	// A collector that was started before it was enrolled reads the identity
 	// only when it starts.
-	fmt.Fprintln(stdout, "start the collector, or restart it if it is already running: systemctl restart meiscope-collector")
+	fmt.Fprintf(stdout, "start the collector, or restart it if it is already running: %s\n", advice.Restart(runtime.GOOS))
 	return nil
 }
 
