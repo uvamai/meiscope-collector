@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -34,9 +35,12 @@ var watched = append([]string{identity.PendingFile}, identityFiles...)
 func look(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
-	for n, b := range stateFiles(t, dir) {
-		if slices.Contains(watched, n) {
+	for _, n := range watched { // not the lock, which Windows lets nobody read
+		b, err := os.ReadFile(filepath.Join(dir, n))
+		if err == nil {
 			out[n] = b
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Error(err)
 		}
 	}
 	return out
@@ -106,6 +110,7 @@ func TestPowerLossAroundASavedRenewal(t *testing.T) {
 			t.Errorf("the reserve takes room while %s is written", name)
 		}
 	})
+	defer restore()
 	r := renewer(store)
 	for i := 0; i < 20 && (len(all) < 3 || all[len(all)-1].files[identity.PendingFile] != nil); i++ {
 		if _, err := r.Step(context.Background()); err != nil {
