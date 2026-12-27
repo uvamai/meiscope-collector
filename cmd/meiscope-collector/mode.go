@@ -21,15 +21,15 @@ func (m modeSource) Check(obs []submit.Observation) error { return m().Check(obs
 
 // apply returns obs in the form of the mode. Everything that sends observations
 // calls it first; Check then finds what did not go through it. What the mode does
-// not let out is counted in the log, never named.
-func (m modeSource) apply(ctx context.Context, obs []submit.Observation, log *slog.Logger) ([]submit.Observation, error) {
+// not let out is counted in the log and for GET /status, never named, when the
+// caller calls lost: once obs will not be read and offered again.
+func (m modeSource) apply(ctx context.Context, obs []submit.Observation, log *slog.Logger) (out []submit.Observation, lost func(), err error) {
 	out, counts, err := m().Apply(obs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(obs) == 0 {
-		return obs, nil // a dry run writes nil and an empty batch differently
+		return obs, func() {}, nil // a dry run writes nil and an empty batch differently
 	}
-	counts.Log(ctx, log, len(obs))
-	return out, nil
+	return out, func() { counts.Log(ctx, log, len(obs)) }, nil
 }

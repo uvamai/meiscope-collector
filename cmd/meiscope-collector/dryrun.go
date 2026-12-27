@@ -34,9 +34,10 @@ func dryRunForm(ctx context.Context, mode modeSource, obs []submit.Observation, 
 	if err := submit.CheckObservations(obs); err != nil {
 		return nil, err
 	}
-	obs, err := mode.apply(ctx, obs, log)
+	obs, lost, err := mode.apply(ctx, obs, log)
 	if err != nil {
 		return nil, err
 	}
+	lost()
 	return obs, mode.Check(obs)
 }

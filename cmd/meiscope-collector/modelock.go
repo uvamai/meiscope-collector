@@ -25,6 +25,9 @@ import (
 func shareMode(ctx context.Context, dir string, wait time.Duration) (l *statedir.Lock, enrolled bool, err error) {
 	l, lockErr := takeMode(ctx, dir, wait)
 	enrolled, err = identity.Exists(dir)
+	if err != nil {
+		err = tell("the state directory could not be read, so nobody can tell whether host names may be sent: run the command as root or as the user of the service, or check MEISCOPE_STATE_DIR", err)
+	}
 	if err != nil || !enrolled {
 		giveBack(l)
 		return nil, false, err
@@ -119,8 +122,11 @@ func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
 	rt.mu.Lock()
 	rt.policy, rt.policyErr = p, err
 	rt.mu.Unlock()
-	if err != nil {
+	switch {
+	case err != nil:
 		rt.log.ErrorContext(ctx, blockedByModeMessage, "error", err)
+	case p.KeyID() != "":
+		rt.log.InfoContext(ctx, "metadata-only mode is on: host names are sent as hashes", "key_id", p.KeyID())
 	}
 	return err == nil
 }

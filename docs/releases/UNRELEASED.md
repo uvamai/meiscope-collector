@@ -60,6 +60,19 @@ This file is renamed to the version at its release.
   sent under its new name".
 - `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
   kept for keys of the collector itself.
+- `GET /status` has the new field `privacy` with the `mode` in which observations
+  are sent: `full` today, or `unknown` while nothing is sent because the mode is
+  not known. Metadata-only mode is still not available in this version, and there
+  is no setting that turns it on.
+- Log lines about an adapter instance have `instance_number`, its place in the
+  file, counted from 1. Errors in that file count the same way ("instance 2"; before,
+  "entry 1").
+- When the state directory cannot be read, `run`, `adapter run`, `ct-poll`,
+  `ct-baseline` and `receiver run` stop with an error that no longer has its path.
+- A refused scope is logged with the number of the target that is wrong, also when
+  a target is listed twice or the mistake is in `names_by_ip`.
+- What packages of Go write to standard error, such as the HTTP client about a
+  server that breaks the protocol, is in the log like everything else.
 - What Go itself reports about the local HTTP servers (`/healthz` and the
   receiver) is in the log in the format and with a level like everything else.
   Two warnings name the state directory in the new field `state_directory`

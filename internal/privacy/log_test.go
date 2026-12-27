@@ -19,6 +19,7 @@ func (hiddenName) LogValue() slog.Value { return slog.StringValue("zz-marker") }
 func TestLogHandler(t *testing.T) {
 	hashing := masked(t)
 	hash := hashing.logHost
+	const id = "0b7f3c52-0000-4000-8000-00000000000a"
 	errName := errors.New("dial zz-marker.example")
 	for name, c := range map[string]struct {
 		attrs []any
@@ -39,11 +40,13 @@ func TestLogHandler(t *testing.T) {
 		"our own words":      {[]any{"source", "crtsh", "stream", "main", "reason", "bad_path"}, map[string]any{"source": "crtsh", "stream": "main", "reason": "bad_path"}, nil},
 		"words of the core":  {[]any{"code", "invalid_target", "reason", "unknown:zz-marker", "message", "zz-marker"}, map[string]any{"code": "invalid_target", "reason": "unknown", "message": Hidden}, nil},
 		"counted reasons":    {[]any{"rejected_reasons", map[string]int{"zz-marker": 1, "zz-marker-2": 2, "invalid_target": 3}}, map[string]any{"rejected_reasons": map[string]any{"unknown": 3.0, "invalid_target": 3.0}}, nil},
-		"ids":                {[]any{"scope", "0a-1", "key_id", "k1", "collector_id", "zz marker"}, map[string]any{"scope": "0a-1", "key_id": "k1", "collector_id": Hidden}, nil},
+		"ids":                {[]any{"scope", id, "key_id", "k1", "collector_id", "db01.zz-marker.example"}, map[string]any{"scope": id, "key_id": "k1", "collector_id": Hidden}, nil},
+		"no error":           {[]any{"error", nil}, map[string]any{"error": nil}, nil},
+		"outcomes":           {[]any{"outcomes", map[string]int{"reached": 1, "zz-marker": 2}}, map[string]any{"outcomes": map[string]any{"reached": 1.0, "unknown": 2.0}}, nil},
 		"another key":        {[]any{"instance", "zz-marker", "new", "zz-marker"}, map[string]any{"instance": Hidden, "new": Hidden}, nil},
 		"errors":             {[]any{"error", errName, "new", errName}, map[string]any{"error": "an error", "new": "an error"}, nil},
 		"an error as a text": {[]any{"error", errName.Error()}, map[string]any{"error": Hidden}, nil},
-		"other values":       {[]any{"a", []string{"zz-marker"}, "b", map[string]string{"zz-marker": "x"}, "c", hiddenName{}, "d", nil, "e", map[string]int{"zz-marker": 1}}, map[string]any{"a": Hidden, "b": Hidden, "c": Hidden, "d": Hidden, "e": Hidden}, nil},
+		"other values":       {[]any{"a", []string{"zz-marker"}, "b", map[string]string{"zz-marker": "x"}, "c", hiddenName{}, "e", map[string]int{"zz-marker": 1}}, map[string]any{"a": Hidden, "b": Hidden, "c": Hidden, "e": Hidden}, nil},
 		"a group":            {[]any{slog.Group("g", "host", "zz-marker.example", "n", 1, "x", "zz-marker")}, map[string]any{"g": map[string]any{"host": hash("zz-marker.example"), "n": 1.0, "x": Hidden}}, map[string]any{"g": map[string]any{"host": Hidden, "n": 1.0, "x": Hidden}}},
 		"counts":             {[]any{"not_sent", Counts{Dropped: map[Reason]int{BadHost: 2}}}, map[string]any{"not_sent": map[string]any{"dropped.bad_host": 2.0}}, nil},
 		"a missing value":    {[]any{"zz-marker"}, map[string]any{"!BADKEY": Hidden}, nil},
@@ -103,5 +106,22 @@ func TestLogHandlerFollowsTheMode(t *testing.T) {
 	quiet := slog.New(NewLogHandler(slog.NewTextHandler(&out, nil), func() Policy { return p }, nil))
 	if quiet.Enabled(context.Background(), slog.LevelDebug) || !quiet.Enabled(context.Background(), slog.LevelInfo) {
 		t.Error("the level of the handler behind it does not count")
+	}
+}
+
+// TestShowHost: what a command prints of a name.
+func TestShowHost(t *testing.T) {
+	p := masked(t)
+	hash := p.logHost("a.zz-marker.example")
+	for host, want := range map[string]string{"A.zz-marker.example": hash, "*.a.zz-marker.example": "*." + hash, "zz marker": Hidden, "*.": "*." + Hidden} {
+		if got := p.ShowHost(host); got != want || !strings.HasPrefix(hash, "h1:") {
+			t.Errorf("%q: %q, want %q", host, got, want)
+		}
+		if full, none := Full().ShowHost(host), (Policy{}).ShowHost(host); full != host || strings.Contains(none, "marker") {
+			t.Errorf("%q: full %q, no mode %q", host, full, none)
+		}
+	}
+	if p.KeyID() != publicExample().ID() || Full().KeyID() != "" || (Policy{}).KeyID() != "" {
+		t.Errorf("key id %q", p.KeyID())
 	}
 }

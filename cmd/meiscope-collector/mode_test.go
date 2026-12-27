@@ -207,9 +207,17 @@ func TestNoPollWithoutAMode(t *testing.T) {
 func TestWhatIsNotSentIsCounted(t *testing.T) {
 	var log bytes.Buffer
 	l := slog.New(slog.NewTextHandler(&log, nil))
-	out, err := inMode(hashingPolicy(t)).apply(context.Background(), markedObservations(), l)
+	out, lost, err := inMode(hashingPolicy(t)).apply(context.Background(), markedObservations(), l)
 	if err != nil || len(out) != 3 {
 		t.Fatalf("%v, %d observations", err, len(out))
+	}
+	if log.Len() != 0 {
+		t.Errorf("counted before it is final: %s", log.String())
+	}
+	before := privacy.DroppedTotals()[privacy.NotAllowed]
+	lost()
+	if n := privacy.DroppedTotals()[privacy.NotAllowed] - before; n != 1 {
+		t.Errorf("%d more in the totals", n)
 	}
 	if s := log.String(); strings.Count(s, "\n") != 1 || !strings.Contains(s, "level=WARN") || !strings.Contains(s, "not_sent.dropped.") || strings.Contains(s, markedName) {
 		t.Errorf("log: %s", s)
@@ -217,11 +225,19 @@ func TestWhatIsNotSentIsCounted(t *testing.T) {
 	log.Reset()
 	odd := markedObservations()[1:2]
 	odd[0].Adapter.Certificate = &submit.CertificateMetadata{SHA1: strings.Repeat("0a", 20), Serial: "not hex"}
-	if out, err := inMode(hashingPolicy(t)).apply(context.Background(), odd, l); err != nil || len(out) != 1 || !strings.Contains(log.String(), "level=INFO") || !strings.Contains(log.String(), "not_sent.left_out.") {
+	out, lost, err = inMode(hashingPolicy(t)).apply(context.Background(), odd, l)
+	if err == nil {
+		lost()
+	}
+	if err != nil || len(out) != 1 || !strings.Contains(log.String(), "level=INFO") || !strings.Contains(log.String(), "not_sent.left_out.") {
 		t.Errorf("a value left out: %v, %d observations, log: %s", err, len(out), log.String())
 	}
 	log.Reset()
-	if out, err := inMode(privacy.Full()).apply(context.Background(), markedObservations(), l); err != nil || len(out) != 4 || log.Len() != 0 {
+	out, lost, err = inMode(privacy.Full()).apply(context.Background(), markedObservations(), l)
+	if err == nil {
+		lost()
+	}
+	if err != nil || len(out) != 4 || log.Len() != 0 {
 		t.Errorf("full: %v, %d observations, log: %s", err, len(out), log.String())
 	}
 }

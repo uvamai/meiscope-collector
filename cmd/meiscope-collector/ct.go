@@ -202,7 +202,7 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 	if sub == nil {
 		return ctDryRun(ctx, mode, obs, out, stdout, log)
 	}
-	obs, err := mode.apply(ctx, obs, log)
+	obs, lost, err := mode.apply(ctx, obs, log)
 	if err != nil {
 		return err
 	}
@@ -219,6 +219,7 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 			}
 		}
 	}
+	lost()
 	cycle.Commit(st)
 	if stateFile != "" {
 		if err := st.Save(stateFile); err != nil {
@@ -280,7 +281,11 @@ func ownedDomains(ctx context.Context, sub *submit.Client, log *slog.Logger) (ct
 }
 
 func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps ctDeps) (err error) {
-	shown := newLogMode(getenv)
+	// It logs nothing itself, but parts of Go do.
+	_, shown, err := newLog(stderr, platform.Config{LogLevel: "info", LogFormat: "text"}, getenv)
+	if err != nil {
+		return err
+	}
 	defer func() { shown.lastError(&err) }()
 	fs := flag.NewFlagSet("ct-baseline", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -328,7 +333,7 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	cov := ct.ComputeCoverage(ds[0], cycle.Found, rows)
+	cov := ct.ComputeCoverage(ds[0], cycle.Found, rows).Show(policy.ShowHost)
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")

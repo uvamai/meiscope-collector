@@ -187,16 +187,22 @@ func TestTheLastErrorFollowsTheSigns(t *testing.T) {
 	setMark(t, marked, "abcdefghijkl2345")
 	damaged := newEnrolledFixture(t, testDeps(nil).clk, 0).dir
 	setMark(t, damaged, "no id")
+	unreadable := t.TempDir() // identity.pem is no file
+	if err := os.Mkdir(filepath.Join(unreadable, "identity.pem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		env   map[string]string
 		shown bool
 	}{
-		"no sign":       {map[string]string{envStateDir: t.TempDir()}, true},
-		"full":          {map[string]string{envStateDir: t.TempDir(), envPrivacyMode: "full"}, true},
-		"the setting":   {map[string]string{envStateDir: t.TempDir(), envPrivacyMode: modeMetadataOnly}, false},
-		"a wrong value": {map[string]string{envStateDir: t.TempDir(), envPrivacyMode: "zz"}, false},
-		"a bad mark":    {map[string]string{envStateDir: damaged}, false},
-		"the mark":      {map[string]string{envStateDir: marked}, false},
+		"no sign":             {map[string]string{envStateDir: t.TempDir()}, true},
+		"full":                {map[string]string{envStateDir: t.TempDir(), envPrivacyMode: "full"}, true},
+		"the setting":         {map[string]string{envStateDir: t.TempDir(), envPrivacyMode: modeMetadataOnly}, false},
+		"a wrong value":       {map[string]string{envStateDir: t.TempDir(), envPrivacyMode: "zz"}, false},
+		"no mark can be read": {map[string]string{envStateDir: unreadable}, false},
+		"no directory can be": {map[string]string{envStateDir: filepath.Join(t.TempDir(), "zz-marker\x00")}, false},
+		"a bad mark":          {map[string]string{envStateDir: damaged}, false},
+		"the mark":            {map[string]string{envStateDir: marked}, false},
 	} {
 		err := adapterCmd(context.Background(), []string{"run", "--config", config}, io.Discard, io.Discard, envOf(c.env), adapterTestDeps(nil))
 		if err == nil || strings.Contains(err.Error(), "zz-marker") != c.shown {
@@ -208,12 +214,12 @@ func TestTheLastErrorFollowsTheSigns(t *testing.T) {
 // TestEveryCollectingCommandHidesItsLastError: the other commands do the same.
 func TestEveryCollectingCommandHidesItsLastError(t *testing.T) {
 	ctx := context.Background()
-	noDir := map[string]string{envStateDir: filepath.Join(t.TempDir(), "zz-marker\x00")}
+	badPort := map[string]string{envStateDir: t.TempDir(), "MEISCOPE_HEALTH_ADDR": "127.0.0.1:zz-marker"}
 	for name, c := range map[string]struct {
 		run func(getenv func(string) string) error
 		env map[string]string
 	}{
-		"run": {func(getenv func(string) string) error { return runCmd(ctx, nil, io.Discard, io.Discard, getenv) }, noDir},
+		"run": {func(getenv func(string) string) error { return runCmd(ctx, nil, io.Discard, io.Discard, getenv) }, badPort},
 		"ct-poll": {func(getenv func(string) string) error {
 			return ctPollCmd(ctx, nil, io.Discard, io.Discard, getenv, testDeps(nil))
 		}, map[string]string{envStateDir: t.TempDir(), "MEISCOPE_CT_DOMAINS": "*.zz-marker"}},
@@ -310,6 +316,7 @@ func readProgram(t *testing.T) *constants {
 // notConstant are the functions that log a text which is not constant, and why
 // it holds no name.
 var notConstant = map[string]string{
+	"internal/platform goErrors.Write":   "one of two constants of the same file",
 	"internal/buffer Stream.logError":    "it passes on a constant: its callers are looked at",
 	"internal/scopesync Set.Drop":        "the reasons are constants of enrolled.go",
 	"internal/adapter/azure base.finish": "the name of the adapter, and the keys of its statistics",

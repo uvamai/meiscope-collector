@@ -416,10 +416,11 @@ func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *sco
 // core's answer.
 func submitTo(mode modeSource, sub *submit.Client, log *slog.Logger) func(context.Context, []submit.Observation) error {
 	return func(ctx context.Context, obs []submit.Observation) error {
-		obs, err := mode.apply(ctx, obs, log)
+		obs, lost, err := mode.apply(ctx, obs, log)
 		if err != nil {
 			return err
 		}
+		lost() // a run is not repeated for them
 		res, err := sub.Submit(ctx, obs)
 		if err == nil {
 			log.InfoContext(ctx, "observations submitted", "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", len(res.Rejected))

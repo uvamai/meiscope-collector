@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 
@@ -23,18 +24,23 @@ const (
 	modeMetadataOnly = "metadata_only"
 )
 
-// errModeUnsupported refuses to collect in a mode in which this version would
-// send host names as they are.
-var errModeUnsupported = plain("this collector is set up for metadata-only mode, which this version cannot collect in: nothing is collected or sent")
+// metadataOnlyOffered is the one switch for metadata-only mode. It is off until
+// the collector asks the core for the mode of the tenant before it sends.
+// TestTheModeIsNotOffered keeps it off; only tests set it.
+var metadataOnlyOffered = false
+
+// errModeNotOffered refuses to collect in metadata-only mode while the switch is
+// off, and to set it up.
+var errModeNotOffered = plain("metadata-only mode is not available in this version of the collector: nothing is collected or sent while this collector is set up for it")
 
 // modeBeforeCollecting is the mode of the log until the mode to collect in is
-// known. Nothing was collected then, so there can be no name to hide unless one
-// of the two signs says so now. The answer is not good enough to collect in.
+// known. Names are shown only when neither sign is there: what cannot be read
+// may hold the mark. The answer is not good enough to collect in.
 func modeBeforeCollecting(getenv func(string) string) privacy.Policy {
 	if v := strings.TrimSpace(getenv(envPrivacyMode)); v != "" && v != modeFull {
 		return privacy.Policy{}
 	}
-	if _, marked, err := identity.ReadMark(stateDir(getenv)); marked || errors.Is(err, identity.ErrMark) {
+	if _, marked, err := identity.ReadMark(stateDir(getenv)); marked || err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return privacy.Policy{}
 	}
 	return privacy.Full()
@@ -48,8 +54,8 @@ func modeToCollect(ctx context.Context, getenv func(string) string, enrolled boo
 	if err != nil {
 		return privacy.Policy{}, err
 	}
-	if p.Epoch() != privacy.Full().Epoch() {
-		return privacy.Policy{}, errModeUnsupported
+	if p.Epoch() != privacy.ClearEpoch && !metadataOnlyOffered {
+		return privacy.Policy{}, errModeNotOffered
 	}
 	return p, nil
 }

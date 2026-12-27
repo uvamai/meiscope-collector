@@ -56,6 +56,9 @@ func newLog(w io.Writer, cfg platform.Config, getenv func(string) string) (*slog
 	log, err := platform.NewLogger(w, cfg, func(next slog.Handler) slog.Handler {
 		return privacy.NewLogHandler(next, m.current, errorText)
 	})
+	if err == nil && w == io.Writer(os.Stderr) { // else it is a test, beside others
+		platform.CaptureGoLog(log)
+	}
 	return log, m, err
 }
 
@@ -75,6 +78,17 @@ func (m *logMode) lastError(err *error) {
 	if *err != nil && m.current().Epoch() != privacy.ClearEpoch {
 		*err = &toldError{text: errorText(*err), noName: errorText(*err), err: *err}
 	}
+}
+
+// text is the text of err for GET /status, or empty without one.
+func (m *logMode) text(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case m == nil || m.current().Epoch() == privacy.ClearEpoch:
+		return err.Error()
+	}
+	return errorText(err)
 }
 
 // toldError is an error that has a text without a name in it, noName, which is

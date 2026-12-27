@@ -38,8 +38,10 @@ func TestCommandsStopWhenTheStateDirectoryCannotBeRead(t *testing.T) {
 	}
 	_, _, errs["enrol"] = runEnrol(t, envOf(env), "", "--token", "mse1_unreadable")
 	for name, err := range errs {
-		if err == nil || !strings.Contains(err.Error(), "the identity could not be read") || !strings.Contains(err.Error(), bad) {
-			t.Errorf("%s: %v, want an error that names the state directory", name, err)
+		// The mode can be in what cannot be read, so the commands that collect
+		// show nothing of it, not even the path.
+		if err == nil || !strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), bad) != (name == "enrol") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	if strings.Contains(errb.String(), "not enrolled") || out.Len() != 0 {

@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
+	"sync/atomic"
 
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -49,12 +51,15 @@ const ClearEpoch = "full"
 // Full returns the mode that sends observations as they are.
 func Full() Policy { return Policy{mode: full, epoch: ClearEpoch} }
 
+// hashedEpoch begins the epoch of MetadataOnly; the ID of the key follows.
+const hashedEpoch = "h1:"
+
 // MetadataOnly returns the mode that sends hashes made with k.
 func MetadataOnly(k Key) (Policy, error) {
 	if !k.Valid() {
 		return Policy{}, ErrNoKey
 	}
-	return Policy{mode: metadataOnly, key: k.bytes, epoch: "h1:" + k.ID()}, nil
+	return Policy{mode: metadataOnly, key: k.bytes, epoch: hashedEpoch + k.ID()}, nil
 }
 
 // Valid reports whether the policy is one of the modes.
@@ -63,6 +68,15 @@ func (p Policy) Valid() bool { return p.mode == full || p.mode == metadataOnly }
 // Epoch names the mode and the key. Observations of different epochs cannot
 // be compared by host. It is empty for the zero Policy.
 func (p Policy) Epoch() string { return p.epoch }
+
+// KeyID is the ID of the key that names are hashed with, or empty.
+func (p Policy) KeyID() string {
+	id, _ := strings.CutPrefix(p.epoch, hashedEpoch)
+	if p.mode != metadataOnly {
+		return ""
+	}
+	return id
+}
 
 // Reason says why an observation was dropped.
 type Reason string
@@ -133,9 +147,35 @@ const (
 	LeftOutMessage = "metadata-only mode: values that have no form without names were left out"
 )
 
+// droppedTotals is what Log was called with since the start of the process.
+var droppedTotals = func() map[Reason]*atomic.Int64 {
+	m := map[Reason]*atomic.Int64{}
+	for _, r := range Reasons() {
+		m[r] = &atomic.Int64{}
+	}
+	return m
+}()
+
+// DroppedTotals returns how many observations this process has dropped since it
+// started, for each reason, those with none included.
+func DroppedTotals() map[Reason]int64 {
+	m := map[Reason]int64{}
+	for r, n := range droppedTotals {
+		m[r] = n.Load()
+	}
+	return m
+}
+
 // Log writes what was taken away from the collected observations, if anything:
-// a warning when some were dropped, because nothing reads them again.
+// a warning when some were dropped, because nothing reads them again. It also
+// adds them to DroppedTotals, so it is called once for each loss, when that is
+// final.
 func (c Counts) Log(ctx context.Context, log *slog.Logger, collected int) {
+	for r, n := range c.Dropped {
+		if t := droppedTotals[r]; t != nil {
+			t.Add(int64(n))
+		}
+	}
 	switch {
 	case len(c.Dropped) > 0:
 		log.WarnContext(ctx, DroppedMessage, "observations", collected, "not_sent", c)

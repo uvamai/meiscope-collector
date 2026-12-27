@@ -35,13 +35,26 @@ func NewLogger(w io.Writer, cfg Config, wrap func(slog.Handler) slog.Handler) (*
 // ServerErrors is the ErrorLog of an http.Server. Go writes text there that names
 // the other side of a connection; here it is an error like any other.
 func ServerErrors(l *slog.Logger) *log.Logger {
-	return log.New(serverErrors{l}, "", 0)
+	return log.New(goErrors{l, "a local HTTP server reported an error"}, "", 0)
 }
 
-type serverErrors struct{ log *slog.Logger }
+// CaptureGoLog sends what packages of Go write to the standard logger to l in
+// the same way. The HTTP client is one of them: it quotes what a server sent
+// that nobody asked for. Not with slog.SetDefault, which would make that text
+// the message of a record, and messages are never masked.
+func CaptureGoLog(l *slog.Logger) {
+	log.SetFlags(0)
+	log.SetPrefix("")
+	log.SetOutput(goErrors{l, "a part of Go reported an error"})
+}
 
-func (s serverErrors) Write(b []byte) (int, error) {
-	s.log.Warn("a local HTTP server reported an error", "error", errors.New(strings.TrimSpace(string(b))))
+type goErrors struct {
+	log     *slog.Logger
+	message string // constant
+}
+
+func (g goErrors) Write(b []byte) (int, error) {
+	g.log.Warn(g.message, "error", errors.New(strings.TrimSpace(string(b))))
 	return len(b), nil
 }
 

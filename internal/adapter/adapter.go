@@ -175,6 +175,9 @@ type Config struct {
 	Adapter     string            `json:"adapter"`
 	Settings    map[string]string `json:"settings,omitempty"`
 	Credentials map[string]string `json:"credentials,omitempty"`
+	// Number is the place of the instance in its file, from 1. It says in a log
+	// that must not show the name which instance is meant.
+	Number int `json:"-"`
 }
 
 var (

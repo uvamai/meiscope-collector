@@ -154,14 +154,32 @@ func adapterPackCmd(args []string, stdout, stderr io.Writer) error {
 	return err
 }
 
+// configError is a mistake in the file with the adapter instances. number is the
+// place of the instance in it, from 1, or 0 for the whole file.
+type configError struct {
+	number int
+	err    error
+}
+
+func (e *configError) Error() string { return e.err.Error() }
+func (e *configError) Unwrap() error { return e.err }
+
+// NoName is for errorText.
+func (e *configError) NoName() string {
+	if e.number == 0 {
+		return "the file with the adapter instances cannot be used"
+	}
+	return fmt.Sprintf("instance %d in the file with the adapter instances cannot be used", e.number)
+}
+
 func loadAdapterConfigs(path string, names []string) ([]adapter.Config, error) {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return nil, err
+		return nil, &configError{0, err}
 	}
 	var raws []json.RawMessage
 	if err := json.Unmarshal(b, &raws); err != nil {
-		return nil, fmt.Errorf("%s: want a JSON array of adapter configurations: %w", path, err)
+		return nil, &configError{0, fmt.Errorf("%s: want a JSON array of adapter configurations: %w", path, err)}
 	}
 	want := map[string]bool{}
 	for _, n := range names {
@@ -172,17 +190,18 @@ func loadAdapterConfigs(path string, names []string) ([]adapter.Config, error) {
 	for i, r := range raws {
 		c, err := adapter.ParseConfig(r)
 		if err != nil {
-			return nil, fmt.Errorf("%s: entry %d: %w", path, i, err)
+			return nil, &configError{i + 1, fmt.Errorf("%s: instance %d: %w", path, i+1, err)}
 		}
 		if seen[c.Name] {
-			return nil, fmt.Errorf("%s: duplicate instance name %q", path, c.Name)
+			return nil, &configError{i + 1, fmt.Errorf("%s: instance %d: duplicate instance name %q", path, i+1, c.Name)}
 		}
 		seen[c.Name] = true
+		c.Number = i + 1
 		// Configuration is validated when it is loaded: limits above the hard
 		// ceilings and other bad settings stop the run here with a clear error.
 		if f, ok := adapter.Lookup(c.Adapter); ok {
 			if err := f(adapter.Env{}).Validate(c); err != nil {
-				return nil, fmt.Errorf("%s: entry %d (%s): %w", path, i, c.Name, err)
+				return nil, &configError{i + 1, fmt.Errorf("%s: instance %d (%s): %w", path, i+1, c.Name, err)}
 			}
 		}
 		if len(want) == 0 || want[c.Name] {
@@ -191,9 +210,17 @@ func loadAdapterConfigs(path string, names []string) ([]adapter.Config, error) {
 		}
 	}
 	for n := range want {
-		return nil, fmt.Errorf("%s: no adapter instance named %q", path, n)
+		return nil, tell("the file with the adapter instances has none with a name that was asked for", fmt.Errorf("%s: no adapter instance named %q", path, n))
 	}
 	return out, nil
+}
+
+// knownAdapter is name, or "unknown" for what somebody typed instead of one.
+func knownAdapter(name string) string {
+	if _, ok := adapter.Lookup(name); !ok {
+		return "unknown"
+	}
+	return name
 }
 
 // coreSwitch is what this process knows of the core's switch for store and
@@ -226,7 +253,7 @@ type directSink struct {
 // stays; while that is known, each call offers the core one of them, and the
 // rest only once the core takes that one.
 func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error {
-	obs, err := d.mode.apply(ctx, obs, d.log)
+	obs, lost, err := d.mode.apply(ctx, obs, d.log)
 	if err != nil {
 		return err
 	}
@@ -254,6 +281,7 @@ func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error
 	if local, _ := submit.SplitLocalStore(obs); len(local) > 0 {
 		d.sw.set(false)
 	}
+	lost()
 	return nil
 }
 
@@ -296,7 +324,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	defer func() { shown.lastError(&err) }()
 	instances, err := loadAdapterConfigs(*cfgPath, fs.Args())
 	if err != nil {
-		return tell("the file with the adapter instances cannot be used: check it with \"adapter list\"", err)
+		return err
 	}
 	policy, held, release, err := holdMode(ctx, getenv)
 	if err != nil {
@@ -482,13 +510,13 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 		rr, err := adapter.RunOnce(ctx, env, inst, cursors, sink)
 		if err != nil {
 			errs = append(errs, err)
-			log.Error("adapter run failed", "instance", inst.Name, "adapter", inst.Adapter, "error", err)
+			log.Error("adapter run failed", "instance", inst.Name, "instance_number", inst.Number, "adapter", knownAdapter(inst.Adapter), "error", err)
 			if refusedByCore(err) {
 				return errors.Join(errs...) // no other instance submits to a core that refuses this collector
 			}
 			continue
 		}
-		log.Info("adapter run", "instance", inst.Name, "adapter", inst.Adapter, "observations", rr.Observations, "withheld", rr.Withheld,
+		log.Info("adapter run", "instance", inst.Name, "instance_number", inst.Number, "adapter", inst.Adapter, "observations", rr.Observations, "withheld", rr.Withheld,
 			"skipped_oversize", rr.Stats["skipped_oversize"], "skipped_excluded", rr.Stats["skipped_excluded"],
 			"skipped_limit", rr.Stats["skipped_limit"], "skipped_feature_disabled", rr.Stats["skipped_feature_disabled"])
 		for _, k := range []string{"skipped_oversize", "skipped_excluded", "skipped_limit", "skipped_feature_disabled"} {

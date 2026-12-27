@@ -109,16 +109,20 @@ func TestLoadPrivacy(t *testing.T) {
 		if err != nil && (p.Valid() || strings.Contains(err.Error(), "mck1:a") || strings.Contains(err.Error(), key.Text())) {
 			t.Errorf("%s: a mode or a key beside an error: %v", name, err)
 		}
-		// This version has no form to send hashed names in, so of the two
-		// modes it collects in one.
+		// While the mode is not offered the collector collects in one of the two.
 		switch p, merr := modeToCollect(context.Background(), getenv, true); {
 		case c.epoch == full:
 			if merr != nil || p.Epoch() != full {
 				t.Errorf("%s: %v", name, merr)
 			}
-		case merr == nil || p.Valid() || c.epoch == hashed && !errors.Is(merr, errModeUnsupported):
+		case merr == nil || p.Valid() || c.epoch == hashed && !errors.Is(merr, errModeNotOffered):
 			t.Errorf("%s: something is collected: %v", name, merr)
 		}
+		metadataOnlyOffered = true
+		if offered, oerr := modeToCollect(context.Background(), getenv, true); offered.Epoch() != c.epoch || (oerr == nil) != (c.err == "") {
+			t.Errorf("%s, offered: %q, %v", name, offered.Epoch(), oerr)
+		}
+		metadataOnlyOffered = false
 		if after := listing(t, dir); after != before {
 			t.Errorf("%s: files were changed:\n%s\n%s", name, before, after)
 		}
@@ -177,7 +181,7 @@ func TestCollectingCommandsStopInAnotherMode(t *testing.T) {
 	setMark(t, f.dir, key.ID())
 	storeHostnameKey(t, f.dir, key.Text())
 	for name, cmd := range collectingWith(t, map[string]string{envStateDir: f.dir, envPrivacyMode: "metadata_only"}, func() { t.Error("a command works") }) {
-		if err := cmd(context.Background()); !errors.Is(err, errModeUnsupported) {
+		if err := cmd(context.Background()); !errors.Is(err, errModeNotOffered) {
 			t.Errorf("%s in metadata-only mode: %v", name, err)
 		}
 	}
