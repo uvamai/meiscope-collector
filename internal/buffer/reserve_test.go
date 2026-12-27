@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
 )
 
@@ -59,6 +60,97 @@ func TestReserveFreesSpaceForThePosition(t *testing.T) {
 		if strings.HasSuffix(name, segmentSuffix) {
 			t.Fatalf("%s was not deleted", name)
 		}
+	}
+}
+
+// TestReserveComesBackOnAFullDisk: on a disk that has room only once the
+// delivered segment is gone, the position is written with the reserve, the
+// segment is deleted, and the reserve comes back before the next position.
+func TestReserveComesBackOnAFullDisk(t *testing.T) {
+	d := powerloss.New()
+	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
+	o := options(d, &bytes.Buffer{})
+	o.FreeSpace = fs.space
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := filepath.Join(dirOnDisk, reserveName)
+
+	state := struct {
+		position bool // the next position write fails
+		segments int  // delivered segments not deleted yet
+	}{}
+	d.Hook = func(op, name string) error {
+		switch {
+		case op == "rename" && path.Base(name) == positionName && state.position:
+			state.position = false
+			return syscall.ENOSPC
+		case op == "write" && strings.Contains(name, ".reserve-") && state.segments > 0:
+			return syscall.ENOSPC
+		case op == "remove" && strings.HasSuffix(name, segmentSuffix):
+			state.segments--
+		}
+		return nil
+	}
+
+	flush := func(from int) {
+		t.Helper()
+		state.position = true
+		state.segments = 1
+		if err := b.Enqueue(ctx, numbered(from, 2)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Flush(ctx, &core{calls: 1}, 2); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := d.Files()[reserve]; !ok {
+			t.Fatalf("the reserve did not come back after position %d", from)
+		}
+	}
+	flush(0)
+	flush(2)
+}
+
+// TestReserveNotRewrittenWhenPresent: a start writes the reserve only when it
+// is missing or has the wrong size.
+func TestReserveNotRewrittenWhenPresent(t *testing.T) {
+	d := powerloss.New()
+	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
+	o := options(d, &bytes.Buffer{})
+	o.FreeSpace = fs.space
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := filepath.Join(dirOnDisk, reserveName)
+	before := d.Files()[reserve]
+	_ = b.Close()
+
+	writes := 0
+	d.Hook = func(op, name string) error {
+		if op == "write" && strings.Contains(name, ".reserve-") {
+			writes++
+		}
+		return nil
+	}
+	o2 := options(d, &bytes.Buffer{})
+	o2.FreeSpace = fs.space
+	if _, err := Open(o2); err != nil {
+		t.Fatal(err)
+	}
+	d.Hook = nil
+	if writes != 0 || !bytes.Equal(before, d.Files()[reserve]) {
+		t.Fatalf("the reserve was written %d times", writes)
+	}
+
+	// A wrong size is written again.
+	d.Put(reserve, []byte("short"))
+	if _, err := Open(o2); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Files()[reserve]; len(got) != fsutil.ReserveSize {
+		t.Fatalf("reserve has %d bytes", len(got))
 	}
 }
 

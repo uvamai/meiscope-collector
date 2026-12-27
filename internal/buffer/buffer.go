@@ -90,10 +90,10 @@ var (
 	ErrDiskLow = errors.New("the disk is nearly full; the caller keeps its data and tries again later")
 
 	errClosed = errors.New("buffer is closed")
-	// errNoRoom says a key change could not copy a segment because the disk has
-	// too little free space; the old segment stays in use and a later start
-	// tries again.
-	errNoRoom = errors.New("not enough free space to finish the key change")
+	// ErrNoRoom is returned by Rekey when a key change cannot finish for lack
+	// of free space: the old key stays on disk for the segments it encrypts,
+	// and a later start tries again.
+	ErrNoRoom = errors.New("not enough free space to finish the key change; the old key is kept for the old segments")
 	// errNoOwnKeys is for a system where nothing shows who may read a key file.
 	errNoOwnKeys = errors.New("a buffer cannot keep its own keys on this system: who may read a key file cannot be checked here")
 )
@@ -149,6 +149,8 @@ type Buffer struct {
 
 	// freeUnknown remembers that the unknown free space was logged once.
 	freeUnknown bool
+	// reserveMissing remembers that the reserve is gone and was logged once.
+	reserveMissing bool
 }
 
 // Open opens or creates the buffer in opts.Dir (see Stream.load for damage).
@@ -244,12 +246,17 @@ func (b *Buffer) start() error {
 			return err
 		}
 	}
-	if err := b.rewrite(); err != nil && !errors.Is(err, errNoRoom) {
-		return fmt.Errorf("key change not finished: %w", err)
+	if err := b.rewrite(); err != nil {
+		if !errors.Is(err, ErrNoRoom) {
+			return fmt.Errorf("key change not finished: %w", err)
+		}
+		b.opts.Log.Warn("buffer: the key change waits for free space")
 	}
 	b.started = true
 	b.renewIdleKey()
-	b.makeReserve()
+	if err := b.ensureReserve(); err != nil {
+		return err
+	}
 	return b.pruneUnreadable()
 }
 
@@ -336,8 +343,16 @@ func (s *Stream) Enqueue(_ context.Context, obs []submit.Observation) error {
 	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if s.b.closed {
+		return errClosed
+	}
+	s.expire()
+	s.dropDelivered()
 	if len(obs) > 0 && s.b.diskLow() {
 		return ErrDiskLow
+	}
+	if err := s.b.ensureReserve(); err != nil {
+		s.b.opts.Log.Warn("buffer: could not check the reserve file", "error", err)
 	}
 	if len(s.held.pending) > 0 {
 		if local, others := submit.SplitLocalStore(obs); len(local) > 0 {

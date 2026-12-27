@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 )
 
@@ -37,4 +38,23 @@ func RemoveReserve(fsys FS, path string) error {
 		return err
 	}
 	return fsys.SyncDir(filepath.Dir(path))
+}
+
+// ReservePresent reports whether the reserve file at path exists and has the
+// right size. An error other than a missing file is returned, so that a file
+// that cannot be read is not changed.
+func ReservePresent(fsys FS, path string) (bool, error) {
+	f, err := fsys.OpenFile(path, os.O_RDONLY, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	return st.Size() == ReserveSize, nil
 }

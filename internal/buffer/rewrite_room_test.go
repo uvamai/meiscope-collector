@@ -3,7 +3,9 @@ package buffer
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
@@ -26,7 +28,7 @@ func TestRewriteWithoutRoom(t *testing.T) {
 	}
 
 	fs.free = 50 << 20
-	if err := b.Rekey(); !errors.Is(err, errNoRoom) {
+	if err := b.Rekey(); !errors.Is(err, ErrNoRoom) {
 		t.Fatalf("rekey: %v", err)
 	}
 	if b.closed {
@@ -54,5 +56,76 @@ func TestRewriteWithoutRoom(t *testing.T) {
 	}
 	if k := keysOn(d); !slices.Equal(k, []string{"key-2"}) {
 		t.Fatalf("keys %v", k)
+	}
+}
+
+// TestRekeyWithoutRoom: Rekey reports ErrNoRoom, says the old key is kept, and
+// a further Rekey on a full disk finishes the unfinished change instead of
+// making another key.
+func TestRekeyWithoutRoom(t *testing.T) {
+	d, clk := powerloss.New(), newClock()
+	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
+	o := ownKeys(d, clk, &bytes.Buffer{})
+	o.FreeSpace = fs.space
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+		t.Fatal(err)
+	}
+
+	fs.free = 50 << 20
+	err = b.Rekey()
+	if !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("rekey: %v", err)
+	}
+	if strings.Contains(err.Error(), "current key stays in use") {
+		t.Fatalf("wrong text: %v", err)
+	}
+	if !strings.Contains(err.Error(), "old key") {
+		t.Fatalf("the old key is not mentioned: %v", err)
+	}
+	if k := keysOn(d); !slices.Equal(k, []string{"key-1", "key-2"}) {
+		t.Fatalf("keys %v", k)
+	}
+
+	if err := b.Rekey(); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("second rekey: %v", err)
+	}
+	if k := keysOn(d); !slices.Equal(k, []string{"key-1", "key-2"}) {
+		t.Fatalf("a further rekey made a key: %v", k)
+	}
+}
+
+// TestStartLogsWhenKeyChangeWaits: a start that finds an unfinished key change
+// with no room logs that it waits for free space.
+func TestStartLogsWhenKeyChangeWaits(t *testing.T) {
+	d, clk := powerloss.New(), newClock()
+	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
+	o := ownKeys(d, clk, &bytes.Buffer{})
+	o.FreeSpace = fs.space
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+		t.Fatal(err)
+	}
+	fs.free = 50 << 20
+	if err := b.Rekey(); !errors.Is(err, ErrNoRoom) {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+
+	var log bytes.Buffer
+	o2 := ownKeys(d, clk, &log)
+	o2.FreeSpace = fs.space
+	o2.Log = slog.New(slog.NewTextHandler(&log, nil))
+	if _, err := Open(o2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "waits for free space") {
+		t.Fatalf("not logged: %s", log.String())
 	}
 }

@@ -660,6 +660,9 @@ func (s *Stream) ack(seq uint64) error {
 	}
 	s.pending = s.pending[i:]
 	s.dropDelivered()
+	if err := s.b.ensureReserve(); err != nil {
+		s.b.opts.Log.Warn("buffer: could not check the reserve file", "error", err)
+	}
 	s.b.renewIdleKey()
 	return nil
 }

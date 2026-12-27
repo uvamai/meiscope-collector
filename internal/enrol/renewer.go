@@ -77,6 +77,7 @@ func defaultJitter(d time.Duration) time.Duration {
 // Step: until RenewAt while the certificate is young, the back-off after a
 // failed renewal, or ErrExpired once the certificate has expired.
 func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
+	r.ensureReserve(ctx)
 	now := r.Clock.Now()
 	notAfter := r.Store.NotAfter()
 	if !now.Before(notAfter) {
@@ -162,6 +163,23 @@ func (r *Renewer) renew(ctx context.Context) error {
 		return fmt.Errorf("keep the renewed certificate: %w", err)
 	}
 	return nil
+}
+
+// ensureReserve writes the renewal reserve file when it is missing or has the
+// wrong size. A failure is not a reason to stop.
+func (r *Renewer) ensureReserve(ctx context.Context) {
+	path := filepath.Join(r.Store.Dir(), RenewalReserveFile)
+	present, err := fsutil.ReservePresent(fsutil.OS{}, path)
+	if err != nil {
+		r.log().WarnContext(ctx, "renewal: could not check the reserve file", "error", err)
+		return
+	}
+	if present {
+		return
+	}
+	if err := fsutil.WriteReserve(fsutil.OS{}, path); err != nil {
+		r.log().WarnContext(ctx, "renewal: could not write the reserve file", "error", err)
+	}
 }
 
 // ErrRenewedValidity refuses a renewed certificate that is not valid now or

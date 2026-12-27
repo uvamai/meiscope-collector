@@ -291,8 +291,8 @@ func TestEverySyncWithKeysIsNeeded(t *testing.T) {
 }
 
 // TestRekeyFails: each operation in turn fails. Either the old key stays in use
-// or the buffer is closed until Open finishes the change; nothing is sent in
-// between and nothing is lost.
+// or the buffer is closed until Open finishes the change, or a position write
+// is recovered by the reserve; nothing is sent in between and nothing is lost.
 func TestRekeyFails(t *testing.T) {
 	closed := 0
 	for fail := 1; ; fail++ {
@@ -301,11 +301,13 @@ func TestRekeyFails(t *testing.T) {
 		if err := fourParts(b); err != nil {
 			t.Fatal(err)
 		}
+		failed := false
 		d.Hook = func(op, _ string) error {
 			if op == "read" || op == "open" || op == "readdir" {
 				return nil
 			}
 			if n++; n == fail {
+				failed = true
 				return syscall.ENOSPC
 			}
 			return nil
@@ -313,7 +315,14 @@ func TestRekeyFails(t *testing.T) {
 		err := b.Rekey()
 		d.Hook = nil
 		if err == nil {
-			break
+			if !failed {
+				break // every operation was tried
+			}
+			// The failure was a position write recovered by the reserve.
+			if cerr := complete(d, clk, inFourParts); cerr != nil {
+				t.Fatalf("operation %d: %v", fail, cerr)
+			}
+			continue
 		}
 		if !errors.Is(err, syscall.ENOSPC) {
 			t.Fatalf("operation %d: %v", fail, err)
@@ -351,8 +360,8 @@ func TestRekeyAfterAFailedCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Hook = nil
-	if n := len(d.Files()); n != 2 {
-		t.Fatalf("%d files, want the key and the leftover", n)
+	if n := len(d.Files()); n != 3 {
+		t.Fatalf("%d files, want the key, the reserve and the leftover", n)
 	}
 	if err := b.Rekey(); err != nil {
 		t.Fatal(err)
@@ -418,7 +427,12 @@ func TestLostKey(t *testing.T) {
 			if err := fourParts(b); err != nil {
 				t.Fatal(err)
 			}
-			segments := len(d.Files()) - 3 // the key and two positions
+			segments := 0
+			for name := range d.Files() {
+				if strings.HasSuffix(name, segmentSuffix) {
+					segments++
+				}
+			}
 			spoil(d)
 			spoiled, kept := d.Files()[file]
 			b, log := openOwn(t, d, clk)

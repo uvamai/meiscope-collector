@@ -49,18 +49,31 @@ func (b *Buffer) reservePath() string {
 	return filepath.Join(b.opts.Dir, reserveName)
 }
 
-// makeReserve writes the reserve file, when the free space is known. A failure
-// is not a reason to stop the buffer.
-func (b *Buffer) makeReserve() {
-	if _, _, ok := b.freeSpace(); !ok {
-		return
-	}
+// ensureReserve writes the reserve file when it is missing or has the wrong
+// size. A write failure is remembered and logged once; the reserve is tried
+// again at the next ack or Enqueue. An error while the reserve is looked at is
+// returned, so that a file that cannot be read is not changed.
+func (b *Buffer) ensureReserve() error {
 	if err := b.cleanReserveTemps(); err != nil {
-		b.opts.Log.Warn("buffer: could not remove the temporary files of the reserve", "error", err)
+		return err
+	}
+	present, err := fsutil.ReservePresent(b.fs, b.reservePath())
+	if err != nil {
+		return err
+	}
+	if present {
+		b.reserveMissing = false
+		return nil
 	}
 	if err := fsutil.WriteReserve(b.fs, b.reservePath()); err != nil {
-		b.opts.Log.Warn("buffer: could not write the reserve file", "error", err)
+		if !b.reserveMissing {
+			b.reserveMissing = true
+			b.opts.Log.Warn("buffer: the reserve file is missing and could not be written", "error", err)
+		}
+		return nil
 	}
+	b.reserveMissing = false
+	return nil
 }
 
 // cleanReserveTemps removes the temporary files a crash left while the reserve
@@ -82,28 +95,21 @@ func (b *Buffer) cleanReserveTemps() error {
 }
 
 // writePosition writes the position file at path. On a full disk it frees the
-// reserve and tries once more, so that delivered data can still be deleted.
+// reserve and tries once more, so that delivered data can still be deleted. The
+// reserve is written again by ensureReserve, after the delivered segments are
+// gone.
 func (b *Buffer) writePosition(path string, data []byte) error {
 	err := fsutil.Replace(b.fs, path, data)
 	if err == nil || !fsutil.IsDiskFull(err) {
 		return err
 	}
-	if _, _, ok := b.freeSpace(); !ok {
-		return err
-	}
 	if rerr := fsutil.RemoveReserve(b.fs, b.reservePath()); rerr != nil {
 		b.opts.Log.Warn("buffer: could not remove the reserve to free space", "error", rerr)
 	}
-	if err = fsutil.Replace(b.fs, path, data); err != nil {
-		return err
-	}
-	if rerr := fsutil.WriteReserve(b.fs, b.reservePath()); rerr != nil {
-		b.opts.Log.Warn("buffer: could not write the reserve file again", "error", rerr)
-	}
-	return nil
+	return fsutil.Replace(b.fs, path, data)
 }
 
-// roomFor reports errNoRoom when writing n more bytes would leave less than
+// roomFor reports ErrNoRoom when writing n more bytes would leave less than
 // rewriteFree free.
 func (b *Buffer) roomFor(n int64) error {
 	free, _, ok := b.freeSpace()
@@ -111,7 +117,7 @@ func (b *Buffer) roomFor(n int64) error {
 		return nil
 	}
 	if free < uint64(n)+rewriteFree {
-		return errNoRoom
+		return ErrNoRoom
 	}
 	return nil
 }
