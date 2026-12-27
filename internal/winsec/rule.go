@@ -162,7 +162,7 @@ func (o object) exact(r Rule, service string) error {
 
 // sddl writes owner and list in the text form of Windows.
 func sddl(owner string, list []entry) string {
-	s := "O:" + owner + "G:" + systemSID + "D:P"
+	s := "O:" + owner + "D:P"
 	for _, e := range list {
 		flags := ""
 		if e.flags == inheritToAll {

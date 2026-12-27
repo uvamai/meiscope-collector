@@ -137,12 +137,12 @@ func TestExact(t *testing.T) {
 }
 
 func TestSDDL(t *testing.T) {
-	want := "O:S-1-5-32-544G:S-1-5-18D:P(A;OICI;0x1f01ff;;;S-1-5-18)(A;OICI;0x1f01ff;;;S-1-5-32-544)" +
+	want := "O:S-1-5-32-544D:P(A;OICI;0x1f01ff;;;S-1-5-18)(A;OICI;0x1f01ff;;;S-1-5-32-544)" +
 		"(A;OICI;0x1200a9;;;S-1-5-80-1)(A;OICI;0x20000;;;S-1-3-4)"
 	if got := sddl(administratorsSID, wanted(ServiceReads, true, "S-1-5-80-1")); got != want {
 		t.Errorf("directory: %s", got)
 	}
-	want = "O:S-1-5-80-1G:S-1-5-18D:P(A;;0x1f01ff;;;S-1-5-18)(A;;0x1f01ff;;;S-1-5-32-544)" +
+	want = "O:S-1-5-80-1D:P(A;;0x1f01ff;;;S-1-5-18)(A;;0x1f01ff;;;S-1-5-32-544)" +
 		"(A;;0x1301bf;;;S-1-5-80-1)(A;;0x20000;;;S-1-3-4)"
 	if got := sddl("S-1-5-80-1", wanted(ServiceWrites, false, "S-1-5-80-1")); got != want {
 		t.Errorf("file: %s", got)

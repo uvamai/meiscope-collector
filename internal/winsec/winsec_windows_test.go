@@ -30,6 +30,10 @@ import (
 // loose gives everybody everything.
 const loose = "O:BAG:SYD:P(A;OICI;FA;;;WD)"
 
+// adminOwned sets the owner and leaves the rights to the directory above.
+// Without it the person who runs the test can be the owner.
+const adminOwned = "O:BAG:SY"
+
 func check(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -157,7 +161,7 @@ func TestMakeAndReadBack(t *testing.T) {
 			t.Errorf("%s: read %q, %v", name, b, err)
 		}
 		check(t, g.Close())
-		file(t, filepath.Join(path, "inherits"), "")
+		file(t, filepath.Join(path, "inherits"), adminOwned)
 		g, err = Open(d, "inherits", r)
 		check(t, err) // what is made in our directory in another way is ours too
 		check(t, g.Close())
@@ -210,7 +214,7 @@ func TestRightsThatAreRefused(t *testing.T) {
 	}
 	// What a loose directory above hands down.
 	mkdir(t, filepath.Join(dir, "loose"), loose)
-	file(t, filepath.Join(dir, "loose", "f"), "")
+	file(t, filepath.Join(dir, "loose", "f"), adminOwned)
 	mkdir(t, filepath.Join(dir, "later"), "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FR;;;BU)")
 	f, err := os.Open(filepath.Join(dir, "loose", "f")) //nolint:gosec // a path of the test
 	check(t, err)
@@ -267,6 +271,43 @@ func TestLinksAreRefused(t *testing.T) {
 		_, err = OpenRoot(p, ServiceWrites)
 		refused(t, p, err, "not a full path")
 	}
+	drives, err := windows.GetLogicalDrives()
+	check(t, err)
+	for i := range 26 {
+		if drives&(1<<i) == 0 {
+			_, err = OpenRoot(string(rune('A'+i))+`:\x`, ServiceWrites)
+			refused(t, "a drive that is not there", err, "not on a fixed drive")
+			break
+		}
+	}
+	null, err := os.Open("NUL")
+	check(t, err)
+	refused(t, "a device", Check(null, ServiceWrites), "not a file on a disk")
+	check(t, null.Close())
+}
+
+// TestTheOpenedDirectoryStays: after OpenRoot has returned, the directory
+// cannot be moved away, and what is made through it is in it.
+func TestTheOpenedDirectoryStays(t *testing.T) {
+	dir := base(t)
+	above := filepath.Join(dir, "above")
+	mkdir(t, above, loose)
+	state := filepath.Join(above, "state")
+	check(t, MakeDir(state, ServiceWrites))
+	d, err := OpenRoot(state, ServiceWrites)
+	check(t, err)
+	for _, p := range []string{state, above} {
+		if err := os.Rename(p, p+"-moved"); err == nil {
+			t.Errorf("%s was moved while it was open", p)
+		}
+	}
+	f, err := Create(d, "key", ServiceWrites)
+	check(t, err)
+	check(t, errors.Join(f.Close(), d.Close()))
+	if _, err := os.Lstat(filepath.Join(state, "key")); err != nil {
+		t.Error(err)
+	}
+	check(t, os.Rename(state, state+"-moved")) // once it is closed, it can be
 }
 
 func TestAFolderMadeInAdvanceIsRefused(t *testing.T) {
@@ -287,6 +328,11 @@ func TestAFolderMadeInAdvanceIsRefused(t *testing.T) {
 			}
 		}
 	}
+	// The right list, but rights from above can be added to it later.
+	plain := filepath.Join(dir, "plain")
+	mkdir(t, plain, "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	mkdir(t, filepath.Join(plain, "state"), strings.Replace(sddl(administratorsSID, wanted(ServiceWrites, true, service)), "D:P", "D:", 1))
+	refused(t, "not protected", MakeDir(filepath.Join(plain, "state"), ServiceWrites), "not the one that the collector sets")
 	file(t, filepath.Join(dir, "file"), "")
 	if err := MakeDir(filepath.Join(dir, "file"), ServiceWrites); err == nil {
 		t.Error("a file was taken for a directory")

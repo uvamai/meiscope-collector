@@ -230,7 +230,9 @@ func MakeDir(path string, r Rule) error {
 }
 
 // OpenRoot opens the directory path when the rule holds for it and no part of
-// the path is a link.
+// the path is a link. The result holds the directory itself: what is opened
+// through it is in the directory that was checked, whatever happens to the
+// path. Its Name is only text; opening that again would need a new check.
 func OpenRoot(path string, r Rule) (*os.Root, error) {
 	release, err := holdAbove(path)
 	if err != nil {
@@ -278,7 +280,7 @@ func Create(root *os.Root, name string, r Rule) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(root.Name(), name), err)
 	}
-	return openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE, sd)
+	return openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_CREATE, sd)
 }
 
 // Open opens a file in root for reading when the rule holds for it. A link is
