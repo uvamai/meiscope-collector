@@ -272,7 +272,9 @@ func TestPauseStopsAtOnce(t *testing.T) {
 		t.Fatalf("pause took %v", took)
 	}
 	before := conns()
-	time.Sleep(500 * time.Millisecond)
+	// Wait past the pacer's next dial, due 2 s after the start: a queue that
+	// goes on dialling after Pause returned would not be seen before then.
+	time.Sleep(2500 * time.Millisecond)
 	if after := conns(); after != before {
 		t.Fatalf("connections after pause: %d, at pause %d", after, before)
 	}

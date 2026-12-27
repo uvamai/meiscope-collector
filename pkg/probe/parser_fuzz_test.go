@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"io"
+	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fuzzReader wraps arbitrary bytes in a bufio.Reader with the line buffer
@@ -14,6 +17,24 @@ import (
 func fuzzReader(b []byte) *bufio.Reader {
 	return bufio.NewReaderSize(bytes.NewReader(b), maxLineBytes)
 }
+
+// discardConn is a net.Conn that swallows the fixed request each reply reader
+// writes and reads nothing, so the fuzz bytes alone drive the reply parsing.
+type discardConn struct{}
+
+func (discardConn) Read([]byte) (int, error)         { return 0, io.EOF }
+func (discardConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (discardConn) Close() error                     { return nil }
+func (discardConn) LocalAddr() net.Addr              { return discardAddr{} }
+func (discardConn) RemoteAddr() net.Addr             { return discardAddr{} }
+func (discardConn) SetDeadline(time.Time) error      { return nil }
+func (discardConn) SetReadDeadline(time.Time) error  { return nil }
+func (discardConn) SetWriteDeadline(time.Time) error { return nil }
+
+type discardAddr struct{}
+
+func (discardAddr) Network() string { return "discard" }
+func (discardAddr) String() string  { return "discard" }
 
 // smtpReplyLines builds an n-line SMTP reply: n-1 continuation lines "220-"
 // and a final "220 " line, each well under maxLineBytes.
@@ -191,5 +212,136 @@ func FuzzReadMySQLPacket(f *testing.F) {
 		if len(payload) < 1 || len(payload) > 1024 {
 			t.Fatalf("MySQL packet payload of %d bytes", len(payload))
 		}
+	})
+}
+
+// imapReply builds an IMAP greeting "* OK" followed by n untagged "* x" lines
+// and a tagged "a1 OK" reply, each line well under maxLineBytes. The tagged
+// reply is the (n+1)-th line after the greeting, so n lands the reply line
+// count on both sides of maxReplyLines.
+func imapReply(n int) []byte {
+	return []byte("* OK ready\r\n" + strings.Repeat("* x\r\n", n) + "a1 OK begin TLS\r\n")
+}
+
+// imapLongGreet builds an IMAP greeting "* OK " + k a's + CRLF. The wire line
+// is 7+k bytes, so k lands the greeting length on both sides of maxLineBytes.
+func imapLongGreet(k int) []byte {
+	return []byte("* OK " + strings.Repeat("a", k) + "\r\n")
+}
+
+// FuzzIMAPReply feeds arbitrary bytes to the IMAP reply reader (imapStartTLS).
+// It must not panic, and may only return a bounded error or success.
+func FuzzIMAPReply(f *testing.F) {
+	f.Add([]byte("* OK ready\r\na1 OK begin TLS\r\n"))
+	f.Add([]byte("* OK ready\r\n* CAPABILITY IMAP4rev1\r\na1 OK begin TLS\r\n"))
+	f.Add([]byte("* BYE\r\n"))
+	f.Add([]byte(""))
+	// Line count: at the limit, one over, one under.
+	f.Add(imapReply(maxReplyLines - 1))
+	f.Add(imapReply(maxReplyLines))
+	f.Add(imapReply(maxReplyLines - 2))
+	// Line length: the longest greeting that fits the buffer, one byte over,
+	// and a line whose trimmed length exceeds maxLineBytes.
+	f.Add(imapLongGreet(maxLineBytes - 7))
+	f.Add(imapLongGreet(maxLineBytes - 6))
+	f.Add(imapLongGreet(maxLineBytes + 1))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) > 1<<20 {
+			t.Skip()
+		}
+		_ = imapStartTLS(discardConn{}, fuzzReader(b))
+	})
+}
+
+// pop3LongGreet builds a POP3 greeting "+OK " + k a's + CRLF. The wire line is
+// 6+k bytes, so k lands the greeting length on both sides of maxLineBytes.
+func pop3LongGreet(k int) []byte {
+	return []byte("+OK " + strings.Repeat("a", k) + "\r\n")
+}
+
+// FuzzPOP3Reply feeds arbitrary bytes to the POP3 reply reader (pop3StartTLS).
+// It must not panic, and may only return a bounded error or success.
+func FuzzPOP3Reply(f *testing.F) {
+	f.Add([]byte("+OK ready\r\n+OK begin TLS\r\n"))
+	f.Add([]byte("-ERR\r\n"))
+	f.Add([]byte("+OK\r\n-ERR no\r\n"))
+	f.Add([]byte(""))
+	// Line length: the longest greeting that fits the buffer, one byte over,
+	// and a line whose trimmed length exceeds maxLineBytes.
+	f.Add(pop3LongGreet(maxLineBytes - 6))
+	f.Add(pop3LongGreet(maxLineBytes - 5))
+	f.Add(pop3LongGreet(maxLineBytes + 1))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) > 1<<20 {
+			t.Skip()
+		}
+		_ = pop3StartTLS(discardConn{}, fuzzReader(b))
+	})
+}
+
+// rdpRaw builds a TPKT packet whose header claims a total length of n bytes,
+// carrying a Connection Confirm and an RDP negotiation response when n is
+// large enough for them, so packets on both sides of the reader's length
+// bounds can be built.
+func rdpRaw(n int) []byte {
+	b := make([]byte, max(n, 4))
+	b[0] = 0x03
+	binary.BigEndian.PutUint16(b[2:], uint16(n)) // #nosec G115 -- the seeds pass small fixed sizes
+	if n >= 6 {
+		b[5] = 0xd0 // X.224 Connection Confirm (body[1])
+	}
+	if n >= 19 {
+		neg := b[11:]
+		neg[0] = rdpNegRsp
+		neg[2] = 8
+		binary.LittleEndian.PutUint32(neg[4:8], 1) // PROTOCOL_SSL
+	}
+	return b
+}
+
+// FuzzRDPReply feeds arbitrary bytes to the RDP answer reader (rdpStartTLS).
+// It must not panic, and on success the claimed TPKT length is within the
+// reader's bounds.
+func FuzzRDPReply(f *testing.F) {
+	f.Add(rdpRaw(19))  // a valid short reply
+	f.Add(rdpRaw(11))  // at the lower bound
+	f.Add(rdpRaw(10))  // one under the lower bound
+	f.Add(rdpRaw(12))  // one over the lower bound
+	f.Add(rdpRaw(512)) // at the upper bound
+	f.Add(rdpRaw(511)) // one under the upper bound
+	f.Add(rdpRaw(513)) // one over the upper bound
+	f.Add(rdpRaw(4))   // header claims a length equal to the header itself
+	f.Add(rdpRaw(0))   // header claims a length smaller than the header
+	f.Add([]byte("HTTP/1.1 400 Bad\r\n\r\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) > 1<<20 {
+			t.Skip()
+		}
+		if err := rdpStartTLS(discardConn{}, fuzzReader(b)); err != nil {
+			return
+		}
+		// Success means the reply was well-formed; its TPKT length must then
+		// be within the reader's bounds.
+		n := int(binary.BigEndian.Uint16(b[2:4]))
+		if n < 11 || n > 512 {
+			t.Fatalf("rdpStartTLS succeeded with TPKT length %d", n)
+		}
+	})
+}
+
+// FuzzPostgresReply feeds arbitrary bytes to the PostgreSQL answer reader
+// (postgresStartTLS). It reads a single reply byte, so it has no length limit;
+// it must simply not panic, and answer or fail for every byte.
+func FuzzPostgresReply(f *testing.F) {
+	f.Add([]byte("S"))
+	f.Add([]byte("N"))
+	f.Add([]byte("E"))
+	f.Add([]byte("X"))
+	f.Add([]byte(""))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) > 1<<20 {
+			t.Skip()
+		}
+		_ = postgresStartTLS(discardConn{}, fuzzReader(b))
 	})
 }
