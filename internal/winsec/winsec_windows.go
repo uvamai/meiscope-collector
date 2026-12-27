@@ -113,14 +113,23 @@ func asAdmin(r Rule) (bool, error) {
 	if is, err := windows.Token(0).IsMember(admins); err != nil || is {
 		return is, err
 	}
-	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	u, err := user()
 	if err != nil {
 		return false, err
 	}
-	if r == ServiceWrites && u.User.Sid.String() == service {
+	if r == ServiceWrites && u == service {
 		return false, nil
 	}
 	return false, errNeedsAdmin
+}
+
+// user is who runs this process.
+func user() (string, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	return u.User.Sid.String(), nil
 }
 
 var errNeedsAdmin = errors.New("this needs an administrator")
@@ -338,6 +347,66 @@ func Open(root *os.Root, name string, r Rule) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// OpenPrivate opens a file that the user who runs this command names, and that
+// holds a secret: only SYSTEM, Administrators and that user may change it, and
+// nobody else except the service may read it. It can be read and erased through
+// the result. No link is followed, in no part of the path.
+func OpenPrivate(path string) (*os.File, error) {
+	return openOfUser(path, windows.FILE_GENERIC_READ|windows.FILE_WRITE_DATA|windows.DELETE, false)
+}
+
+// OpenTrusted opens a file for reading that the user who runs this command
+// names, and whose content is trusted: only SYSTEM, Administrators and that user
+// may change it. Others may read it. No link is followed, in no part of the path.
+func OpenTrusted(path string) (*os.File, error) {
+	return openOfUser(path, windows.FILE_GENERIC_READ, true)
+}
+
+func openOfUser(path string, access uint32, othersRead bool) (*os.File, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	release, err := holdAbove(path)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	root, err := os.OpenRoot(filepath.Dir(path)) // held, so it is the directory that was looked at
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := openIn(root, filepath.Base(path), access, windows.FILE_OPEN, nil)
+	if err != nil {
+		return nil, err
+	}
+	o, err := lookAt(f)
+	who, uerr := user()
+	if err = errors.Join(err, uerr); err == nil {
+		err = o.judgeUser(who, service, othersRead)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return f, nil
+}
+
+// Erase overwrites a file from OpenPrivate with zeros and removes it. Both
+// happen to the open file itself: another file that has its name by now is not
+// touched. The file is gone when f is closed.
+func Erase(f *os.File) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteAt(make([]byte, st.Size()), 0); err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), remove(f))
 }
 
 func openIn(root *os.Root, name string, access, disposition uint32, sd *windows.SECURITY_DESCRIPTOR) (*os.File, error) {

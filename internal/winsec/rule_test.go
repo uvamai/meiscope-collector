@@ -115,6 +115,60 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// TestJudgeUser: a file of the user who runs a command, once as a secret and
+// once as something whose content is trusted.
+func TestJudgeUser(t *testing.T) {
+	add := func(sid string, mask uint32) func(*object) {
+		return func(o *object) { o.list = append(o.list, entry{mask: mask, sid: sid}) }
+	}
+	owner := func(sid string) func(*object) { return func(o *object) { o.owner = sid } }
+	const other = personSID + "7"
+	for name, c := range map[string]struct {
+		change          func(*object)
+		secret, trusted string // empty: accepted
+	}{
+		"as it is":                 {func(*object) {}, "", ""},
+		"of the system":            {owner(systemSID), "", ""},
+		"of the administrators":    {owner(administratorsSID), "", ""},
+		"of the service":           {owner(ServiceSID), "owner is", "owner is"},
+		"of another person":        {owner(other), "owner is " + other, "owner is " + other},
+		"service reads":            {add(ServiceSID, readExecute), "", ""},
+		"service writes":           {add(ServiceSID, 2), ServiceSID, ServiceSID},
+		"users read":               {add(usersSID, readExecute), usersSID, ""},
+		"everyone reads, generic":  {add(everyoneSID, genericRead), everyoneSID, ""},
+		"users write":              {add(usersSID, readExecute|2), usersSID, usersSID},
+		"users add to it":          {add(usersSID, 4), usersSID, usersSID},
+		"users remove it":          {add(usersSID, 0x10000), usersSID, usersSID},
+		"users change rights":      {add(usersSID, 0x40000), usersSID, usersSID},
+		"users take over":          {add(usersSID, 0x80000), usersSID, usersSID},
+		"everyone writes, generic": {add(everyoneSID, genericWrite), everyoneSID, everyoneSID},
+		"everyone, all, generic":   {add(everyoneSID, 0x10000000), everyoneSID, everyoneSID},
+		"another person reads":     {add(other, 1), other, ""},
+		"the owner has everything": {add(ownerRightsSID, fullAccess), "", ""},
+		"denied to another person": {func(o *object) { o.list = append(o.list, entry{kind: denyEntry, mask: 1, sid: other}) }, "", ""},
+		"unknown kind of entry":    {func(o *object) { o.list = append(o.list, entry{kind: 9}) }, "unknown kind", "unknown kind"},
+		"no list":                  {func(o *object) { o.hasList, o.list = false, nil }, "no access list", "no access list"},
+		"link":                     {func(o *object) { o.reparse = true }, "a link", "a link"},
+		"second name":              {func(o *object) { o.links = 2 }, "2 names", "2 names"},
+		"pipe or device":           {func(o *object) { o.disk = false }, "not a file on a disk", "not a file on a disk"},
+		"directory":                {func(o *object) { o.dir = true }, "a directory", "a directory"},
+	} {
+		for othersRead, want := range map[bool]string{false: c.secret, true: c.trusted} {
+			// As Windows makes it in the user's own folder.
+			o := object{disk: true, links: 1, owner: personSID, hasList: true, list: []entry{
+				{flags: inherited, mask: fullAccess, sid: systemSID},
+				{flags: inherited, mask: fullAccess, sid: administratorsSID},
+				{flags: inherited, mask: fullAccess, sid: personSID},
+			}}
+			c.change(&o)
+			err := o.judgeUser(personSID, ServiceSID, othersRead)
+			if want == "" && err != nil || want != "" && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want)) {
+				t.Errorf("%s, others may read %t: %v", name, othersRead, err)
+			}
+		}
+	}
+}
+
 func TestExact(t *testing.T) {
 	for name, change := range map[string]func(*object){
 		"inherits from above": func(o *object) { o.protected = false },

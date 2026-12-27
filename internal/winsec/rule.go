@@ -47,6 +47,8 @@ const (
 	genericRead    = 0x80000000
 	genericWrite   = 0x40000000
 	genericExecute = 0x20000000
+	readOnly       = readExecute | genericRead | genericExecute
+	everything     = 0xffffffff
 )
 
 // Kinds and flags of the entries of an access list.
@@ -84,6 +86,43 @@ func adminOwns(owner string) bool { return owner == systemSID || owner == admini
 // judge applies the rule. An entry that is only inherited counts too: it gives
 // its rights to every file made in the directory later.
 func (o object) judge(r Rule, service string) error {
+	serviceMay := uint32(readOnly)
+	if r == ServiceWrites {
+		serviceMay = modify | genericRead | genericWrite | genericExecute
+	}
+	return o.only(func(sid string) bool { return r == ServiceWrites && sid == service }, func(sid string) uint32 {
+		switch sid {
+		case service:
+			return serviceMay
+		case ownerRightsSID:
+			return readControl
+		}
+		return 0
+	})
+}
+
+// judgeUser applies the rule for a file of the user who runs a command: SYSTEM,
+// Administrators and that user may own it and do everything with it. The
+// service may read it, and all others only if othersRead is set.
+func (o object) judgeUser(user, service string, othersRead bool) error {
+	if o.dir {
+		return refuse("it is a directory")
+	}
+	return o.only(func(sid string) bool { return sid == user }, func(sid string) uint32 {
+		switch {
+		case sid == user, sid == ownerRightsSID: // every owner that is accepted may do everything
+			return everything
+		case sid == service, othersRead:
+			return readOnly
+		}
+		return 0
+	})
+}
+
+// only refuses an object that is not a plain file or directory on a disk, that
+// has another owner than SYSTEM, Administrators or whom mayOwn names, or that
+// gives anybody except these two more than may says.
+func (o object) only(mayOwn func(sid string) bool, may func(sid string) uint32) error {
 	switch {
 	case !o.disk:
 		return refuse("it is not a file on a disk")
@@ -91,14 +130,10 @@ func (o object) judge(r Rule, service string) error {
 		return refuse("it is a link")
 	case !o.dir && o.links != 1:
 		return refuse("the file has %d names", o.links)
-	case !adminOwns(o.owner) && (r != ServiceWrites || o.owner != service):
+	case !adminOwns(o.owner) && !mayOwn(o.owner):
 		return refuse("its owner is %s", o.owner)
 	case !o.hasList:
 		return refuse("it has no access list")
-	}
-	serviceMay := uint32(readExecute | genericRead | genericExecute)
-	if r == ServiceWrites {
-		serviceMay = modify | genericRead | genericWrite | genericExecute
 	}
 	for _, e := range o.list {
 		if e.kind == denyEntry {
@@ -107,16 +142,10 @@ func (o object) judge(r Rule, service string) error {
 		if e.kind != allowEntry {
 			return refuse("its access list has an entry of the unknown kind %d", e.kind)
 		}
-		may := uint32(0)
-		switch e.sid {
-		case systemSID, administratorsSID:
+		if adminOwns(e.sid) {
 			continue
-		case service:
-			may = serviceMay
-		case ownerRightsSID:
-			may = readControl
 		}
-		if may == 0 || e.mask&^may != 0 {
+		if m := may(e.sid); m == 0 || e.mask&^m != 0 {
 			return refuse("its access list gives %s the rights %#x", e.sid, e.mask)
 		}
 	}
