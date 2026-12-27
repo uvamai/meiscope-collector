@@ -14,8 +14,8 @@ import (
 
 // holdServer accepts and holds each connection open for d, then closes it,
 // before the probe's timeout would. The connection is counted open when it is
-// accepted, and the open counter falls only after the close, so for a moment
-// it can still include one connection the client has already finished with.
+// accepted, and the open counter is dropped just before the close, so it never
+// includes a connection the client has already finished with.
 func holdServer(t *testing.T, d time.Duration) *listener {
 	t.Helper()
 	return listen(t, func(net.Conn) { time.Sleep(d) })
