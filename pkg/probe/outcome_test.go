@@ -97,6 +97,25 @@ func probe2(p *Prober, host string) error {
 	return err
 }
 
+// TestOutcomeDeniedIsNotAnObservation: a refusal made by the guard, whether
+// before the dial or at the dial itself, is never an observation. At the dial
+// the refusal comes back wrapped in a connect PhaseError; without the explicit
+// clauses in Outcome it would be reported as a timeout.
+func TestOutcomeDeniedIsNotAnObservation(t *testing.T) {
+	beforeDial := []error{ErrDenied, ErrForbiddenTarget, ErrNotAllowed, ErrDialGuard}
+	atDial := []error{
+		&PhaseError{Phase: PhaseConnect, Err: ErrDenied},
+		&PhaseError{Phase: PhaseConnect, Err: ErrForbiddenTarget},
+		&PhaseError{Phase: PhaseConnect, Err: ErrNotAllowed},
+		&PhaseError{Phase: PhaseConnect, Err: ErrDialGuard},
+	}
+	for i, err := range append(append([]error(nil), beforeDial...), atDial...) {
+		if got := Outcome(err); got != "" {
+			t.Errorf("case %d (%v): %q, want no outcome", i, err, got)
+		}
+	}
+}
+
 func TestNewAllow(t *testing.T) {
 	a, err := NewAllow([]string{".Corp.Example.", "lab.test"}, []netip.Prefix{netip.MustParsePrefix("10.1.2.3/24"), netip.MustParsePrefix("::ffff:192.0.2.1/120")})
 	if err != nil {
