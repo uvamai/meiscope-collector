@@ -240,56 +240,6 @@ func TestRenewWhileAnotherProgramReads(t *testing.T) {
 	}
 }
 
-// TestReloadDuringARenewal: identity.pem is read first, so Reload never takes
-// the new certificate with an old file beside it. A file that cannot be opened
-// for a while holds Reload at that file.
-func TestReloadDuringARenewal(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
-	ca := testpki.NewRoot(t, "core CA", now)
-	k1, k2 := scopeKey(t, "k1"), scopeKey(t, "k2")
-	for _, held := range []string{"ca.pem", "scope-keys.json", "identity.json"} {
-		t.Run(held, func(t *testing.T) {
-			base := t.TempDir()
-			dir, next := filepath.Join(base, "state"), filepath.Join(base, "next")
-			key, cred := credsFrom(t, ca, now.Add(-time.Minute), k1, k2)
-			s, err := identity.Save(dir, coreURL, key, cred)
-			if err != nil {
-				t.Fatal(err)
-			}
-			key, cred = credsFrom(t, ca, now, k1)
-			if _, err := identity.Save(next, coreURL, key, cred); err != nil {
-				t.Fatal(err)
-			}
-			release, err := winsectest.Hold(filepath.Join(dir, held), 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			type result struct {
-				ok  bool
-				err error
-			}
-			done := make(chan result, 1)
-			go func() {
-				ok, err := s.Reload()
-				done <- result{ok, err}
-			}()
-			select {
-			case r := <-done:
-				t.Errorf("Reload did not wait for %s: %+v", held, r)
-			case <-time.After(time.Second):
-			}
-			err = os.Rename(filepath.Join(next, "identity.pem"), filepath.Join(dir, "identity.pem"))
-			release()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r := <-done; r.ok || r.err != nil {
-				t.Errorf("%+v: it took the new certificate with the old %s", r, held)
-			}
-		})
-	}
-}
-
 // TestDefaultDir: the place does not follow a variable that a user can set.
 func TestDefaultDir(t *testing.T) {
 	want := identity.DefaultDir()

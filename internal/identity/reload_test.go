@@ -150,3 +150,46 @@ func TestRenewWhileOthersLoad(t *testing.T) {
 		t.Error("never loaded")
 	}
 }
+
+// TestReloadDuringARenewal: identity.pem is read first, so Reload never takes
+// the new certificate with an old file beside it. The new one gets its name at
+// the moment when Reload reads one of the other files.
+func TestReloadDuringARenewal(t *testing.T) {
+	const url = "https://core.example"
+	now := time.Now().Truncate(time.Second)
+	ca := testpki.NewRoot(t, "core CA", now)
+	k1, k2 := scopeKey(t, "k1"), scopeKey(t, "k2")
+	for _, at := range []string{"ca.pem", "scope-keys.json", "identity.json"} {
+		t.Run(at, func(t *testing.T) {
+			base := t.TempDir()
+			dir, next := filepath.Join(base, "state"), filepath.Join(base, "next")
+			key, cred := credsFrom(t, ca, now.Add(-time.Minute), k1, k2)
+			s, err := identity.Save(dir, url, key, cred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, cred = credsFrom(t, ca, now, k1)
+			if _, err := identity.Save(next, url, key, cred); err != nil {
+				t.Fatal(err)
+			}
+			moved := 0
+			restore := identity.OnRead(func(name string) {
+				if name != at {
+					return
+				}
+				moved++
+				if err := os.Rename(filepath.Join(next, "identity.pem"), filepath.Join(dir, "identity.pem")); err != nil {
+					t.Error(err)
+				}
+			})
+			ok, err := s.Reload()
+			restore()
+			if ok || err != nil || moved != 1 {
+				t.Errorf("%v, %v: it took the new certificate with the old %s (%d renewals)", ok, err, at, moved)
+			}
+			if ok, err := s.Reload(); !ok || err != nil {
+				t.Errorf("the next Reload: %v, %v", ok, err)
+			}
+		})
+	}
+}

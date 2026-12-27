@@ -62,6 +62,14 @@ func OnOpen(f func(root *os.Root)) (restore func()) {
 	return func() { opened = prev }
 }
 
+// OnRead has Load call f with the name of each file before it reads it, until
+// the returned function is called. Tests that use it must not run in parallel.
+func OnRead(f func(name string)) (restore func()) {
+	prev := reading
+	reading = f
+	return func() { reading = prev }
+}
+
 // WriteFiles writes the identity files into dir as Save and Replace do, with
 // the content of data by name.
 func WriteFiles(dir string, data map[string][]byte) error {

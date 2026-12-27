@@ -182,18 +182,26 @@ func openAbove(path string) (dir *os.File, name string, err error) {
 		if err != nil {
 			return nil, "", err
 		}
-		var o object
-		err = control(next, func(h windows.Handle) (err error) { o, err = shape(h); return err })
-		if err == nil && (o.reparse || !o.dir) {
-			err = refusePlace("it is a link or another redirection, or not a directory")
-		}
-		if err != nil {
+		if err := noLink(next); err != nil {
 			_ = next.Close()
-			return nil, "", fmt.Errorf("%s: %w", next.Name(), err)
+			return nil, "", err
 		}
 		dir = next
 	}
 	return dir, parts[len(parts)-1], nil
+}
+
+// noLink refuses the open file f unless it is a directory and no link.
+func noLink(f *os.File) error {
+	var o object
+	err := control(f, func(h windows.Handle) (err error) { o, err = shape(h); return err })
+	if err == nil && (o.reparse || !o.dir) {
+		err = refusePlace("it is a link or another redirection, or not a directory")
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return nil
 }
 
 // dirAccess is enough to look at a directory.
@@ -250,9 +258,7 @@ func OpenRoot(path string, r Rule) (*os.Root, error) {
 
 // OpenDir is OpenRoot without a rule: it only makes sure that no part of the
 // path is a link. In says what the directory is.
-func OpenDir(path string) (*os.Root, error) {
-	return openRoot(path, func(*os.File) error { return nil })
-}
+func OpenDir(path string) (*os.Root, error) { return openRoot(path, noLink) }
 
 func openRoot(path string, check func(*os.File) error) (*os.Root, error) {
 	above, name, err := openAbove(path)
