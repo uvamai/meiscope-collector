@@ -61,6 +61,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if err := noMemoryImage(); err != nil {
+		fmt.Fprintf(stderr, "meiscope-collector: after a crash the system may write the memory of this process, with its keys, to a file (%v)\n", err)
+	}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2

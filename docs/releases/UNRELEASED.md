@@ -49,7 +49,9 @@ This file is renamed to the version at its release.
   changed.
 - `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
   kept for keys of the collector itself.
-- The packaged service writes no memory image after a crash.
+- On Linux the collector asks the kernel not to write its memory to a file after
+  a crash, because it holds keys and credentials. The packaged service also has
+  `LimitCORE=0`. A crash reporter of the system can have rules of its own.
 - `credential list` prints a stored name that is not a valid credential name
   in quotes, with its control characters escaped.
 - A release has a Windows file only when the file is signed. Signing is not set

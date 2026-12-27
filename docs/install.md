@@ -725,9 +725,14 @@ belong to this user; in a directory of another user it cannot read them.
 
 With both files in one directory the encryption helps only when the credential
 file is copied alone. Whoever can read the directory, as root can, has both. The
-same holds for the private key of the collector, which is there too. The packaged
-service writes no memory image after a crash (`LimitCORE=0`), because it would
-hold these values. For a container use `docker run --ulimit core=0`.
+same holds for the private key of the collector, which is there too.
+
+An image of the memory after a crash (core dump) would hold these values. On
+Linux the program therefore asks the kernel not to write one, for the service,
+for every command and in a container. The packaged service also has
+`LimitCORE=0`; for a container `docker run --ulimit core=0` does the same. A
+crash reporter of the system, such as apport or systemd-coredump, has rules of
+its own: if you use one, check what it keeps.
 
 Run as root, `credential init`, `credential set` and `enrol` give each file
 they write to the user that owns the directory, so the service can read it. In
