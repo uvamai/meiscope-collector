@@ -388,7 +388,7 @@ func (s stateFiles) lock() (*statedir.Lock, error) {
 // lock.
 func clean(d *statedir.Dir) error {
 	var errs []error
-	for _, name := range identityNames {
+	for _, name := range ownNames {
 		errs = append(errs, d.Clean(name))
 	}
 	return errors.Join(errs...)
@@ -406,7 +406,7 @@ func Clean(dir string) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	if left, err := d.Leftovers(identityNames...); err != nil || !left {
+	if left, err := d.Leftovers(ownNames...); err != nil || !left {
 		return err
 	}
 	lock, err := stateFiles{Dir: d}.lock() // waits for a writer, whose files these may be
@@ -424,7 +424,7 @@ var errInTheWay = errors.New("a directory named")
 // could not get its name: a file cannot be renamed over a directory. It
 // replaces anything else, a link included.
 func noneInTheWay(root *os.Root) error {
-	for _, n := range identityNames {
+	for _, n := range ownNames {
 		st, err := root.Lstat(n)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -476,7 +476,7 @@ func usedByOthers(d openDir, ours []string) error {
 	if st.Mode().Perm() == 0o700 {
 		return nil
 	}
-	known := slices.Concat([]string{"lost+found"}, statedir.LockFiles(), identityNames, ours)
+	known := slices.Concat([]string{"lost+found"}, statedir.LockFiles(), ownNames, ours)
 	// In parts and up to a limit: another user may have filled the directory.
 	for seen := 0; ; {
 		names, err := d.Readdirnames(namesAtOnce)
@@ -714,10 +714,7 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	}
 	s.replaceMu.Lock()
 	defer s.replaceMu.Unlock()
-	if cred.CollectorID != s.CollectorID() {
-		return fmt.Errorf("credentials: renewed for collector %s, this collector is %s", cred.CollectorID, s.CollectorID())
-	}
-	if err := keysPinned(cred.ScopeSigningKeys, s.ScopeKeys()); err != nil {
+	if err := s.follows(cred); err != nil {
 		return err
 	}
 	root, err := statedir.OpenRoot(s.dir, false)
@@ -730,6 +727,14 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 		return fmt.Errorf("state directory: %w", err)
 	}
 	return s.write(files, s.CoreURL(), key, cred, p, false)
+}
+
+// follows refuses credentials that are no renewal of this identity.
+func (s *Store) follows(cred Credentials) error {
+	if cred.CollectorID != s.CollectorID() {
+		return fmt.Errorf("credentials: renewed for collector %s, this collector is %s", cred.CollectorID, s.CollectorID())
+	}
+	return keysPinned(cred.ScopeSigningKeys, s.ScopeKeys())
 }
 
 // Reload reads the identity in the store's directory again and makes it

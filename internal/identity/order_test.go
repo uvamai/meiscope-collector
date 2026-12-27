@@ -96,3 +96,17 @@ func TestAnIdentityFileWithoutContentIsNotWritten(t *testing.T) {
 		t.Fatalf("control: wrote %q, want %q", got, full)
 	}
 }
+
+// TestReplaceSavesNothingFirst: the way with one step writes no saved renewal at
+// any moment.
+func TestReplaceSavesNothingFirst(t *testing.T) {
+	p := newPending(t)
+	names := renamed(func() {
+		if err := p.store.Replace(p.key, p.cred); err != nil {
+			t.Error(err)
+		}
+	})
+	if len(names) != len(identityFiles) || slices.Contains(names, identity.PendingFile) {
+		t.Errorf("wrote %v", names)
+	}
+}
