@@ -7,8 +7,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-
-	"github.com/uvamai/meiscope-collector/internal/advice"
 )
 
 // errTokenFileChanged is returned by wipe when the path no longer names the
@@ -51,7 +49,7 @@ func checkTokenFile(path string, st os.FileInfo) error {
 		return fmt.Errorf("--token-file %s is not a regular file", path)
 	}
 	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("--token-file %s is readable by group or others (mode %04o): the code in it is exposed, so ask for a new one; %s", path, st.Mode().Perm(), advice.FileRights(runtime.GOOS, "for the next one run chmod 600 on the file first"))
+		return fmt.Errorf("--token-file %s is readable by group or others (mode %04o): the code in it is exposed, so ask for a new one; for the next one run chmod 600 on the file first", path, st.Mode().Perm())
 	}
 	return checkOwner(path, st)
 }

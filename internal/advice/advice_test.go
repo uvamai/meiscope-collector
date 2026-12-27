@@ -21,19 +21,11 @@ func TestElevate(t *testing.T) {
 }
 
 func TestFileRights(t *testing.T) {
-	linux := []string{
-		"for the next one run chmod 600 on the file first",
-		"(chmod 600)",
-		"run chmod 0700 (0700 for the directory, 0600 for its files)",
-		"run chmod 700 on it first",
-		"run: chmod go-w",
+	const linux = "run chmod 700 on it first"
+	if got := FileRights("linux", linux); got != linux {
+		t.Errorf("linux: got %q", got)
 	}
-	for _, l := range linux {
-		if got := FileRights("linux", l); got != l {
-			t.Errorf("linux %q: got %q", l, got)
-		}
-	}
-	if got := FileRights("windows", linux[0]); got != "only administrators and the service may read or change it" {
+	if got := FileRights("windows", linux); got != "only administrators and the service may read or change it" {
 		t.Errorf("windows: got %q", got)
 	}
 }
