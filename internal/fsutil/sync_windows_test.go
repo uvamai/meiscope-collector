@@ -18,6 +18,7 @@ func TestMain(m *testing.M) {
 	winsectest.Main(m, winsectest.Funcs{
 		"flush directory": func(a []string) (string, error) { return "", flushDir(a[0]) },
 		"sync directory":  func(a []string) (string, error) { return "", OS{}.SyncDir(a[0]) },
+		"sync name":       func(a []string) (string, error) { return "", OS{}.SyncName(a[0]) },
 		"replace":         func(a []string) (string, error) { return "", Replace(OS{}, a[0], []byte("new")) },
 	})
 }
@@ -38,9 +39,13 @@ func TestFlushOfADirectory(t *testing.T) {
 		winsectest.Call{Do: "flush directory", Args: []string{state}},
 		winsectest.Call{Do: "replace", Args: []string{filepath.Join(state, "x")}},
 		winsectest.Call{Do: "flush directory", Args: []string{outer}},
-		winsectest.Call{Do: "sync directory", Args: []string{outer}})
+		winsectest.Call{Do: "sync directory", Args: []string{outer}},
+		winsectest.Call{Do: "sync name", Args: []string{filepath.Join(state, "x")}})
 	if r[0].Err != "" || r[1].Err != "" {
 		t.Errorf("in its own directory: %q, %q", r[0].Err, r[1].Err)
+	}
+	if r[4].Err != "" {
+		t.Errorf("a name in its own directory was not written out: %q", r[4].Err)
 	}
 	if r[2].Err == "" {
 		t.Error("a directory that the service only reads was flushed, so this test shows nothing")
@@ -50,8 +55,9 @@ func TestFlushOfADirectory(t *testing.T) {
 	}
 }
 
-// TestSyncName: what cannot be flushed because of others is no failure of the
-// write, and is not waited for. A file that is not there is one.
+// TestSyncName: what cannot be flushed because of others is told apart from what
+// was done, and is no failure of a write. It is not waited for. A file that is not
+// there is an error.
 func TestSyncName(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x")
 	if err := (OS{}).SyncName(path); !errors.Is(err, fs.ErrNotExist) {
@@ -69,13 +75,24 @@ func TestSyncName(t *testing.T) {
 	}
 	defer release()
 	start := time.Now()
-	if err := (OS{}).SyncName(path); err != nil || time.Since(start) > time.Second {
+	if err := (OS{}).SyncName(path); !errors.Is(err, ErrNotFlushed) || time.Since(start) > time.Second {
 		t.Errorf("held by others: %v after %s", err, time.Since(start))
+	}
+	if err := syncParent(OS{}, path); err != nil {
+		t.Errorf("held by others, after a write: %v", err)
 	}
 	if err := fsyncDir(filepath.Join(filepath.Dir(path), "none")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("no directory: %v", err)
 	}
-	if err := Possible(windows.ERROR_CRC); err == nil {
-		t.Error("an error of the disk is passed over")
+	for _, errs := range [][]error{{windows.ERROR_CRC}, {windows.ERROR_CRC, windows.ERROR_SHARING_VIOLATION}, {windows.ERROR_ACCESS_DENIED, nil, windows.ERROR_CRC}} {
+		if err := flushed(errs...); !errors.Is(err, windows.ERROR_CRC) || errors.Is(err, ErrNotFlushed) {
+			t.Errorf("%v: %v", errs, err)
+		}
+	}
+	if err := flushed(nil, windows.ERROR_NOT_SUPPORTED); !errors.Is(err, ErrNotFlushed) || !errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
+		t.Error(err)
+	}
+	if err := flushed(nil, nil); err != nil {
+		t.Error(err)
 	}
 }

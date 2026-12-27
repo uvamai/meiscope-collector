@@ -2,6 +2,7 @@ package fsutil
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,5 +45,29 @@ func TestReplaceSyncsTheName(t *testing.T) {
 	done = nil
 	if err := CreateNew(named{done: &done}, filepath.Join(filepath.Dir(path), "y"), nil); err != nil || !slices.Equal(done, []string{"name y"}) {
 		t.Fatalf("%v, %v", done, err)
+	}
+}
+
+// TestSyncNameSaysWhatWasDone: a write passes over a name that was not written
+// out, SyncName does not. Without a way of its own the directory is synced.
+func TestSyncNameSaysWhatWasDone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	var done []string
+	not := named{done: &done, err: fmt.Errorf("%w: in use", ErrNotFlushed)}
+	if err := Replace(not, path, []byte("1")); err != nil {
+		t.Errorf("Replace: %v", err)
+	}
+	if err := SyncName(not, path); !errors.Is(err, ErrNotFlushed) {
+		t.Errorf("SyncName: %v", err)
+	}
+	if err := SyncName(named{done: &done, err: os.ErrInvalid}, path); !errors.Is(err, os.ErrInvalid) {
+		t.Errorf("SyncName: %v", err)
+	}
+	old := syncDir
+	defer func() { syncDir = old }()
+	var got string
+	syncDir = func(dir string) error { got = dir; return nil }
+	if err := SyncName(struct{ FS }{OS{}}, path); err != nil || got != filepath.Dir(path) {
+		t.Errorf("%q, %v", got, err)
 	}
 }
