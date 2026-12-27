@@ -1,7 +1,9 @@
 package credential
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -40,7 +42,13 @@ func TestMain(m *testing.M) {
 		},
 		"init": func(a []string) (string, error) { return "", InitIdentity(storeIn(a[0]).IdentityPath) },
 		"set":  func(a []string) (string, error) { return "", storeIn(a[0]).Set("api_token", "of the service") },
-		"make": func(a []string) (string, error) { return "", os.WriteFile(a[0], []byte(a[1]), 0o600) },
+		"make": func(a []string) (string, error) { // the content in base64: arguments are text, the credential file is not
+			b, err := base64.StdEncoding.DecodeString(a[1])
+			if err != nil {
+				return "", err
+			}
+			return "", os.WriteFile(a[0], b, 0o600)
+		},
 		"write": func(a []string) (string, error) {
 			f, err := os.OpenFile(a[0], os.O_WRONLY, 0)
 			if err != nil {
@@ -94,7 +102,7 @@ func TestTheServiceReadsAndCannotChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	mine := filepath.Join(state, "mine")
-	calls := []winsectest.Call{{Do: "get", Args: []string{state}}, {Do: "make", Args: []string{mine, string(old)}}}
+	calls := []winsectest.Call{{Do: "get", Args: []string{state}}, {Do: "make", Args: []string{mine, base64.StdEncoding.EncodeToString(old)}}}
 	want := []winsectest.Result{{Out: "new"}, {}}
 	for _, p := range []string{f.Path, f.IdentityPath} {
 		calls = append(calls,
@@ -150,21 +158,29 @@ func TestFilesThatTheServiceMadeFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused := func(what string, err error) {
+	same := func(path string, want []byte) {
 		t.Helper()
-		if !errors.Is(err, statedir.ErrRefused) || strings.Contains(err.Error(), string(key)) {
+		if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, want) { //nolint:gosec // a path of the test
+			t.Errorf("%s is not as the service made it: %d bytes, want %d (%v)", path, len(b), len(want), err)
+		}
+	}
+	refused := func(what string, err error) { // because of the owner, not the content
+		t.Helper()
+		if !errors.Is(err, statedir.ErrRefused) || !strings.Contains(err.Error(), "its owner is "+winsec.ServiceSID) || strings.Contains(err.Error(), string(key)) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
 	t.Run("key", func(t *testing.T) {
 		f, state, base := winStore(t)
-		if r := winsectest.AsService(t, base, winsectest.Call{Do: "make", Args: []string{f.IdentityPath, string(key)}}); r[0].Err != "" {
+		if r := winsectest.AsService(t, base, winsectest.Call{Do: "make", Args: []string{f.IdentityPath, base64.StdEncoding.EncodeToString(key)}}); r[0].Err != "" {
 			t.Fatal(r[0].Err)
 		}
+		same(f.IdentityPath, key)
 		if err := InitIdentity(f.IdentityPath); err == nil {
 			t.Error("made over the file of the service")
 		}
 		refused("set", f.Set("api_token", "of the admin"))
+		same(f.IdentityPath, key)
 		if got := names(t, state); strings.Contains(got, "credentials.age") {
 			t.Errorf("a value was written: %s", got)
 		}
@@ -174,15 +190,14 @@ func TestFilesThatTheServiceMadeFirst(t *testing.T) {
 		if err := InitIdentity(f.IdentityPath); err != nil {
 			t.Fatal(err)
 		}
-		if r := winsectest.AsService(t, base, winsectest.Call{Do: "make", Args: []string{f.Path, string(values)}}); r[0].Err != "" {
+		if r := winsectest.AsService(t, base, winsectest.Call{Do: "make", Args: []string{f.Path, base64.StdEncoding.EncodeToString(values)}}); r[0].Err != "" {
 			t.Fatal(r[0].Err)
 		}
+		same(f.Path, values)
 		refused("set", f.Set("other_token", "of the admin"))
 		_, err := f.Get(t.Context(), "api_token")
 		refused("get", err)
-		if b, err := os.ReadFile(f.Path); err != nil || string(b) != string(values) {
-			t.Errorf("the file of the service was changed: %v", err)
-		}
+		same(f.Path, values)
 	})
 	t.Run("made by the service itself", func(t *testing.T) {
 		_, state, base := winStore(t)
