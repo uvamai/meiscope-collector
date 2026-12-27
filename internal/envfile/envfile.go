@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -66,8 +67,8 @@ func Parse(r io.Reader, known func(name string) bool) (map[string]string, error)
 		if eq < 0 {
 			return nil, lineError{line: n, msg: errNoSeparator}
 		}
-		name := strings.TrimSpace(line[:eq])
-		value := strings.TrimSpace(line[eq+1:])
+		name := strings.Trim(line[:eq], " \t")
+		value := strings.Trim(line[eq+1:], " \t")
 		if name == "" {
 			return nil, lineError{line: n, msg: errEmptyName}
 		}
@@ -96,10 +97,10 @@ func Parse(r io.Reader, known func(name string) bool) (map[string]string, error)
 	return out, nil
 }
 
-// hasControl reports whether s holds a control character or NUL.
+// hasControl reports whether s holds a control character.
 func hasControl(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if b := s[i]; b < 0x20 || b == 0x7F {
+	for _, r := range s {
+		if unicode.IsControl(r) {
 			return true
 		}
 	}

@@ -5,6 +5,7 @@ package logfile
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ var ErrClosed = errors.New("logfile: file closed")
 // Seams for tests, which inject failures that cannot be provoked portably.
 var (
 	renameFile = os.Rename
+	openFileFn = os.OpenFile
 	writeFile  = func(f *os.File, p []byte) (int, error) { return f.Write(p) }
 )
 
@@ -37,8 +39,10 @@ type File struct {
 	keep     int
 	clock    clock.Clock
 
+	closed  bool
 	f       *os.File
 	size    int64
+	partial bool      // the current file ends in a line written in part
 	lastTry time.Time // the last failed rotation; zero if none
 }
 
@@ -57,6 +61,9 @@ func openFile(path string, maxBytes int64, keep int, c clock.Clock) (*File, erro
 		keep = DefaultKeep
 	}
 	f := &File{path: path, maxBytes: maxBytes, keep: keep, clock: c}
+	if err := f.finishPending(); err != nil {
+		return nil, err
+	}
 	if err := f.openBase(); err != nil {
 		return nil, err
 	}
@@ -68,16 +75,31 @@ func openFile(path string, maxBytes int64, keep int, c clock.Clock) (*File, erro
 func (f *File) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.f == nil {
+	if f.closed {
 		return 0, ErrClosed
+	}
+	if f.f == nil {
+		if err := f.openBase(); err != nil {
+			return 0, err
+		}
 	}
 	if len(p) > 0 && f.size > 0 && f.size+int64(len(p)) > f.maxBytes && f.mayRotate() {
 		if err := f.rotate(); err != nil {
 			return 0, err
 		}
 	}
+	if f.partial {
+		if _, err := writeFile(f.f, []byte("\n")); err != nil {
+			return 0, err
+		}
+		f.size++
+		f.partial = false
+	}
 	n, err := writeFile(f.f, p)
 	f.size += int64(n)
+	if n > 0 && n < len(p) {
+		f.partial = true
+	}
 	return n, err
 }
 
@@ -85,6 +107,10 @@ func (f *File) Write(p []byte) (int, error) {
 func (f *File) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.closed {
+		return nil
+	}
+	f.closed = true
 	if f.f == nil {
 		return nil
 	}
@@ -95,33 +121,65 @@ func (f *File) Close() error {
 
 // mayRotate reports whether enough time has passed since the last failed
 // rotation to try again: a failed rotation is retried at most once a minute.
+// A clock that was set back also ends the wait.
 func (f *File) mayRotate() bool {
-	return f.lastTry.IsZero() || f.clock.Now().Sub(f.lastTry) >= time.Minute
+	if f.lastTry.IsZero() {
+		return true
+	}
+	d := f.clock.Now().Sub(f.lastTry)
+	return d >= time.Minute || d < 0
 }
 
-// rotate closes the current file, moves it and the older files up one and
-// opens a fresh file. On a failed rename it keeps the present file and the
-// next write still lands there; the rename is tried again at the next line
-// that is over the limit, at most once a minute.
+// rotate closes the current file, moves it to the pending name, moves the
+// pending file and the older files up one and opens a fresh file. When a
+// rename fails the present file is kept or reopened and the next write still
+// lands there; the rename is tried again at the next line over the limit, at
+// most once a minute.
 func (f *File) rotate() error {
 	if f.f != nil {
 		_ = f.f.Close()
 		f.f = nil
 	}
-	if err := f.shift(); err != nil {
-		f.lastTry = f.clock.Now()
+	f.lastTry = f.clock.Now()
+	// A pending file left by a crash or a failed earlier step is finished
+	// first, so its lines are never lost.
+	if err := f.finishPending(); err != nil {
+		return f.openBase()
+	}
+	if err := renameFile(f.path, f.nameNext()); err != nil {
+		return f.openBase()
+	}
+	f.partial = false
+	if err := f.promote(); err != nil {
 		return f.openBase()
 	}
 	f.lastTry = time.Time{}
 	return f.openBase()
 }
 
-// shift moves path to path.1.log, path.1.log to path.2.log and so on, and
-// drops the oldest. The current file is already closed, so this works on
-// Windows.
-func (f *File) shift() error {
+// finishPending moves a pending file to the first rotated name, shifting the
+// older files up one and dropping the oldest. It reports nil when there is
+// none.
+func (f *File) finishPending() error {
+	if _, err := os.Stat(f.nameNext()); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return f.promote()
+}
+
+// promote moves the pending file to the first rotated name, shifts the older
+// files up one and drops the oldest. The present file was renamed to the
+// pending name first.
+func (f *File) promote() error {
+	if f.keep <= 1 {
+		_ = os.Remove(f.nameNext())
+		return nil
+	}
 	_ = os.Remove(f.name(f.keep - 1))
-	for i := f.keep - 2; i >= 0; i-- {
+	for i := f.keep - 2; i >= 1; i-- {
 		if err := renameFile(f.name(i), f.name(i+1)); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -129,22 +187,37 @@ func (f *File) shift() error {
 			return err
 		}
 	}
-	return nil
+	return renameFile(f.nameNext(), f.name(1))
 }
 
-// name returns the path of file number i: 0 is the base path, 1 and up are
-// the rotated files.
+// name returns the path of file number i: 0 is the base path, 1 and up are the
+// rotated files, with the number before the extension.
 func (f *File) name(i int) string {
 	if i == 0 {
 		return f.path
 	}
-	return f.path + "." + strconv.Itoa(i) + ".log"
+	return f.insertBeforeExt(strconv.Itoa(i))
+}
+
+// nameNext returns the pending name the present file is renamed to during a
+// rotation.
+func (f *File) nameNext() string {
+	return f.insertBeforeExt("next")
+}
+
+// insertBeforeExt puts s between the base path and its extension, so that
+// x.log becomes x.s.log and x becomes x.s.
+func (f *File) insertBeforeExt(s string) string {
+	if ext := filepath.Ext(f.path); ext != "" {
+		return f.path[:len(f.path)-len(ext)] + "." + s + ext
+	}
+	return f.path + "." + s
 }
 
 // openBase opens the base file for appending and records its size. New files
 // get mode 0600.
 func (f *File) openBase() error {
-	fl, err := os.OpenFile(f.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	fl, err := openFileFn(f.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

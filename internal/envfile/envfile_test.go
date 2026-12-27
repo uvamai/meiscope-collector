@@ -87,6 +87,7 @@ func TestParseValues(t *testing.T) {
 		{"# comment\nKEY=value", "value"},
 		{"\n\nKEY=value\n\n", "value"},
 		{"  KEY = value  ", "value"},
+		{"\tKEY\t=\tvalue\t", "value"},
 	}
 	for _, c := range cases {
 		got, err := envfile.Parse(strings.NewReader(c.in), known)
@@ -122,6 +123,11 @@ func TestParseErrors(t *testing.T) {
 		{"KEY=1\nKEY=2", "set more than once"},
 		{"KEY=a\x00b", "value contains a control character"},
 		{"KE\x01Y=x", "name contains a control character"},
+		{"KEY=a\x0b", "value contains a control character"},
+		{"KEY=a\tb", "value contains a control character"},
+		{"KEY=\u0080", "value contains a control character"},
+		{"KEY=\u0085", "value contains a control character"},
+		{"KEY=\u009f", "value contains a control character"},
 		{"KEY=\xff\xfe", "invalid UTF-8"},
 		{`KEY="abc`, "unclosed quote"},
 	}
