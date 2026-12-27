@@ -15,8 +15,12 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
+
+// clearEpoch is the epoch of segments with readable names.
+var clearEpoch = sha256.Sum256([]byte(privacy.ClearEpoch))
 
 // segment is one file of a stream. Only the newest one is appended to.
 type segment struct {
@@ -24,6 +28,7 @@ type segment struct {
 	end    uint64 // the one after the last record
 	size   int64
 	key    uint32
+	clear  bool // its records are readable, and the mode is another one
 	sealer
 	// err says why the header cannot be used (found by survey).
 	err error
@@ -57,6 +62,7 @@ type Stream struct {
 	next        uint64 // the next record
 	expired     int
 	corrupt     int
+	dropped     uint64 // records that wait and have no observation (record.Dropped)
 }
 
 func (s *Stream) dir() string              { return filepath.Join(s.b.opts.Dir, s.name) }
@@ -81,9 +87,11 @@ type found struct {
 	segs        []*segment
 	odd         []*segment // with a number no segment has
 	hasPosition bool
-	position    *uint64 // nil: there is none, or it cannot be used
-	positionKey uint32
-	temps       []string
+	// clearPosition: the position is from before the mode.
+	clearPosition bool
+	position      *uint64 // nil: there is none, or it cannot be used
+	positionKey   uint32
+	temps         []string
 }
 
 // survey reads the beginning of every file below the buffer's directory and
@@ -156,8 +164,14 @@ func (b *Buffer) survey() ([]found, error) {
 					if h.owner != b.owner {
 						return nil, fmt.Errorf("%s: %w", path, ErrOtherOwner)
 					}
-					if h.epoch != b.epoch {
+					switch {
+					case h.epoch == b.epoch:
+					case !b.hashing || h.epoch != clearEpoch:
 						return nil, fmt.Errorf("%s: %w", path, ErrOtherMode)
+					case !b.opts.OwnKeys:
+						return nil, fmt.Errorf("%s: %w", path, ErrClearWaits)
+					default:
+						seg.clear = true
 					}
 					if h.stream != f.name || h.number != number {
 						seg.err = errors.New("belongs to another place")
@@ -179,6 +193,7 @@ func (b *Buffer) survey() ([]found, error) {
 				}
 				if err == nil && h.stream == f.name && h.owner == b.owner && h.number <= maxNumber {
 					f.position, f.positionKey = &h.number, h.key
+					f.clearPosition = b.hashing && h.epoch == clearEpoch
 				}
 			case strings.HasPrefix(e.Name(), "."+positionName+"-") || strings.HasPrefix(e.Name(), ".") && strings.Contains(e.Name(), segmentSuffix+"-"):
 				f.temps = append(f.temps, path)
@@ -247,7 +262,7 @@ func (s *Stream) load(f found) error {
 		if err := s.b.setAside(s.path(seg), s.name+"-"+segmentName(seg.number)); err != nil {
 			return err
 		}
-		s.logError("set a segment aside that cannot be read", "number", seg.number, "error", seg.err)
+		s.logError(s.b.asideText()+" a segment that cannot be read", "number", seg.number, "error", seg.err)
 		unknown++
 	}
 	for i, seg := range f.segs {
@@ -290,7 +305,7 @@ func (s *Stream) load(f found) error {
 			if err := s.b.setAside(s.path(seg), s.name+"-"+segmentName(seg.number)); err != nil {
 				return err
 			}
-			s.logError("set a segment aside that cannot be read", "number", seg.number, "error", seg.err)
+			s.logError(s.b.asideText()+" a segment that cannot be read", "number", seg.number, "error", seg.err)
 			keyLost = keyLost || errors.Is(seg.err, errWrongKey)
 			s.next = max(s.next, seg.number, end)
 			continue
@@ -299,7 +314,7 @@ func (s *Stream) load(f found) error {
 		*s.used() += seg.size
 		s.next = max(s.next, seg.end)
 	}
-	if lost := s.next - acked - 1 - uint64(len(s.pending)) + unknown; lost > 0 {
+	if lost := s.next - acked - 1 - uint64(len(s.pending)) - s.dropped + unknown; lost > 0 {
 		s.corrupt = int(lost) //nolint:gosec // a number of records
 		text := "records are damaged or missing; their observations are lost"
 		if keyLost && !s.positioned {
@@ -319,7 +334,11 @@ func (s *Stream) load(f found) error {
 func (s *Stream) scan(seg *segment, end uint64) (broken bool, err error) {
 	next, rest, broken, err := s.walk(seg, end, func(seq uint64, off, n int64, pt []byte) {
 		var rec record
-		if seq > s.acked && pt != nil && json.Unmarshal(pt, &rec) == nil {
+		switch {
+		case seq <= s.acked || pt == nil || json.Unmarshal(pt, &rec) != nil:
+		case rec.Dropped:
+			s.dropped++
+		default:
 			s.pending = append(s.pending, entry{seq, rec.At, seg, off, n})
 		}
 	})
@@ -381,9 +400,25 @@ func (s *Stream) walk(seg *segment, end uint64, visit func(seq uint64, off, n in
 	return seq, 0, false, nil
 }
 
+// asideText says in the log what setAside did.
+func (b *Buffer) asideText() string {
+	if b.hashing {
+		return "deleted"
+	}
+	return "set aside"
+}
+
 // setAside moves a file that cannot be read to the directory unreadable. At
-// most maxUnreadable bytes stay there, the newest, for DefaultMaxAge.
+// most maxUnreadable bytes stay there, the newest, for DefaultMaxAge. In
+// metadata-only mode the file is deleted: nobody can say then whether it is from
+// before the mode.
 func (b *Buffer) setAside(path, name string) error {
+	if b.hashing {
+		if err := b.fs.Remove(path); err != nil {
+			return err
+		}
+		return b.fs.SyncDir(filepath.Dir(path))
+	}
 	dir := filepath.Join(b.opts.Dir, unreadableDir)
 	if err := fsutil.MkdirAll(b.fs, dir, 0o700); err != nil {
 		return err
@@ -408,7 +443,7 @@ func (b *Buffer) pruneUnreadable() error {
 		return err
 	}
 	oldest := b.opts.Clock.Now().Add(-DefaultMaxAge).Unix()
-	total := int64(0)
+	total, gone := int64(0), false
 	for _, e := range slices.Backward(files) { // the names begin with the time
 		at, _, _ := strings.Cut(e.Name(), "-")
 		sec, err := strconv.ParseInt(at, 10, 64)
@@ -419,12 +454,16 @@ func (b *Buffer) pruneUnreadable() error {
 		if err != nil {
 			return err
 		}
-		if total += fi.Size(); sec >= oldest && total <= maxUnreadable {
+		if total += fi.Size(); !b.hashing && sec >= oldest && total <= maxUnreadable {
 			continue
 		}
 		if err := b.fs.Remove(filepath.Join(dir, e.Name())); err != nil {
 			return err
 		}
+		gone = true
+	}
+	if b.hashing && gone {
+		return b.fs.SyncDir(dir) // a power loss must not bring it back
 	}
 	return nil
 }

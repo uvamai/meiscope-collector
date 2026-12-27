@@ -72,6 +72,8 @@ type core struct {
 	ordered bool
 	off     bool
 	calls   int
+	// number, when set, is asked for the number of an observation.
+	number func(submit.Observation) int
 }
 
 func (c *core) Submit(_ context.Context, obs []submit.Observation) (submit.Result, error) {
@@ -82,6 +84,9 @@ func (c *core) Submit(_ context.Context, obs []submit.Observation) (submit.Resul
 	c.calls--
 	for i, o := range obs {
 		n, _ := strconv.Atoi(o.Target.Path[1:])
+		if c.number != nil {
+			n = c.number(o)
+		}
 		if c.off {
 			r.Rejected = append(r.Rejected, submit.Rejection{Index: i, Code: "invalid_target", Message: submit.LocalStoreDisabled + ": off"})
 			continue
@@ -1184,8 +1189,12 @@ func TestAnotherModeIsRefused(t *testing.T) {
 		t.Fatalf("without a mode: %v", err)
 	}
 	one, two := hashing(t), hashing(t)
-	for name, c := range map[string]struct{ was, is privacy.Policy }{
-		"clear to hashed": {privacy.Full(), one}, "hashed to clear": {one, privacy.Full()}, "another key": {one, two},
+	for name, c := range map[string]struct {
+		was, is privacy.Policy
+		err     error
+	}{
+		"clear to hashed": {privacy.Full(), one, ErrClearWaits}, // with OwnKeys see TestSwitch
+		"hashed to clear": {one, privacy.Full(), ErrOtherMode}, "another key": {one, two, ErrOtherMode},
 	} {
 		d := powerloss.New()
 		open := func(p privacy.Policy) (*Buffer, error) {
@@ -1200,8 +1209,9 @@ func TestAnotherModeIsRefused(t *testing.T) {
 		if err := b.Enqueue(ctx, whole(0, 2)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := open(c.is); !errors.Is(err, ErrOtherMode) {
-			t.Errorf("%s: %v", name, err)
+		before := d.Files()
+		if _, err := open(c.is); !errors.Is(err, c.err) || !maps.EqualFunc(before, d.Files(), bytes.Equal) {
+			t.Errorf("%s: %v, or the disk changed", name, err)
 		}
 		if b, err = open(c.was); err != nil || b.Depth() != 2 {
 			t.Fatalf("%s: back again: %v", name, err)

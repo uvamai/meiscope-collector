@@ -42,6 +42,12 @@ internal/buffer TestRewriteKeepsDamageInItsPlace # needs own keys
 internal/buffer TestRewriteWithoutRoom # needs own keys
 internal/buffer TestSegmentThatNamesTheHighestKeyNumber # needs own keys
 internal/buffer TestStartLogsWhenKeyChangeWaits # needs own keys
+internal/buffer TestNothingUnreadableIsKeptInTheMode # needs own keys
+internal/buffer TestSwitch # needs own keys
+internal/buffer TestSwitchAndAnotherMode # needs own keys
+internal/buffer TestSwitchDropsWhatHasNoForm # needs own keys
+internal/buffer TestSwitchOfAnEmptyBuffer # needs own keys
+internal/buffer TestSwitchWithoutRoom # needs own keys
 internal/buffer TestUnreadableKeyIsNotLost # needs own keys
 
 # Windows does not allow what they do first.

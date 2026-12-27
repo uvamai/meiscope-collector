@@ -43,8 +43,11 @@ type Policy struct {
 	epoch string
 }
 
+// ClearEpoch is the epoch of Full: names are readable in what has it.
+const ClearEpoch = "full"
+
 // Full returns the mode that sends observations as they are.
-func Full() Policy { return Policy{mode: full, epoch: "full"} }
+func Full() Policy { return Policy{mode: full, epoch: ClearEpoch} }
 
 // MetadataOnly returns the mode that sends hashes made with k.
 func MetadataOnly(k Key) (Policy, error) {
