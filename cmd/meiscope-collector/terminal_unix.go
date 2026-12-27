@@ -14,8 +14,9 @@ import (
 // hideInput switches off the display of what is typed when f is a terminal
 // and returns the function that switches it back on and drops the input nobody
 // has read: the next program at the terminal, usually the shell, would show it
-// and might run it. It returns nil when f is not a terminal.
-func hideInput(f *os.File) (restore func(), err error) {
+// and might run it. It returns nil when f is not a terminal; if it is one, first
+// is called before anything is changed.
+func hideInput(f *os.File, first func()) (restore func(), err error) {
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -30,6 +31,7 @@ func hideInput(f *os.File) (restore func(), err error) {
 	hidden := *old
 	hidden.Lflag &^= syscall.ECHO
 	hidden.Lflag |= syscall.ICANON | syscall.ISIG
+	first()
 	if err := setTermios(f, &hidden); err != nil {
 		return nil, err
 	}

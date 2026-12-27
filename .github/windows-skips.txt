@@ -46,7 +46,6 @@ internal/buffer TestUnreadableKeyIsNotLost # needs own keys
 
 # Windows does not allow what they do first.
 internal/identity TestSaveStaysInTheDirectoryItOpened # renames a directory that is open
-cmd/meiscope-collector TestEnrolRemovesTheTokenFile # the open file cannot be removed: it holds zeros
 
 # They need something that this job does not set up.
 internal/adapter/osquery TestFleetIntegration # needs Linux containers

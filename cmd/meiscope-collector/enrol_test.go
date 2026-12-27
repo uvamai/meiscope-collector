@@ -156,25 +156,16 @@ func TestEnrolRemovesTheTokenFile(t *testing.T) {
 	core := enroltest.NewCore(t)
 	dir := t.TempDir()
 	tokPath := filepath.Join(dir, "token")
-	const token = "mse1_gone\n"
-	if err := os.WriteFile(tokPath, []byte(token), 0o600); err != nil {
+	if err := os.WriteFile(tokPath, []byte("mse1_gone\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, errOut, err := runEnrol(t, enrolEnv(core, dir), "", "--token-file", tokPath)
-	if err != nil {
+	if err != nil || strings.Contains(errOut, "token file") {
 		t.Fatalf("%v (%s)", err, errOut)
 	}
-	b, err := os.ReadFile(tokPath) //nolint:gosec // a path of the test
-	if os.IsNotExist(err) {
-		return
-	}
-	if runtime.GOOS != "windows" {
+	if _, err := os.Lstat(tokPath); !os.IsNotExist(err) {
 		t.Fatalf("token file still there: %v", err)
 	}
-	if err != nil || !bytes.Equal(b, make([]byte, len(token))) || !strings.Contains(errOut, "could not wipe the token file") {
-		t.Fatalf("%v: %d bytes that are not all zero, or no warning: %s", err, len(b), errOut)
-	}
-	t.Skip("the open file cannot be removed: it holds zeros, and enrol says so")
 }
 
 func TestEnrolKeepsTokenFileWhenRefused(t *testing.T) {
