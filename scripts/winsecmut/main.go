@@ -30,9 +30,13 @@ var mutations = []struct {
 	{"every error of a flush is passed over", false, sy, tf, "			return nil\n		}\n	}\n	return err", "			return nil\n		}\n	}\n	return nil"},
 	{"the name in the state directory is not checked", false, sw, ts, "func (d *Dir) SyncName(name string) error {\n	if err := d.entry(name); err != nil {\n		return err\n	}\n", "func (d *Dir) SyncName(name string) error {\n"},
 	{"all delivered segments are tried", false, st, tb, "failed = true", "failed = false"},
+	{"a drive without rights is accepted", false, dw, td, "_, err = OpenRoot(there, ServiceWrites)", "err = nil"},
+	{"the disk cannot be detached", true, dw, td, "diskpart(choose, \"detach vdisk\")", "diskpart(choose, \"no such command\")"},
 }
 
 const (
+	dw = "internal/winsec/directory_windows_test.go"
+	td = "-run=TestADriveWithoutRights ./internal/winsec"
 	pw = "internal/buffer/private_windows.go"
 	st = "internal/buffer/stream.go"
 	sy = "internal/fsutil/sync_windows.go"
