@@ -13,7 +13,7 @@ import (
 var ErrDenied = errors.New("target refused: on the collector's deny list")
 
 // Deny is the collector's internal deny list: single addresses and CIDR
-// blocks the customer lists on the collector itself, never contacted whatever
+// blocks the customer lists on the collector itself, never scanned whatever
 // a scope or allow list says. It is checked at connect time, against the
 // address name resolution produced, and again at dial time.
 type Deny struct {

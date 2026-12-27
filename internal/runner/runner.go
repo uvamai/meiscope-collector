@@ -96,8 +96,8 @@ type Report struct {
 func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Observation)) (Report, error) {
 	jobs, denied := Plan(sc)
 	rep := Report{Planned: len(jobs), Denied: len(denied), Outcomes: map[string]int{}, DryRun: sc.Policy.DryRun}
-	for _, t := range denied {
-		r.o.Logger.InfoContext(ctx, "target on the deny list, not probed", "scope", sc.ID, "host", t.Host, "port", t.Port)
+	if len(denied) > 0 {
+		r.o.Logger.InfoContext(ctx, "targets on the deny list, not probed", "scope", sc.ID, "count", len(denied))
 	}
 	if sc.Policy.DryRun {
 		for _, j := range jobs {

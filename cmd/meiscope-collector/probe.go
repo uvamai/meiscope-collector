@@ -409,7 +409,7 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 }
 
 // loadInternalDeny reads MEISCOPE_INTERNAL_DENY: addresses and CIDR blocks
-// the customer lists on the collector, never contacted whatever a scope says.
+// the customer lists on the collector, never scanned whatever a scope says.
 // An unreadable line is an error: the collector then refuses to scan at all
 // rather than silently drop an exclusion.
 func loadInternalDeny(getenv func(string) string) (*probe.Deny, error) {

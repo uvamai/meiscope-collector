@@ -72,6 +72,8 @@ This file is renamed to the version at its release.
 - A release has a Windows file only when the file is signed. Signing is not set
   up yet, so this release has no Windows program.
 - A new setting `MEISCOPE_INTERNAL_DENY` lists addresses and blocks the
-  collector never contacts, whatever a signed scope says, checked for every
-  scan; an unreadable line stops all scanning (docs/install.md). The probe also
-  refuses more reserved address ranges (docs/probe.md).
+  collector never scans, whatever a signed scope says, checked for every
+  scan; an unreadable line stops all scanning but not the renewal of the
+  certificate, and `GET /status` shows `"blocked": "deny_line"`
+  (docs/install.md). The probe also refuses more reserved address ranges
+  (docs/probe.md).

@@ -276,16 +276,16 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer callers that are not on loopback |
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
 | `MEISCOPE_SCOPE_FILE`, `MEISCOPE_SCOPE_KEYS` | none | **must not be set** on an enrolled collector (configuration error) |
-| `MEISCOPE_INTERNAL_DENY` | none | addresses and blocks the collector never contacts, whatever a signed scope says ("A local deny list" below) |
+| `MEISCOPE_INTERNAL_DENY` | none | addresses and blocks the collector never scans, whatever a signed scope says ("A local deny list" below) |
 
 ### A local deny list
 
 `MEISCOPE_INTERNAL_DENY` lists addresses and blocks the collector never
-contacts, on top of the link-local and cloud metadata addresses it always
-refuses. It applies to every scan, against the address each name resolves to
-and the one actually dialled, and wins over a signed scope. Any IPv4 or IPv6
-address is allowed in it, public ones too; a block is written as a CIDR such
-as `10.20.9.0/28`. The entries are separated by commas:
+scans, on top of the link-local, cloud metadata and reserved addresses it
+always refuses. It applies to every scan, against the address each name
+resolves to and the one actually dialled, and wins over a signed scope. Any
+IPv4 or IPv6 address is allowed in it, public ones too; a block is written as
+a CIDR such as `10.20.9.0/28`. The entries are separated by commas:
 
 ```
 MEISCOPE_INTERNAL_DENY='10.20.7.14,10.20.9.0/28,2001:db8:5::/48'
@@ -298,8 +298,10 @@ is read when the collector starts; change it and restart the collector.
 
 An empty or missing setting means no extra rule. A line the collector cannot
 read — one entry that is not an address or a block, for example — stops all
-scanning: nothing is contacted, and the log names the line that is the
-problem.
+scanning, but not the renewal of the certificate or the fetching of scopes;
+`GET /status` then shows `"blocked": "deny_line"`. The log says the deny line
+is the problem and which entry number is bad, also in metadata-only mode,
+never the entry's content. The scan commands still stop with the error.
 
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
@@ -489,6 +491,9 @@ nothing rather than send host names; the log says what it found. The certificate
 is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
 `ct-baseline` and `receiver run` then stop with the same message. The service
 looks once, at its start: restart it after a change.
+`deny_line` means that `MEISCOPE_INTERNAL_DENY` cannot be read: every scan is
+refused as a whole, but the certificate is still renewed and scopes are still
+fetched (docs/probe.md, "A local deny list").
 
 `probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
 core refuses the collector, see `certificate.state`; a paused collector

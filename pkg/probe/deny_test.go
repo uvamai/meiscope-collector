@@ -89,6 +89,39 @@ func TestDenyCheckedAtDialGuard(t *testing.T) {
 	}
 }
 
+// TestDenyGuardRefusesARealDial: the guard is wired into the dialer itself, so
+// a real dial to a denied address on loopback is refused before any connection.
+func TestDenyGuardRefusesARealDial(t *testing.T) {
+	d, err := ParseDeny("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(Options{Deny: d})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var conns atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			_ = c.Close()
+		}
+	}()
+	dialer := net.Dialer{ControlContext: p.dialGuard(netip.MustParseAddr("127.0.0.1"))}
+	if _, err := dialer.DialContext(context.Background(), "tcp", ln.Addr().String()); !errors.Is(err, ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+	if conns.Load() != 0 {
+		t.Fatalf("%d connections to a denied address", conns.Load())
+	}
+}
+
 // TestDenyChecksEveryResolvedAddress: a name with several addresses is
 // refused if any one of them is on the deny list, and none is contacted,
 // whatever the order of the addresses.

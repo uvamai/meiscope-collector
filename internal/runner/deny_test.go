@@ -1,12 +1,16 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/uvamai/meiscope-collector/internal/scope"
+	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
@@ -49,6 +53,32 @@ func TestScopeDenyParsesMappedCIDRAsIPv4(t *testing.T) {
 	jobs, denied := Plan(sc)
 	if len(denied) != 1 || len(jobs) != 0 {
 		t.Fatalf("jobs %d, denied %d: a target in ::ffff:10.1.2.0/120 must be denied", len(jobs), len(denied))
+	}
+}
+
+// TestDenyLogsOneSummaryLinePerRun: a run with several refused targets logs
+// one line with the count, not one line per target.
+func TestDenyLogsOneSummaryLinePerRun(t *testing.T) {
+	sc := testScope(
+		scope.Target{Host: "10.0.0.1", Port: 443},
+		scope.Target{Host: "10.0.0.2", Port: 443},
+		scope.Target{Host: "10.0.0.3", Port: 443},
+	)
+	sc.Policy.Deny = []string{"10.0.0.0/8"}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	rep, err := New(Options{Logger: log}).Run(context.Background(), sc, func(submit.Observation) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Denied != 3 {
+		t.Fatalf("denied %d, want 3", rep.Denied)
+	}
+	if n := strings.Count(buf.String(), "targets on the deny list, not probed"); n != 1 {
+		t.Fatalf("%d deny summary lines, want 1:\n%s", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), "count=3") {
+		t.Fatalf("the summary does not give the count: %s", buf.String())
 	}
 }
 
