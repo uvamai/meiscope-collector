@@ -284,7 +284,8 @@ func same(f *os.File, root *os.Root) error {
 // it for reading and writing. It never opens what exists.
 //
 // What an administrator makes gets our access list. What the service makes
-// gets the same one from the directory. In both cases the open file is looked
+// gets the same one from the directory: Windows lets only somebody who may
+// change rights give a new file rights of its own. In both cases the open file is looked
 // at before anything is written to it; one that is not right is removed.
 func Create(root *os.Root, name string, r Rule) (*os.File, error) {
 	full := filepath.Join(root.Name(), name)

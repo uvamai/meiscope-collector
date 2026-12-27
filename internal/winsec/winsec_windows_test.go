@@ -332,7 +332,7 @@ func TestAFolderMadeInAdvanceIsRefused(t *testing.T) {
 	plain := filepath.Join(dir, "plain")
 	mkdir(t, plain, "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)")
 	mkdir(t, filepath.Join(plain, "state"), strings.Replace(sddl(administratorsSID, wanted(ServiceWrites, true, service)), "D:P", "D:", 1))
-	refused(t, "not protected", MakeDir(filepath.Join(plain, "state"), ServiceWrites), "not the one that the collector sets")
+	refused(t, "not protected", MakeDir(filepath.Join(plain, "state"), ServiceWrites), "can get more from the directory above")
 	file(t, filepath.Join(dir, "file"), "")
 	if err := MakeDir(filepath.Join(dir, "file"), ServiceWrites); err == nil {
 		t.Error("a file was taken for a directory")
@@ -551,6 +551,17 @@ func asService(t *testing.T, dir, name string, j job) []string {
 		}
 		if time.Now().After(end) {
 			t.Fatal("the service did not end")
+		}
+	}
+	// The service has stopped a moment before its process ends, and until then
+	// the program cannot be removed.
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		err := os.Remove(exe) //nolint:gosec // as above
+		if err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
 		}
 	}
 	b, err = os.ReadFile(out) //nolint:gosec // a path of the test
