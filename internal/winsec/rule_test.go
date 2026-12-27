@@ -170,6 +170,48 @@ func TestJudgeUser(t *testing.T) {
 	}
 }
 
+// TestKindOf: whose directory it is, tried in this order.
+func TestKindOf(t *testing.T) {
+	const other = personSID + "7"
+	of := func(owner string, list ...entry) object {
+		return object{disk: true, dir: true, links: 1, owner: owner, hasList: true, list: append([]entry{
+			{flags: inheritToAll, mask: fullAccess, sid: systemSID}, {flags: inheritToAll, mask: fullAccess, sid: administratorsSID},
+		}, list...)}
+	}
+	all := func(sid string) entry { return entry{flags: inheritToAll, mask: fullAccess, sid: sid} }
+	mine := of(personSID, all(personSID))
+	link, file := mine, mine
+	link.reparse, file.dir = true, false
+	for name, c := range map[string]struct {
+		o    object
+		user string
+		own  bool
+		want kind
+		no   string // the refusal
+	}{
+		"set up by an administrator":        {made(ServiceReads, true), personSID, true, setupKind, ""},
+		"nobody else has a right":           {of(systemSID), personSID, true, setupKind, ""},
+		"state":                             {made(ServiceWrites, true), personSID, true, stateKind, ""},
+		"state, for the service":            {made(ServiceWrites, true), ServiceSID, true, stateKind, ""},
+		"state, installed":                  {made(ServiceWrites, true), ServiceSID, false, stateKind, ""},
+		"of the user":                       {mine, personSID, true, ownKind, ""},
+		"of the user, administrators own":   {of(administratorsSID, all(personSID)), personSID, true, ownKind, ""},
+		"of the user, installed":            {mine, personSID, false, 0, "owner is " + personSID},
+		"of the service, which runs":        {of(ServiceSID, all(ServiceSID)), ServiceSID, true, 0, ServiceSID},
+		"of another person":                 {of(other, all(other)), personSID, true, 0, "owner is " + other},
+		"another person may read":           {of(personSID, all(personSID), entry{flags: inheritToAll, mask: 1, sid: other}), personSID, true, 0, "as one of the user"},
+		"the service may read, of the user": {of(personSID, all(personSID), entry{flags: inheritToAll, mask: readExecute, sid: ServiceSID}), personSID, true, 0, ServiceSID},
+		"who makes a file gets all rights":  {of(personSID, all(personSID), entry{flags: inheritToAll | inheritOnly, mask: fullAccess, sid: "S-1-3-0"}), personSID, true, 0, "S-1-3-0"},
+		"link":                              {link, personSID, true, 0, "a link"},
+		"file":                              {file, personSID, true, 0, "not a directory"},
+	} {
+		got, err := c.o.kindOf(ServiceSID, c.user, c.own)
+		if c.no == "" && (err != nil || got != c.want) || c.no != "" && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.no)) {
+			t.Errorf("%s: kind %d, %v", name, got, err)
+		}
+	}
+}
+
 func TestExact(t *testing.T) {
 	for name, change := range map[string]func(*object){
 		"inherits from above":                  func(o *object) { o.protected = false },

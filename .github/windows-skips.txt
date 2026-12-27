@@ -58,22 +58,22 @@ internal/egress TestSquidProxy # needs a Linux container
 
 # Test files that a build constraint leaves out. None of their tests runs on
 # Windows; skipcheck prints how many there are.
-cmd/meiscope-collector enrol_handover_unix_test.go # handing files over to another POSIX user
+cmd/meiscope-collector enrol_handover_unix_test.go # handing files over to another POSIX user, modes; Windows: enrol_windows_test.go
 cmd/meiscope-collector terminal_linux_test.go # a pseudo-terminal of Linux
 cmd/meiscope-collector tokenfile_fifo_test.go # named pipes in the file system
-cmd/meiscope-collector tokenfile_unix_test.go # POSIX owners, symbolic links, removing the open token file
-cmd/meiscope-collector vault_unix_test.go # POSIX modes and owners
+cmd/meiscope-collector tokenfile_unix_test.go # POSIX owners, symbolic links, removing the open token file; Windows: tokenfile_windows_test.go
+cmd/meiscope-collector vault_unix_test.go # POSIX modes and owners; Windows: vault_windows_test.go
 internal/buffer fulldisk_unix_test.go # small file systems that are really full
-internal/credential shared_unix_test.go # POSIX owners and links, several writers at once
+internal/credential shared_unix_test.go # POSIX owners and links; Windows: file_windows_test.go
 internal/enrol fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil/fulldisk fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil freespace_unix_test.go # statfs of POSIX
-internal/identity exists_unix_test.go # POSIX modes
+internal/identity exists_unix_test.go # POSIX modes; administrators see every directory on Windows
 internal/identity export_unix_test.go # helper of the other files, no test
-internal/identity handover_unix_test.go # handing files over to another POSIX user
-internal/identity owner_unix_test.go # POSIX modes and owners, directories that are replaced
-internal/identity reload_unix_test.go # replaces files while they are read
-internal/statedir file_unix_test.go # POSIX owners and links, files that are replaced while they are read
-internal/statedir race_unix_test.go # POSIX users, files that are replaced while they are read
-internal/statedir unix_test.go # POSIX owners, modes and links, locks that are removed
-internal/vault source_unix_test.go # named pipes, POSIX modes and owners
+internal/identity handover_unix_test.go # handing files over to another POSIX user; Windows: identity_windows_test.go
+internal/identity owner_unix_test.go # POSIX modes and owners, and an open directory that is moved, which Windows refuses; Windows: identity_windows_test.go
+internal/identity reload_unix_test.go # named pipes in the file system; Windows: TestReloadDuringARenewal in reload_test.go
+internal/statedir file_unix_test.go # POSIX owners, links and change times; Windows: windows_test.go
+internal/statedir race_unix_test.go # POSIX users and change times; Windows: TestTheServicePutsThingsInTheWay
+internal/statedir unix_test.go # POSIX owners, modes and links; Windows: windows_test.go
+internal/vault source_unix_test.go # named pipes, POSIX modes and owners; Windows: source_windows_test.go

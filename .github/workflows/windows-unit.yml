@@ -47,5 +47,9 @@ jobs:
         run: go vet "-tags=${{ matrix.tags }}" ./...
       - name: unit tests
         run: go run ./scripts/skipcheck -list .github/windows-skips.txt -- -count=1 "-tags=${{ matrix.tags }}" ./...
+      - name: the installed program uses no directory of a user
+        if: ${{ !cancelled() }} # also when a unit test failed
+        run: go test -count=1 -tags msi -run TestADirectoryOfTheUser ./internal/winsec
       - name: what this version of Windows allows
-        run: go test -count=1 -v -run 'TestASecondName|TestAnOpenDirectoryBecomes' "-tags=${{ matrix.tags }}" ./internal/winsec
+        if: ${{ !cancelled() }}
+        run: go test -count=1 -v -run 'TestASecondName|TestAnOpenDirectoryBecomes|TestAHandleOfAJunction' "-tags=${{ matrix.tags }}" ./internal/winsec

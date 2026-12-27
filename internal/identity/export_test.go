@@ -15,11 +15,11 @@ import (
 // parallel.
 func OnRename(after func(root *os.Root, name string)) (restore func()) {
 	prev := renameIn
-	renameIn = func(root *os.Root, oldname, newname string) error {
-		if err := prev(root, oldname, newname); err != nil {
+	renameIn = func(s stateFiles, oldname, newname string) error {
+		if err := prev(s, oldname, newname); err != nil {
 			return err
 		}
-		after(root, newname)
+		after(s.root, newname)
 		return nil
 	}
 	return func() { renameIn = prev }
@@ -31,7 +31,7 @@ func OnRename(after func(root *os.Root, name string)) (restore func()) {
 // parallel.
 func FailRename(fail func(root *os.Root, tmp string) error) (restore func()) {
 	prev := renameIn
-	renameIn = func(root *os.Root, oldname, _ string) error { return fail(root, oldname) }
+	renameIn = func(s stateFiles, oldname, _ string) error { return fail(s.root, oldname) }
 	return func() { renameIn = prev }
 }
 
@@ -60,6 +60,14 @@ func OnOpen(f func(root *os.Root)) (restore func()) {
 		f(root)
 	}
 	return func() { opened = prev }
+}
+
+// OnRead has Load call f with the name of each file before it reads it, until
+// the returned function is called. Tests that use it must not run in parallel.
+func OnRead(f func(name string)) (restore func()) {
+	prev := reading
+	reading = f
+	return func() { reading = prev }
 }
 
 // WriteFiles writes the identity files into dir as Save and Replace do, with

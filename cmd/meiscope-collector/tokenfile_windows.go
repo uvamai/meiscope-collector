@@ -20,6 +20,9 @@ type tokenFile struct {
 // system can change, or that others can read. A refused file stays as it is.
 func openTokenFile(path string) (*tokenFile, error) {
 	f, err := winsec.OpenPrivate(path)
+	if errors.Is(err, winsec.ErrPlace) {
+		return nil, fmt.Errorf("--token-file %w: copy it to a folder of your own on this machine, or give the code with --token-file - (standard input)", err)
+	}
 	if errors.Is(err, winsec.ErrRefused) {
 		return nil, fmt.Errorf("--token-file %w: the code in it may be exposed, so ask for a new one and give it with --token-file - (standard input)", err)
 	}
