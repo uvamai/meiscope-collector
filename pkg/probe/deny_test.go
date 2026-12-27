@@ -205,6 +205,41 @@ func TestDenyParsesMappedCIDRAsIPv4(t *testing.T) {
 	}
 }
 
+// TestClassifyAddrSharedAddressSpaceEdges: 100.64.0.0/10 is always refused, at
+// its first and last address, and the neighbours just outside it are not.
+func TestClassifyAddrSharedAddressSpaceEdges(t *testing.T) {
+	for _, a := range []string{
+		"100.64.0.0",         // first of 100.64.0.0/10
+		"100.127.255.255",    // last of 100.64.0.0/10
+		"64:ff9b::6440:0",    // NAT64 of 100.64.0.0
+		"64:ff9b::647f:ffff", // NAT64 of 100.127.255.255
+	} {
+		if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); !forbidden {
+			t.Errorf("%s not refused", a)
+		}
+	}
+	for _, a := range []string{"100.63.255.255", "100.128.0.0"} {
+		if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); forbidden {
+			t.Errorf("%s refused though it is outside 100.64.0.0/10", a)
+		}
+	}
+}
+
+// TestClassifyAddrNAT64Embedded: a NAT64 address is refused when its embedded
+// IPv4 address is loopback or in an always-refused range, not only when it is
+// private.
+func TestClassifyAddrNAT64Embedded(t *testing.T) {
+	for _, a := range []string{
+		"64:ff9b::7f00:1",    // NAT64 of 127.0.0.1 (loopback)
+		"64:ff9b::a9fe:a9fe", // NAT64 of 169.254.169.254 (link-local)
+		"64:ff9b::6440:1",    // NAT64 of 100.64.0.1
+	} {
+		if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); !forbidden {
+			t.Errorf("%s not refused", a)
+		}
+	}
+}
+
 // TestDenyChecksEmbeddedIPv4: IPv4-mapped and NAT64 forms are checked by the
 // IPv4 address they carry, so they cannot get around an IPv4 deny entry.
 func TestDenyChecksEmbeddedIPv4(t *testing.T) {

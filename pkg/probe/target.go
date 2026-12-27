@@ -43,16 +43,18 @@ func forbiddenPrefixes() []netip.Prefix {
 		netip.MustParsePrefix("fd00:ec2::/32"),      // AWS Nitro reserved IPv6, incl. IMDS fd00:ec2::254
 		netip.MustParsePrefix("fd20:ce::254/128"),   // GCP metadata over IPv6
 
-		// Reserved ranges that are never probed: IETF protocol assignments,
-		// benchmarking, class E, and the deprecated or special IPv6 ranges.
-		netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
-		netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
-		netip.MustParsePrefix("240.0.0.0/4"),    // class E, reserved
-		netip.MustParsePrefix("fec0::/10"),      // site-local, deprecated
-		netip.MustParsePrefix("2002::/16"),      // 6to4
-		netip.MustParsePrefix("2001::/32"),      // Teredo and other special purposes
-		netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 well-known prefix
-		netip.MustParsePrefix("::/96"),          // IPv4-compatible IPv6, deprecated
+		// Reserved ranges that are never probed: shared address space, IETF
+		// protocol assignments, benchmarking, class E, and the deprecated or
+		// special IPv6 ranges.
+		netip.MustParsePrefix("100.64.0.0/10"),   // shared address space, carrier-grade NAT (RFC 6598)
+		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+		netip.MustParsePrefix("240.0.0.0/4"),     // class E, reserved
+		netip.MustParsePrefix("fec0::/10"),       // site-local, deprecated
+		netip.MustParsePrefix("2002::/16"),       // 6to4
+		netip.MustParsePrefix("2001::/32"),       // Teredo
+		netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix (RFC 8215)
+		netip.MustParsePrefix("::/96"),           // IPv4-compatible IPv6, deprecated
 	}
 }
 
@@ -70,15 +72,15 @@ func metadataHostnames() []string {
 
 // ClassifyAddr reports the class of addr and whether it is forbidden.
 // IPv4-mapped IPv6 and NAT64 (64:ff9b::/96) forms are judged by the
-// embedded IPv4 address: a NAT64 address whose IPv4 address is private or
-// always refused is itself refused.
+// embedded IPv4 address: a NAT64 address whose IPv4 address is private,
+// loopback, or always refused is itself refused.
 func ClassifyAddr(addr netip.Addr) (class string, forbidden bool) {
 	addr = addr.WithZone("").Unmap()
 	if addr.Is6() && nat64Prefix.Contains(addr) {
 		b := addr.As16()
 		embedded := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
 		c, f := ClassifyAddr(embedded)
-		if f || embedded.IsPrivate() {
+		if f || embedded.IsPrivate() || embedded.IsLoopback() {
 			return "forbidden", true
 		}
 		return c, false
@@ -94,7 +96,7 @@ func ClassifyAddr(addr netip.Addr) (class string, forbidden bool) {
 		}
 	}
 	switch {
-	case addr.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr):
+	case addr.IsPrivate():
 		return ClassPrivate, false
 	default:
 		return ClassPublic, false
