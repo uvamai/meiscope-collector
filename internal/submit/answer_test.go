@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -26,7 +27,7 @@ func answering(t *testing.T, status int, body string, opts ...submit.Option) *su
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	cl, err := submit.New(srv.URL, srv.Client(), append([]submit.Option{submit.WithRetry(retry.Policy{})}, opts...)...)
+	cl, err := submit.New(srv.URL, srv.Client(), privacy.Full(), append([]submit.Option{submit.WithRetry(retry.Policy{})}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

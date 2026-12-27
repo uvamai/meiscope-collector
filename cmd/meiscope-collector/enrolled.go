@@ -275,7 +275,10 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	hc := egress.Client(&answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
 		rt.noteCoreAnswer(ctx, gen, status)
 	}}, time.Minute)
-	sub, err := submit.New(store.CoreURL(), hc, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log))
+	// Until the mode is read nothing is sent; renewal, scopes and owned domains
+	// do not pass the gate.
+	mode := modeSource(func() privacy.Policy { return rt.currentMode() })
+	sub, err := submit.New(store.CoreURL(), hc, mode, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log))
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +322,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}, keys, schedTracker, log)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
-	send := submitTo(sub, log)
+	send := submitTo(mode, sub, log)
 	rt.sched.submit = func(ctx context.Context, obs []submit.Observation) error {
 		// A refused collector sends nothing: what the cancelled run gathered
 		// under scopes the core has withdrawn is discarded.
@@ -347,7 +350,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 			return nil, err
 		}
 		rt.ctPoll = func(ctx context.Context) error {
-			return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, "", io.Discard, log)
+			return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, "", io.Discard, log)
 		}
 	}
 	return rt, nil

@@ -62,7 +62,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if cfg.CoreURL == "" && len(ctCfg.Domains) == 0 {
 		return errors.New("no owned domains: set MEISCOPE_CORE_URL to read them from the core, or MEISCOPE_CT_DOMAINS for a dry run")
 	}
-	held, release, err := holdMode(ctx, getenv)
+	policy, held, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
@@ -75,6 +75,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if err != nil {
 		return err
 	}
+	mode := inMode(policy)
 	var sub *submit.Client
 	var store *identity.Store // the identity the core client presents; nil: none
 	if cfg.CoreURL != "" {
@@ -91,7 +92,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 			coreHC = deps.core
 			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots"))
 		}
-		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
+		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
 		if err != nil {
 			return err
 		}
@@ -102,7 +103,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written out, not submitted, and CT progress is not saved")
 	}
 	poll := func(ctx context.Context) error {
-		return pollOnce(ctx, poller, st, ctCfg.StateFile, sub, *out, stdout, log)
+		return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, *out, stdout, log)
 	}
 	for {
 		reloadExpired(store, deps.clk, log)
@@ -158,7 +159,7 @@ func ctLoop(ctx context.Context, clk clock.Clock, every time.Duration, poll func
 	}
 }
 
-func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
+func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, mode modeSource, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
 	if sub != nil {
 		ds, err := ownedDomains(ctx, sub, log)
 		if err != nil {
@@ -180,6 +181,10 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 	}
 	if sub == nil {
 		return ctDryRun(obs, out, stdout)
+	}
+	obs, err := mode.apply(ctx, obs, log)
+	if err != nil {
+		return err
 	}
 	if len(obs) > 0 {
 		res, err := sub.Submit(ctx, obs)
@@ -272,7 +277,7 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	_, release, err := holdMode(ctx, getenv)
+	_, _, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}

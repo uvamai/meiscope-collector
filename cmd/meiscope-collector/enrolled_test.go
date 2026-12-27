@@ -204,6 +204,7 @@ func TestEnrolledCTPollUsesMTLS(t *testing.T) {
 	f.env["MEISCOPE_CT_CRTSH_FALLBACK"] = "false"
 	f.core.Submit.SetDomains("owned.example")
 	rt := f.runtime(t, platform.Config{})
+	rt.loadMode(context.Background()) // as run does when it has the lock
 	if err := rt.pollCT(context.Background()); err != nil {
 		t.Fatal(err)
 	}

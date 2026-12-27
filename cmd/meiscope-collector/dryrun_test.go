@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -79,7 +80,7 @@ func TestAdapterDryRunPassesThePrivateKeyGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := adapterCycle(context.Background(), adapter.Env{Log: quietLog()}, nil, nil, nil, nil, nil, &out, quietLog()); err != nil || out.Len() != 0 {
+	if err := adapterCycle(context.Background(), adapter.Env{Log: quietLog()}, nil, nil, inMode(privacy.Full()), nil, nil, nil, &out, quietLog()); err != nil || out.Len() != 0 {
 		t.Fatalf("empty cycle: err %v, wrote %q", err, out.String())
 	}
 	if err := writeDryRun(&out, sink.obs, "  "); err != nil {
@@ -143,7 +144,7 @@ func TestCTDryRunPassesThePrivateKeyGuard(t *testing.T) {
 func TestProbeDryRunPassesThePrivateKeyGuard(t *testing.T) {
 	f := newProbeFixture(t)
 	var out bytes.Buffer
-	s, err := newProbeSchedule(f.env(nil), nil, &out, quietLog())
+	s, err := newProbeSchedule(f.env(nil), inMode(privacy.Full()), nil, &out, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}

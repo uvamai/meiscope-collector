@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/egress"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
@@ -90,7 +91,7 @@ func TestCoreConnectionVerifiesTLS(t *testing.T) {
 		{"default transport, TLS 1.1", legacy, defaultClient(), "protocol version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := submit.New(tc.url, tc.hc, submit.WithRetry(retry.Policy{}))
+			c, err := submit.New(tc.url, tc.hc, privacy.Full(), submit.WithRetry(retry.Policy{}))
 			if err != nil {
 				t.Fatal(err)
 			}

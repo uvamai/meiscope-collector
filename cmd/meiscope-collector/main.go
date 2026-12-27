@@ -153,7 +153,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	// /healthz so that a service started before "enrol" does not crash-loop.
 	// With one, the schedule is a dry run unless MEISCOPE_CORE_URL is set;
 	// submitting without an identity is for development builds only.
-	var sub *submit.Client
+	submits := false
 	switch {
 	case getenv(envScopeFile) == "":
 		log.Warn("this collector is not enrolled (no identity in " + dir + "): nothing is collected or sent; run \"meiscope-collector enrol\" (docs/install.md)")
@@ -162,16 +162,23 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		return errNotEnrolled(dir)
 	default:
 		log.Warn(unenrolledWarning(dir, "the system roots"))
-		if sub, err = submit.New(cfg.CoreURL, nil, submit.WithLogger(log)); err != nil {
-			return err
-		}
+		submits = true
 	}
+	var form modeSource
 	if getenv(envScopeFile) != "" { // without one nothing is collected
-		if _, err := modeToCollect(ctx, getenv, false); err != nil {
+		policy, err := modeToCollect(ctx, getenv, false)
+		if err != nil {
+			return err
+		}
+		form = inMode(policy)
+	}
+	var sub *submit.Client
+	if submits {
+		if sub, err = submit.New(cfg.CoreURL, nil, form, submit.WithLogger(log)); err != nil {
 			return err
 		}
 	}
-	sched, err := newProbeSchedule(getenv, sub, stdout, log)
+	sched, err := newProbeSchedule(getenv, form, sub, stdout, log)
 	if err != nil {
 		return err
 	}

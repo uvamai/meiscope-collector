@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -13,7 +14,7 @@ import (
 // in any observation field is not encoded, so nothing reaches the core.
 func TestSubmitRefusesPrivateKeyMaterial(t *testing.T) {
 	core := newCore(t)
-	cl, err := submit.New(core.URL, core.Client())
+	cl, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestSubmitRefusesPrivateKeyMaterialInByteFields(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			core := newCore(t)
-			cl, err := submit.New(core.URL, core.Client())
+			cl, err := submit.New(core.URL, core.Client(), privacy.Full())
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -94,6 +94,23 @@ func TestReadMark(t *testing.T) {
 	}
 }
 
+// TestReadMarkWithADamagedName: also a mark whose name is damaged at both ends
+// is not "none". identity.Load refuses the file, but not everything that
+// collects loads it.
+func TestReadMarkWithADamagedName(t *testing.T) {
+	s, add := marked(t, testpki.NewRoot(t, "core CA", time.Now()))
+	good := markOf(markJSON)
+	for _, text := range []string{
+		strings.ReplaceAll(good, "METADATA", "MXTADATA"),
+		good + strings.ReplaceAll(good, "ONLY", "ONLX"),
+	} {
+		add(text)
+		if _, is, err := identity.ReadMark(s.Dir()); is || !errors.Is(err, identity.ErrMark) {
+			t.Errorf("%v, %v for %s", is, err, text)
+		}
+	}
+}
+
 // TestARenewalKeepsTheMark: whatever the mark is on the disk when the renewed
 // certificate is written, it stays, also when it was set or taken away after
 // this process had read the file.

@@ -214,9 +214,10 @@ func (c *coreSwitch) set(off bool) {
 
 // directSink submits straight to the core (no buffer configured).
 type directSink struct {
-	sub *submit.Client
-	sw  *coreSwitch
-	log *slog.Logger
+	mode modeSource
+	sub  *submit.Client
+	sw   *coreSwitch
+	log  *slog.Logger
 }
 
 // Enqueue submits obs. When the core has store and file observations
@@ -224,6 +225,10 @@ type directSink struct {
 // stays; while that is known, each call offers the core one of them, and the
 // rest only once the core takes that one.
 func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error {
+	obs, err := d.mode.apply(ctx, obs, d.log)
+	if err != nil {
+		return err
+	}
 	first, rest := obs, []submit.Observation(nil)
 	if local, others := submit.SplitLocalStore(obs); d.sw.off && len(local) > 0 {
 		others = append(others, local[0])
@@ -288,7 +293,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	held, release, err := holdMode(ctx, getenv)
+	policy, held, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
@@ -312,6 +317,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	env := adapter.Env{HTTP: hc, Creds: creds, Clock: deps.clk, Log: log, Features: feats}
 
+	mode := inMode(policy)
 	var sub *submit.Client
 	var buf *buffer.Buffer
 	var store *identity.Store // the identity the core client presents; nil: none
@@ -331,7 +337,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			coreHC = hc
 			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots and MEISCOPE_CA_BUNDLE"))
 		}
-		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
+		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
 		if err != nil {
 			return err
 		}
@@ -355,7 +361,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
 	for {
 		reloadExpired(store, deps.clk, log)
-		err := adapterCycle(ctx, env, instances, cursors, sub, buf, sw, stdout, log)
+		err := adapterCycle(ctx, env, instances, cursors, mode, sub, buf, sw, stdout, log)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {
 				continue // the same cycle again, with the renewed certificate
@@ -441,14 +447,14 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 // instance failing does not stop the others. Observations the core had
 // switched off are offered to it first, so that the instances can go on in the
 // same cycle once it takes them.
-func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
+func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, mode modeSource, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
 	var sink adapter.Sink
 	dry := &stdoutSink{}
 	switch {
 	case buf != nil:
 		sink = buf
 	case sub != nil:
-		sink = directSink{sub: sub, sw: sw, log: log}
+		sink = directSink{mode: mode, sub: sub, sw: sw, log: log}
 	default:
 		sink = dry
 	}

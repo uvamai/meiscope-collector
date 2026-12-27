@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -63,7 +64,7 @@ func TestWithheldIsOnlyTheCoresSwitch(t *testing.T) {
 func TestSubmitCountsWithheld(t *testing.T) {
 	core := contractCore(t)
 	core.SetLocalStore(false)
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	file := submit.Observation{
 		Target: submit.Target{Kind: submit.KindFile, Host: "app01.example.test", Path: "/opt/a.jks"}, Method: submit.MethodAdapter,
 		ObservedAt: t0, Outcome: submit.OutcomeReached,

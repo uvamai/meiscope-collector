@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
@@ -41,22 +42,23 @@ func takeMode(ctx context.Context, dir string, wait time.Duration) (*statedir.Lo
 }
 
 // holdMode is shareMode for a command that collects, and then looks at the mode
-// (modeToCollect): with an error nothing may be collected. release gives the lock
-// back. held is false on a host that is not enrolled: the command then must not
-// use an identity that appears later (enrolledCoreClient).
-func holdMode(ctx context.Context, getenv func(string) string) (held bool, release func(), err error) {
+// (modeToCollect): with an error nothing may be collected. policy is the mode,
+// and release gives the lock back. held is false on a host that is not enrolled:
+// the command then must not use an identity that appears later
+// (enrolledCoreClient).
+func holdMode(ctx context.Context, getenv func(string) string) (policy privacy.Policy, held bool, release func(), err error) {
 	l, enrolled, err := shareMode(ctx, stateDir(getenv), statedir.LockWait)
 	if errors.Is(err, statedir.ErrLocked) {
-		return false, nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
+		return privacy.Policy{}, false, nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
 	}
 	if err != nil {
-		return false, nil, err
+		return privacy.Policy{}, false, nil, err
 	}
-	if _, err := modeToCollect(ctx, getenv, enrolled); err != nil {
+	if policy, err = modeToCollect(ctx, getenv, enrolled); err != nil {
 		giveBack(l)
-		return false, nil, err
+		return privacy.Policy{}, false, nil, err
 	}
-	return l != nil, func() { giveBack(l) }, nil
+	return policy, l != nil, func() { giveBack(l) }, nil
 }
 
 func giveBack(l *statedir.Lock) {
@@ -127,10 +129,13 @@ func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
 const blockedByModeMessage = "nothing is scanned or polled; the certificate is still renewed and scopes are still fetched; restart the service when the cause is removed"
 
 // mayCollect reports whether the service has a mode to collect in.
-func (rt *enrolledRuntime) mayCollect() bool {
+func (rt *enrolledRuntime) mayCollect() bool { return rt.currentMode().Valid() }
+
+// currentMode is the modeSource of the service.
+func (rt *enrolledRuntime) currentMode() privacy.Policy {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return rt.policy.Valid()
+	return rt.policy
 }
 
 func (rt *enrolledRuntime) hasMode() bool {

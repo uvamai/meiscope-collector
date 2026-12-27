@@ -24,6 +24,7 @@ type Mark struct {
 
 const (
 	markType    = "MEISCOPE METADATA-ONLY MODE" // the PEM block
+	markWord    = "MEISCOPE"                    // in no other line of the file
 	markVersion = 1
 )
 
@@ -69,7 +70,7 @@ func markBlock(raw []byte) []byte {
 			names += 2 // at its begin and at its end
 		}
 	}
-	if bytes.Count(raw, []byte(markType)) != names {
+	if bytes.Count(raw, []byte(markWord)) != names {
 		out = append(out, pem.EncodeToMemory(&pem.Block{Type: markType})...)
 	}
 	return out

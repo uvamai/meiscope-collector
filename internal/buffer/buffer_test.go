@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -69,7 +70,7 @@ func newCore(t *testing.T) *submittest.Core {
 }
 
 func noRetry(core *submittest.Core, clk clock.Clock) *submit.Client {
-	c, _ := submit.New(core.URL, core.Client(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}))
+	c, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}))
 	return c
 }
 
@@ -376,7 +377,7 @@ func TestUnknownRejectionCode(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
-	sub, err := submit.New(core.URL, core.Client(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
 	if err != nil {
 		t.Fatal(err)
 	}

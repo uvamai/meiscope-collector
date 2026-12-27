@@ -15,6 +15,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -48,7 +49,7 @@ func overHTTP(t *testing.T, rejected []submit.Rejection) buffer.Submitter {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
-	cl, err := submit.New(srv.URL, srv.Client(), submit.WithRetry(retry.Policy{}))
+	cl, err := submit.New(srv.URL, srv.Client(), privacy.Full(), submit.WithRetry(retry.Policy{}))
 	if err != nil {
 		t.Fatal(err)
 	}

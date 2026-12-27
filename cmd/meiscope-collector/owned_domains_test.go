@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -24,7 +25,7 @@ func TestSkippedOwnedDomainsLogIsBounded(t *testing.T) {
 		domains = append(domains, strings.Repeat("x", 5000))
 	}
 	core.SetDomains(domains...)
-	sub, err := submit.New(core.URL, core.Client())
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}

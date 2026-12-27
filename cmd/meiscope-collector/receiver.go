@@ -31,7 +31,7 @@ func receiverCmd(ctx context.Context, args []string, stderr io.Writer, getenv fu
 		return err
 	}
 	rc.Log = log
-	_, release, err := holdMode(ctx, getenv)
+	_, _, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
