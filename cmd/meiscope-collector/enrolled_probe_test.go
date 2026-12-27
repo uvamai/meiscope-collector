@@ -249,7 +249,7 @@ func TestScheduleVerifiesEveryTickWithTheCurrentKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newSchedule(source, keys, tr, quietLog())
+	s := newSchedule(source, keys, tr, quietLog(), nil)
 	s.clk = clk
 	runs := newFakeRuns()
 	s.runFn = runs.run

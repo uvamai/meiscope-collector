@@ -19,6 +19,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/runner"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
 // Probe settings (development enrolment path, until D1b's GET /scopes):
@@ -27,9 +28,10 @@ import (
 // shape of the enrolment response ([{"key_id","public_key"}], base64 keys);
 // MEISCOPE_SCOPE_STATE_FILE remembers accepted scope versions.
 const (
-	envScopeFile  = "MEISCOPE_SCOPE_FILE"
-	envScopeKeys  = "MEISCOPE_SCOPE_KEYS"
-	envScopeState = "MEISCOPE_SCOPE_STATE_FILE"
+	envScopeFile    = "MEISCOPE_SCOPE_FILE"
+	envScopeKeys    = "MEISCOPE_SCOPE_KEYS"
+	envScopeState   = "MEISCOPE_SCOPE_STATE_FILE"
+	envInternalDeny = "MEISCOPE_INTERNAL_DENY"
 )
 
 // scheduleTick is how often the schedule reloads the scope file and starts
@@ -387,7 +389,11 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 	if getenv(envScopeState) == "" {
 		log.Warn(envScopeState + " is not set: accepted scope versions are not kept across restarts")
 	}
-	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log)
+	deny, err := loadInternalDeny(getenv)
+	if err != nil {
+		return nil, err
+	}
+	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log, deny)
 	if sub != nil {
 		s.submit = submitTo(mode, sub, log)
 	} else {
@@ -402,9 +408,21 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 	return s, nil
 }
 
+// loadInternalDeny reads MEISCOPE_INTERNAL_DENY: addresses and CIDR blocks
+// the customer lists on the collector, never contacted whatever a scope says.
+// An unreadable line is an error: the collector then refuses to scan at all
+// rather than silently drop an exclusion.
+func loadInternalDeny(getenv func(string) string) (*probe.Deny, error) {
+	d, err := probe.ParseDeny(getenv(envInternalDeny))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envInternalDeny, err)
+	}
+	return d, nil
+}
+
 // newSchedule is a schedule over source with the default runner.
-func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *scope.Tracker, log *slog.Logger) *probeSchedule {
-	r := runner.New(runner.Options{Logger: log})
+func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *scope.Tracker, log *slog.Logger, deny *probe.Deny) *probeSchedule {
+	r := runner.New(runner.Options{Logger: log, Deny: deny})
 	return &probeSchedule{
 		source: source, keys: keys, tracker: tr, clk: clock.System{}, log: log,
 		run: r, runFn: r.Run,

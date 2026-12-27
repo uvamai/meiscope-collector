@@ -1,0 +1,228 @@
+package probe
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestParseDeny(t *testing.T) {
+	d, err := ParseDeny("10.20.7.14,10.20.9.0/28,2001:db8:5::/48")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.String(); got != "10.20.7.14/32,10.20.9.0/28,2001:db8:5::/48" {
+		t.Fatalf("parsed %q", got)
+	}
+	// An IPv4-mapped entry is normalised to the IPv4 address it carries.
+	d, err = ParseDeny("::ffff:10.1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.String(); got != "10.1.2.3/32" {
+		t.Fatalf("mapped entry parsed as %q", got)
+	}
+	// Empty or blank: no extra rule.
+	for _, s := range []string{"", "   "} {
+		if d, err := ParseDeny(s); d != nil || err != nil {
+			t.Errorf("ParseDeny(%q) = %v, %v; want nil, nil", s, d, err)
+		}
+	}
+	// A value that is not an address or a block is an error.
+	for _, bad := range []string{
+		"example.test", "10.0.0.0/33", "a b", "10.0.0.0/8,,10.1.0.0/8",
+		"1.2.3.4-5", "[2001:db8::1]", "fe80::1%eth0", "*.example.test",
+		"10.0.0.0/8,not-an-address",
+	} {
+		if _, err := ParseDeny(bad); err == nil {
+			t.Errorf("ParseDeny(%q) accepted", bad)
+		}
+	}
+}
+
+// TestDenyRefusesResolvedAddressBeforeDial: a name that resolves to an
+// address on the deny list is refused before any connection, against the
+// address that would be dialled.
+func TestDenyRefusesResolvedAddressBeforeDial(t *testing.T) {
+	now := time.Now()
+	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
+	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
+	d, err := ParseDeny("127.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := New(Options{
+		Roots:    p.roots,
+		Now:      func() time.Time { return now },
+		Resolver: fakeResolver{"app.example.test": {netip.MustParseAddr("127.0.0.1")}},
+		Deny:     d,
+	})
+	if _, err := pr.Probe(context.Background(), Target{Host: "app.example.test", Port: srv.port(), SNI: "www.example.test"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+	// A literal address on the deny list is refused the same way.
+	if _, err := pr.Probe(context.Background(), Target{Host: "127.0.0.1", Port: srv.port()}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("literal: err = %v, want ErrDenied", err)
+	}
+	_ = srv.ln.Close()
+	srv.wg.Wait()
+	if srv.conns.Load() != 0 {
+		t.Fatalf("%d connections to a denied address", srv.conns.Load())
+	}
+}
+
+// TestDenyCheckedAtDialGuard: the deny list is re-checked at connect time, so
+// even a dial straight to a denied address is refused.
+func TestDenyCheckedAtDialGuard(t *testing.T) {
+	d, err := ParseDeny("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(Options{Deny: d})
+	loop := netip.MustParseAddr("127.0.0.1")
+	if err := p.dialGuard(loop)(context.Background(), "tcp", "127.0.0.1:80", nil); !errors.Is(err, ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+}
+
+// TestDenyChecksEveryResolvedAddress: a name with several addresses is
+// refused if any one of them is on the deny list, and none is contacted,
+// whatever the order of the addresses.
+func TestDenyChecksEveryResolvedAddress(t *testing.T) {
+	now := time.Now()
+	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
+	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
+	d, err := ParseDeny("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, answers := range map[string][]netip.Addr{
+		"denied-second.test": {netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("127.0.0.1")},
+		"denied-first.test":  {netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.1")},
+	} {
+		pr := New(Options{
+			Roots:    p.roots,
+			Now:      func() time.Time { return now },
+			Resolver: fakeResolver{name: answers},
+			Deny:     d,
+		})
+		if _, err := pr.Probe(context.Background(), Target{Host: name, Port: srv.port()}); !errors.Is(err, ErrDenied) {
+			t.Errorf("%s: err = %v, want ErrDenied", name, err)
+		}
+	}
+	_ = srv.ln.Close()
+	srv.wg.Wait()
+	if srv.conns.Load() != 0 {
+		t.Fatalf("%d connections to a name with a denied address", srv.conns.Load())
+	}
+}
+
+// TestDenyWinsOverAllowList: a target the allow list admits is still refused
+// when its address is on the deny list.
+func TestDenyWinsOverAllowList(t *testing.T) {
+	now := time.Now()
+	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
+	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
+	d, err := ParseDeny("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := ParseAllow("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := New(Options{
+		Roots:    p.roots,
+		Now:      func() time.Time { return now },
+		Resolver: fakeResolver{"app.example.test": {netip.MustParseAddr("127.0.0.1")}},
+		Deny:     d,
+		Allow:    allow,
+	})
+	if _, err := pr.Probe(context.Background(), Target{Host: "app.example.test", Port: srv.port()}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied (deny wins over the allow list)", err)
+	}
+	_ = srv.ln.Close()
+	srv.wg.Wait()
+	if srv.conns.Load() != 0 {
+		t.Fatalf("%d connections", srv.conns.Load())
+	}
+}
+
+// TestClassifyAddrNewRefusedRanges: the reserved ranges are always refused,
+// listed or behind a name.
+func TestClassifyAddrNewRefusedRanges(t *testing.T) {
+	for _, a := range []string{
+		"192.0.0.1",       // 192.0.0.0/24
+		"198.18.0.1",      // 198.18.0.0/15
+		"198.19.255.254",  // 198.18.0.0/15
+		"240.0.0.1",       // 240.0.0.0/4
+		"255.255.255.0",   // 240.0.0.0/4
+		"fec0::1",         // fec0::/10
+		"2002:1234::1",    // 2002::/16
+		"2001::1",         // 2001::/32 (Teredo)
+		"64:ff9b:1::1",    // 64:ff9b:1::/48
+		"::192.0.2.1",     // ::/96
+		"64:ff9b::a00:1",  // NAT64 of 10.0.0.1 (private)
+		"64:ff9b::c0a8:1", // NAT64 of 192.168.0.1 (private)
+		"64:ff9b::ac10:1", // NAT64 of 172.16.0.1 (private)
+	} {
+		if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); !forbidden {
+			t.Errorf("%s not refused", a)
+		}
+	}
+	// A NAT64 address of a public address is still public, not refused.
+	if c, forbidden := ClassifyAddr(netip.MustParseAddr("64:ff9b::808:808")); c != ClassPublic || forbidden {
+		t.Errorf("64:ff9b::808:808: class %s forbidden %v, want public, false", c, forbidden)
+	}
+}
+
+// TestDenyChecksEmbeddedIPv4: IPv4-mapped and NAT64 forms are checked by the
+// IPv4 address they carry, so they cannot get around an IPv4 deny entry.
+func TestDenyChecksEmbeddedIPv4(t *testing.T) {
+	d, err := ParseDeny("10.1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"::ffff:10.1.2.3", "64:ff9b::a01:203"} {
+		if !d.contains(netip.MustParseAddr(a)) {
+			t.Errorf("%s not denied", a)
+		}
+	}
+}
+
+// TestDenyRefusalIsNotAnObservation: a denied address never becomes an
+// observation, and a name resolving to one of the new refused ranges is
+// refused before any connection.
+func TestDenyRefusalIsNotAnObservation(t *testing.T) {
+	if got := Outcome(ErrDenied); got != "" {
+		t.Fatalf("Outcome(ErrDenied) = %q, want no outcome", got)
+	}
+
+	var dials atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			_ = c.Close()
+		}
+	}()
+	pr := New(Options{Resolver: fakeResolver{"v4compat.test": {netip.MustParseAddr("192.0.0.1")}}})
+	if _, err := pr.Probe(context.Background(), Target{Host: "v4compat.test", Port: ln.Addr().(*net.TCPAddr).Port}); !errors.Is(err, ErrForbiddenTarget) {
+		t.Fatalf("err = %v, want ErrForbiddenTarget", err)
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("%d connections to a refused range", dials.Load())
+	}
+}

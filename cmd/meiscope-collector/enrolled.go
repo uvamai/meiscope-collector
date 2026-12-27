@@ -314,12 +314,16 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if err != nil {
 		return nil, err
 	}
+	deny, err := loadInternalDeny(getenv)
+	if err != nil {
+		return nil, err
+	}
 	rt.sched = newSchedule(func() ([]scope.Signed, error) {
 		if !rt.mayCollect() {
 			return nil, nil
 		}
 		return rt.scopes.Signed(), nil
-	}, keys, schedTracker, log)
+	}, keys, schedTracker, log, deny)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
 	send := submitTo(mode, sub, log)

@@ -32,6 +32,7 @@ type Options struct {
 	Roots    *x509.CertPool // default the system roots
 	Logger   *slog.Logger   // default slog.Default()
 	Workers  int            // default DefaultWorkers
+	Deny     *probe.Deny    // internal deny list (MEISCOPE_INTERNAL_DENY)
 }
 
 // Runner probes the targets of verified scopes. Pause stops every scope's
@@ -227,6 +228,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			Now:      r.o.Clock.Now,
 			Logger:   r.o.Logger,
 			Allow:    allow,
+			Deny:     r.o.Deny,
 			Pace: func(ctx context.Context, a netip.Addr) error {
 				// Only a wait that ended in a dial is fed back to the
 				// pacer: a cancelled wait is not a network timeout.

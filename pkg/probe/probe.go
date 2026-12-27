@@ -5,7 +5,8 @@
 //   - one TCP connection per call, no retries, hard deadline (max 15 s);
 //   - one host only: no CIDRs, ranges or lists; no port scanning;
 //   - link-local and cloud metadata addresses are refused, both after DNS
-//     resolution and again at dial time;
+//     resolution and again at dial time, as is any address on the collector's
+//     internal deny list (MEISCOPE_INTERNAL_DENY);
 //   - the handshake is abandoned straight after the server's Certificate
 //     message (crypto/tls calls VerifyConnection there, before
 //     CertificateVerify), so no client certificate, Finished message,
@@ -79,6 +80,7 @@ type Prober struct {
 	log      *slog.Logger
 	budget   *Budget
 	allow    *Allow
+	deny     *Deny
 	pace     func(context.Context, netip.Addr) error
 }
 
@@ -98,6 +100,10 @@ type Options struct {
 	// Allow restricts targets; nil means no list (the metadata block still
 	// applies).
 	Allow *Allow
+	// Deny is the collector's internal deny list (MEISCOPE_INTERNAL_DENY);
+	// nil means no extra rule. It is checked after name resolution and again
+	// at dial time, and wins over Allow.
+	Deny *Deny
 	// Pace, when set, is called with the vetted address after every policy
 	// check and immediately before the dial; an error refuses the probe. A
 	// scanner uses it for its own rate limits and pause. When Pace is set and
@@ -109,7 +115,7 @@ type Options struct {
 
 // New returns a Prober.
 func New(o Options) *Prober {
-	p := &Prober{resolver: o.Resolver, roots: o.Roots, now: o.Now, log: o.Logger, budget: o.Budget, allow: o.Allow, pace: o.Pace}
+	p := &Prober{resolver: o.Resolver, roots: o.Roots, now: o.Now, log: o.Logger, budget: o.Budget, allow: o.Allow, deny: o.Deny, pace: o.Pace}
 	if p.resolver == nil {
 		p.resolver = net.DefaultResolver
 	}
@@ -377,10 +383,10 @@ func (p *Prober) Probe(ctx context.Context, t Target) (*Result, error) {
 
 func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, string, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
-		class, forbidden := ClassifyAddr(a)
-		if forbidden {
-			return netip.Addr{}, "", ErrForbiddenTarget
+		if err := p.refused(a); err != nil {
+			return netip.Addr{}, "", err
 		}
+		class, _ := ClassifyAddr(a)
 		return a.Unmap(), class, nil
 	}
 	addrs, err := p.resolver.LookupNetIP(ctx, "ip", host)
@@ -390,16 +396,29 @@ func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, string, 
 	if len(addrs) == 0 {
 		return netip.Addr{}, "", errors.New("resolve host: no addresses")
 	}
-	// Refuse if any address is forbidden, so a name cannot smuggle a
-	// metadata address in among public ones.
+	// Refuse if any address is forbidden or denied, so a name cannot smuggle
+	// a refused address in among allowed ones.
 	for _, a := range addrs {
-		if _, forbidden := ClassifyAddr(a); forbidden {
-			return netip.Addr{}, "", fmt.Errorf("%w (host resolves to %s)", ErrForbiddenTarget, a.Unmap())
+		if err := p.refused(a); err != nil {
+			return netip.Addr{}, "", fmt.Errorf("%w (host resolves to %s)", err, a.Unmap())
 		}
 	}
 	a := addrs[0].Unmap()
 	class, _ := ClassifyAddr(a)
 	return a, class, nil
+}
+
+// refused reports why a must not be contacted: the always-refused block
+// (ClassifyAddr) or the collector's internal deny list. It is checked after
+// name resolution and again at dial time.
+func (p *Prober) refused(a netip.Addr) error {
+	if _, forbidden := ClassifyAddr(a); forbidden {
+		return ErrForbiddenTarget
+	}
+	if p.deny.contains(a) {
+		return ErrDenied
+	}
+	return nil
 }
 
 // dialGuard re-checks the address at connect time (defence in depth): the
@@ -412,8 +431,8 @@ func (p *Prober) dialGuard(vetted netip.Addr) func(context.Context, string, stri
 			return fmt.Errorf("%w: %w", ErrDialGuard, err)
 		}
 		dialled := ap.Addr().Unmap()
-		if _, forbidden := ClassifyAddr(dialled); forbidden {
-			return ErrForbiddenTarget
+		if err := p.refused(dialled); err != nil {
+			return err
 		}
 		if dialled != vetted {
 			return fmt.Errorf("%w: dialling %s, but %s was vetted", ErrDialGuard, dialled, vetted)
