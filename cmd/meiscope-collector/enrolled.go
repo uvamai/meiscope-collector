@@ -22,6 +22,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/scopesync"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -201,6 +202,7 @@ type enrolledRuntime struct {
 	log     *slog.Logger
 
 	mu      sync.Mutex
+	mode    *statedir.Lock // nothing is scanned or polled without it (waitForMode)
 	expired bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
@@ -334,7 +336,8 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 
 // run calls the core until ctx ends or the certificate expires: renewal,
 // scope refresh and CT polling, each in its own goroutine. It returns when
-// all of them have stopped. After an expiry nothing calls the core again.
+// all of them have stopped. Without the lock of the state directory only the
+// renewal runs. After an expiry nothing calls the core again.
 func (rt *enrolledRuntime) run(ctx context.Context) {
 	ctInterval := "off"
 	if rt.ctPoll != nil {
@@ -357,10 +360,15 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 			stop()
 		}
 	})
-	wg.Go(func() { rt.scopes.Run(coreCtx, rt.refresh) })
-	if rt.ctPoll != nil {
-		wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
-	}
+	wg.Go(func() {
+		if !rt.waitForMode(coreCtx) {
+			return
+		}
+		if rt.ctPoll != nil {
+			wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
+		}
+		rt.scopes.Run(coreCtx, rt.refresh) // the schedule has no scopes before
+	})
 	wg.Wait()
 }
 
@@ -514,7 +522,9 @@ func (rt *enrolledRuntime) idle() {
 
 // enrolledStatus is the GET /status answer: enrolment state, never secrets.
 type enrolledStatus struct {
-	Enrolled    bool             `json:"enrolled"`
+	Enrolled bool `json:"enrolled"`
+	// Blocked is why nothing is scanned or polled: blockedByLock, or empty.
+	Blocked     string           `json:"blocked,omitempty"`
 	CollectorID string           `json:"collector_id"`
 	CoreURL     string           `json:"core_url"`
 	Certificate certificateState `json:"certificate"`
@@ -522,6 +532,9 @@ type enrolledStatus struct {
 	Probing     scheduleStatus   `json:"probing"`
 	CT          ctPollState      `json:"ct"`
 }
+
+// blockedByLock: the service does not hold statedir.PrivacyLock (waitForMode).
+const blockedByLock = "state_directory_locked"
 
 type certificateState struct {
 	State     string              `json:"state"` // valid, renewal_failing, refused or expired
@@ -571,6 +584,9 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		if st.Probing.State == "active" {
 			st.Probing.State = "refused" // nothing runs, whatever the schedule would do
 		}
+	}
+	if rt.mode == nil && state != "expired" {
+		st.Blocked = blockedByLock
 	}
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
 	if rt.ctPoll != nil {

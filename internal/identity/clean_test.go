@@ -15,6 +15,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
+	"github.com/uvamai/meiscope-collector/internal/statedir/lockelsewhere"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
 
@@ -211,26 +212,15 @@ func TestAFullDirectoryIsRefused(t *testing.T) {
 	}
 }
 
-// lockIsFree reports whether another process could take the lock of the
-// identity files in dir right now.
+// lockIsFree reports whether another process could take one of the locks that
+// an enrolment holds in dir right now.
 func lockIsFree(t *testing.T, dir string) bool {
 	t.Helper()
-	d, err := statedir.Open(dir)
-	if err != nil {
-		t.Fatal(err)
+	mode, files := lockelsewhere.Free(t, dir, statedir.PrivacyLock), lockelsewhere.Free(t, dir, statedir.IdentityLock)
+	if mode != files {
+		t.Errorf("free: %s %t, %s %t", statedir.PrivacyLock, mode, statedir.IdentityLock, files)
 	}
-	defer func() { _ = d.Close() }()
-	l, err := d.Lock(context.Background(), identity.LockFile, statedir.Exclusive, 0)
-	if errors.Is(err, statedir.ErrLocked) {
-		return false
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := l.Unlock(); err != nil {
-		t.Fatal(err)
-	}
-	return true
+	return mode || files
 }
 
 // TestAReservationHoldsTheLockUntilItIsReleased: between the check of the
@@ -293,32 +283,41 @@ func TestAReservationHoldsTheLockUntilItIsReleased(t *testing.T) {
 	}
 }
 
-// TestReserveKeepsTheCodeWhileAnotherWrites: a second enrol, or one during a
-// renewal, waits and then stops before its code is spent. A writer that is
+// TestReserveKeepsTheCodeWhileAnotherWrites: a second enrol, or one beside the
+// service or another writer, waits and then stops before its code is spent. A writer that is
 // done in time is waited for.
 func TestReserveKeepsTheCodeWhileAnotherWrites(t *testing.T) {
-	defer identity.SetLockWait(300 * time.Millisecond)()
 	dir := filepath.Join(t.TempDir(), "state")
-	first, err := identity.Reserve(dir)
-	if err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err = identity.Reserve(dir)
-	if err == nil || !errors.Is(err, statedir.ErrLocked) || !strings.Contains(err.Error(), "another enrol or a renewal") || !strings.Contains(err.Error(), "The enrolment code was not used") {
-		t.Fatalf("%v", err)
-	}
-	restore := identity.SetLockWait(time.Minute)
-	defer restore()
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		_ = first.Release()
-	}()
-	second, err := identity.Reserve(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := second.Release(); err != nil {
-		t.Error(err)
+	for _, c := range []struct {
+		lock string
+		mode statedir.Mode
+		says string
+	}{
+		{statedir.PrivacyLock, statedir.Exclusive, "stop the service first"}, // another enrol
+		{statedir.PrivacyLock, statedir.Shared, "stop the service first"},    // the service
+		{statedir.IdentityLock, statedir.Exclusive, "is writing the identity"},
+	} {
+		short := identity.SetLockWait(300 * time.Millisecond)
+		release := lockelsewhere.Hold(t, dir, c.lock, c.mode)
+		_, err := identity.Reserve(dir)
+		if !errors.Is(err, statedir.ErrLocked) || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "The enrolment code was not used") {
+			t.Errorf("%s: %v", c.lock, err)
+		}
+		short()
+		// Neither lock is kept after the refusal: this process can take both.
+		long := identity.SetLockWait(time.Minute)
+		time.AfterFunc(100*time.Millisecond, release)
+		r, err := identity.Reserve(dir)
+		if err != nil {
+			t.Fatalf("%s, given back in time: %v", c.lock, err)
+		}
+		if err := r.Release(); err != nil {
+			t.Error(err)
+		}
+		long()
 	}
 }
 

@@ -10,6 +10,13 @@ This file is renamed to the version at its release.
   neither. With both set and nothing stored yet, the service starts, but Cert
   Spotter is no longer asked; certificate transparency goes on with crt.sh
   only. Store a credential with `credential set`, or remove both settings.
+- **Run a dry run on an installed collector as root.** `adapter run`,
+  `ct-poll`, `ct-baseline` and `receiver run` now stop when there is a state
+  directory that they cannot read, also when they send nothing. Without a state
+  directory nothing changes.
+- **Stop every collector process before you enrol again**, also other containers
+  that use the same volume. `enrol` now refuses to work beside a running one;
+  its code is not used then.
 
 ## Changes
 
@@ -17,6 +24,11 @@ This file is renamed to the version at its release.
   the file `identity.lock` in the state directory. It is empty and stays
   there. `enrol` holds it from its last check until the identity is written;
   a second `enrol` at the same time stops before its code is used.
+- The service and the commands that collect share a second lock,
+  `privacy.lock`, on an enrolled host. While another command changes the setup of
+  the collector, nothing is scanned or polled; `GET /status` then shows
+  `"blocked": "state_directory_locked"` (docs/install.md, "Locks in the state
+  directory").
 - A temporary file with a new private key, which a power loss during `enrol`
   or a renewal can leave in the state directory, is removed at the next start
   of the service.

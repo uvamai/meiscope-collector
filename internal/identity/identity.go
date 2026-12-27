@@ -49,7 +49,7 @@ const (
 )
 
 // LockFile is the lock under which the identity files are written.
-const LockFile = "identity.lock"
+const LockFile = statedir.IdentityLock
 
 // lockWait is how long a writer waits for another one. A variable for tests.
 var lockWait = 10 * time.Second
@@ -279,11 +279,12 @@ const probePrefix = ".enrol-check-"
 // probeSize is more than the identity files take together.
 const probeSize = 32 << 10
 
-// Reservation is a state directory that Reserve checked, with the lock for
-// the identity files held.
+// Reservation is a state directory that Reserve checked. It holds
+// statedir.PrivacyLock, which keeps every process that collects away, and the
+// lock for the identity files.
 type Reservation struct {
-	dir  string
-	lock *statedir.Lock
+	dir        string
+	mode, lock *statedir.Lock
 }
 
 // Save is the function Save for the reserved directory, under the lock that
@@ -295,17 +296,17 @@ func (r *Reservation) Save(core string, key crypto.Signer, cred Credentials) (*S
 	return save(r.dir, core, key, cred, true)
 }
 
-// Release gives the lock back. It may be called more than once.
+// Release gives the locks back. It may be called more than once.
 func (r *Reservation) Release() error {
 	if r.lock == nil {
 		return nil
 	}
-	lock := r.lock
-	r.lock = nil
-	return lock.Unlock()
+	lock, mode := r.lock, r.mode
+	r.lock, r.mode = nil, nil
+	return errors.Join(lock.Unlock(), mode.Unlock())
 }
 
-// CheckHandOver is Reserve without keeping the lock.
+// CheckHandOver is Reserve without keeping the locks.
 func CheckHandOver(dir string, ours ...string) error {
 	r, err := Reserve(dir, ours...)
 	if err != nil {
@@ -318,9 +319,12 @@ func CheckHandOver(dir string, ours ...string) error {
 // caller spends anything on it (an enrolment code). It prepares dir as Save
 // does (created if missing, mode 0700), then writes one file of zeros there
 // with the steps Save uses, the hand-over to the directory's owner included,
-// and removes it. Then it takes the lock under which the identity files are
-// written and keeps it until Release: nobody else who writes or cleans up
-// there can stand in the way of the Save of the reservation. For the files
+// and removes it. Then it takes two locks and keeps them until Release. With
+// the first no process that collects uses the directory, and none starts to.
+// The second is the one under which the identity files are written: nobody else
+// who writes or cleans up there can stand in the way of the Save of the
+// reservation. Another enrolment can have ended while Reserve waited, so the
+// caller looks again whether there is an identity. For the files
 // it is a check, not a guarantee: Save takes every step again.
 //
 // Making a directory owner-only locks everybody else out of it, so one that
@@ -356,14 +360,24 @@ func Reserve(dir string, ours ...string) (*Reservation, error) {
 	if err := files.Remove(name); err != nil {
 		return nil, cannotKeep(dir, err)
 	}
-	lock, err := files.lock()
+	mode, err := files.Lock(context.Background(), statedir.PrivacyLock, statedir.Exclusive, lockWait)
 	if errors.Is(err, statedir.ErrLocked) {
-		return nil, fmt.Errorf("another enrol or a renewal is writing the identity in the state directory %s (%w): try again when it has ended. The enrolment code was not used", dir, err)
+		return nil, fmt.Errorf("the state directory %s is in use (%w): stop the service first (systemctl stop meiscope-collector), and every other command of the collector, another enrol too. The enrolment code was not used", dir, err)
 	}
 	if err != nil {
 		return nil, cannotKeep(dir, err)
 	}
-	return &Reservation{dir: dir, lock: lock}, nil
+	lock, err := files.lock()
+	if err != nil {
+		_ = mode.Unlock()
+	}
+	if errors.Is(err, statedir.ErrLocked) {
+		return nil, fmt.Errorf("another process is writing the identity in the state directory %s (%w): try again when it has ended. The enrolment code was not used", dir, err)
+	}
+	if err != nil {
+		return nil, cannotKeep(dir, err)
+	}
+	return &Reservation{dir: dir, mode: mode, lock: lock}, nil
 }
 
 // lock takes the lock for writing the identity files.
@@ -463,8 +477,7 @@ func usedByOthers(d openDir, ours []string) error {
 	if st.Mode().Perm() == 0o700 {
 		return nil
 	}
-	known := append([]string{"lost+found", LockFile}, identityNames...)
-	known = append(known, ours...)
+	known := slices.Concat([]string{"lost+found"}, statedir.LockFiles(), identityNames, ours)
 	// In parts and up to a limit: another user may have filled the directory.
 	for seen := 0; ; {
 		names, err := d.Readdirnames(namesAtOnce)

@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
+)
+
+// shareMode takes statedir.PrivacyLock of the state directory dir, shared with
+// every other process that collects, and reports whether dir holds an
+// identity. While one of them has it, no command can change how observations
+// are sent.
+//
+// On a host that is not enrolled the lock is given back at once and l is nil:
+// enrol needs it alone, also beside a service that was started too early. A
+// directory that is not there is no error; one that cannot be read is, because
+// nobody can tell then in which form observations are sent. An error with
+// enrolled set means that only the lock is missing.
+func shareMode(ctx context.Context, dir string, wait time.Duration) (l *statedir.Lock, enrolled bool, err error) {
+	l, lockErr := takeMode(ctx, dir, wait)
+	enrolled, err = identity.Exists(dir)
+	if err != nil || !enrolled {
+		giveBack(l)
+		return nil, false, err
+	}
+	return l, true, lockErr
+}
+
+func takeMode(ctx context.Context, dir string, wait time.Duration) (*statedir.Lock, error) {
+	d, err := statedir.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Lock(ctx, statedir.PrivacyLock, statedir.Shared, wait)
+}
+
+// holdMode is shareMode for a command that collects. release gives the lock
+// back.
+func holdMode(ctx context.Context, getenv func(string) string) (release func(), err error) {
+	l, _, err := shareMode(ctx, stateDir(getenv), statedir.LockWait)
+	if errors.Is(err, statedir.ErrLocked) {
+		return nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() { giveBack(l) }, nil
+}
+
+func giveBack(l *statedir.Lock) {
+	if l != nil {
+		_ = l.Unlock()
+	}
+}
+
+// modeLockMessage is logged when the service cannot take the lock.
+const modeLockMessage = "the lock " + statedir.PrivacyLock + " in the state directory cannot be taken: nothing is scanned or polled until it can; the certificate is still renewed; trying again every minute"
+
+// modeRetry is the wait between two tries of the service for the lock. A
+// variable for tests.
+var modeRetry = time.Minute
+
+// waitForMode returns when the service holds the lock, which run may have
+// taken before, or false when ctx ends.
+func (rt *enrolledRuntime) waitForMode(ctx context.Context) bool {
+	last := ""
+	for !rt.hasMode() {
+		l, _, err := shareMode(ctx, rt.store.Dir(), 0)
+		if l != nil && err == nil {
+			rt.mu.Lock()
+			rt.mode = l
+			rt.mu.Unlock()
+			if last != "" {
+				rt.log.InfoContext(ctx, "the lock is taken: scanning and polling start", "lock", statedir.PrivacyLock)
+			}
+			return true
+		}
+		wait := modeRetry
+		switch {
+		case ctx.Err() != nil:
+			return false
+		case errors.Is(err, statedir.ErrOrder):
+			wait = time.Second // this process is writing a renewed certificate
+		case err == nil:
+			err = errors.New("the identity is gone from the state directory")
+		}
+		level := slog.LevelDebug
+		if err.Error() != last {
+			level = slog.LevelError
+		}
+		last = err.Error()
+		rt.log.Log(ctx, level, modeLockMessage, "error", err)
+		if rt.clk.Sleep(ctx, wait) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (rt *enrolledRuntime) hasMode() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.mode != nil
+}

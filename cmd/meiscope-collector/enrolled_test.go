@@ -338,4 +338,7 @@ func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 	if f.core.TotalRequests() != before || rt.status().Certificate.State != "expired" {
 		t.Fatalf("calls %d -> %d, status %+v", before, f.core.TotalRequests(), rt.status().Certificate)
 	}
+	if b := rt.status().Blocked; b != "" {
+		t.Errorf("blocked %q: the certificate is the reason, not a lock", b)
+	}
 }

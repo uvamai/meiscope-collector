@@ -14,7 +14,7 @@ func TestLockOrder(t *testing.T) {
 	d, _ := openTest(t)
 	other, _ := openTest(t)
 	ctx := context.Background()
-	if got := strings.Join(LockFiles(), " "); got != "privacy.lock data.lock credentials.lock adapters.lock" {
+	if got := strings.Join(LockFiles(), " "); got != "privacy.lock data.lock identity.lock credentials.lock adapters.lock" {
 		t.Fatal(got)
 	}
 	for i, first := range LockFiles() {
@@ -37,7 +37,7 @@ func TestLockOrder(t *testing.T) {
 			// Neither another directory nor a lock outside the order counts.
 			c, err := other.Lock(ctx, second, Shared, 0)
 			must(t, err, c.Unlock())
-			c, err = d.Lock(ctx, "identity.lock", Exclusive, 0)
+			c, err = d.Lock(ctx, "other.lock", Exclusive, 0)
 			must(t, err, c.Unlock(), a.Unlock())
 			// What was given back does not count either.
 			b, err = d.Lock(ctx, second, Shared, 0)
@@ -70,4 +70,27 @@ func TestLockOrderIsOfTheProcess(t *testing.T) {
 		t.Errorf("while data.lock is held: %v", err)
 	}
 	must(t, l.Unlock(), inAnother())
+}
+
+// TestTheServiceTakesNoLaterLock: the service renews its certificate while it
+// runs, for which it needs identity.lock. It can do so with the two locks that
+// it keeps, and could not with one of the last two.
+func TestTheServiceTakesNoLaterLock(t *testing.T) {
+	d, _ := openTest(t)
+	ctx := context.Background()
+	mode, err := d.Lock(ctx, PrivacyLock, Shared, 0)
+	must(t, err)
+	data, err := d.Lock(ctx, DataLock, Exclusive, 0)
+	must(t, err)
+	renewal, err := d.Lock(ctx, IdentityLock, Exclusive, 0)
+	must(t, err, renewal.Unlock())
+	for _, name := range []string{CredentialsLock, AdaptersLock} {
+		l, err := d.Lock(ctx, name, Exclusive, 0)
+		must(t, err)
+		if _, err := d.Lock(ctx, IdentityLock, Exclusive, time.Minute); !errors.Is(err, ErrOrder) {
+			t.Errorf("with %s: %v", name, err)
+		}
+		must(t, l.Unlock())
+	}
+	must(t, data.Unlock(), mode.Unlock())
 }

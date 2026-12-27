@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
 
@@ -422,9 +423,9 @@ func TestCheckHandOverReportsAProbeItCannotRemove(t *testing.T) {
 	}
 }
 
-// besidesTheLock lists dir without the lock of the identity files: its file
-// stays once it was taken, by a check as by a save.
+// besidesTheLock lists dir without the two locks that a check takes: their
+// files stay.
 func besidesTheLock(dir string) ([]os.DirEntry, error) {
 	ents, err := os.ReadDir(dir)
-	return slices.DeleteFunc(ents, func(e os.DirEntry) bool { return e.Name() == identity.LockFile }), err
+	return slices.DeleteFunc(ents, func(e os.DirEntry) bool { return e.Name() == identity.LockFile || e.Name() == statedir.PrivacyLock }), err
 }

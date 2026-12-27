@@ -27,6 +27,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -119,10 +120,15 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		return err
 	}
 	dir := stateDir(getenv)
-	enrolled, err := identity.Exists(dir)
-	if err != nil {
+	// Waits for an enrol that is under way.
+	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)
+	if err != nil && !enrolled {
 		return err
 	}
+	if err != nil {
+		log.Warn("waited for the lock in vain", "error", err)
+	}
+	defer func() { giveBack(mode) }()
 	if err := identity.Clean(dir); err != nil {
 		log.Warn("temporary files that an interrupted enrolment or renewal left in "+dir+" could not be removed; one of them can hold a private key, readable by its owner only", "error", err.Error())
 	}
@@ -131,11 +137,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		if err != nil {
 			return err
 		}
+		rt.mode = mode
 		ln, err := net.Listen("tcp", cfg.HealthAddr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", cfg.HealthAddr, err)
 		}
-		return serveWith(ctx, ln, log, idleInterval, rt.sched, rt, cfg.StatusRemote)
+		err = serveWith(ctx, ln, log, idleInterval, rt.sched, rt, cfg.StatusRemote)
+		mode = rt.mode // it may have been taken only later
+		return err
 	}
 	// Not enrolled. Without a scope file there is nothing to probe: serve
 	// /healthz so that a service started before "enrol" does not crash-loop.

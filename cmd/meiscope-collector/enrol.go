@@ -145,15 +145,8 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return errors.New("MEISCOPE_CORE_URL is not set: the https URL of the core's collector endpoint")
 	}
 	dir := stateDir(getenv)
-	enrolled, err := identity.Exists(dir)
-	if err != nil {
+	if err := notEnrolled(dir); err != nil {
 		return err
-	}
-	if enrolled {
-		if s, lerr := identity.Load(dir); lerr == nil {
-			return fmt.Errorf("already enrolled as collector %s in %s; to enrol again, stop the collector and move that directory away", s.CollectorID(), dir)
-		}
-		return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 	}
 
 	// First contact: the core's server certificate is verified against one
@@ -184,13 +177,17 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	// Last of the local checks, because it may create the state directory, and
 	// before the code is spent: afterwards the core lists the collector as
-	// enrolled. The lock for the identity files is held from here until they
-	// are written.
+	// enrolled. From here until the identity is written no other process uses
+	// the directory.
 	held, err := identity.Reserve(dir, ownEntries(getenv, dir, *caFlag, *tokenFileFlag)...)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = held.Release() }()
+	// Another enrol may have ended while this one waited.
+	if err := notEnrolled(dir); err != nil {
+		return err
+	}
 	key, err := identity.NewKey()
 	if err != nil {
 		return err
@@ -223,6 +220,18 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	// only when it starts.
 	fmt.Fprintln(stdout, "start the collector, or restart it if it is already running: systemctl restart meiscope-collector")
 	return nil
+}
+
+// notEnrolled refuses a state directory that holds an identity.
+func notEnrolled(dir string) error {
+	enrolled, err := identity.Exists(dir)
+	if err != nil || !enrolled {
+		return err
+	}
+	if s, lerr := identity.Load(dir); lerr == nil {
+		return fmt.Errorf("already enrolled as collector %s in %s; to enrol again, stop the collector and move that directory away", s.CollectorID(), dir)
+	}
+	return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 }
 
 // ownEntries names what the state directory dir may hold before enrolment

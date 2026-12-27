@@ -138,7 +138,9 @@ because only the service's own user can read the identity
 a dry run. Running adapters inside the enrolled service is planned.
 
 Without `MEISCOPE_CORE_URL` the run is a dry run: the observation batch goes to
-stdout and cursors are not saved. With it, observations go through the local
+stdout and cursors are not saved. When there is a state directory
+(`MEISCOPE_STATE_DIR`), a dry run must be able to read it too; on a packaged
+install run it as root. With `MEISCOPE_CORE_URL`, observations go through the local
 buffer when `MEISCOPE_BUFFER_DIR` is set (recommended), else straight to the core.
 
 On an enrolled host (an identity in `MEISCOPE_STATE_DIR`, docs/install.md)
