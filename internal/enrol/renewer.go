@@ -89,7 +89,7 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 		r.expired = true
 		r.mu.Unlock()
 		r.log().ErrorContext(ctx, "collector certificate expired without renewal; the collector no longer calls the core",
-			"collector_id", r.Store.CollectorID(), "not_after", notAfter, "action", ErrExpired.Error())
+			"collector_id", r.Store.CollectorID(), "not_after", notAfter, "action", ErrExpired)
 		return 0, ErrExpired
 	}
 	if at := r.Store.RenewAt(); now.Before(at) {

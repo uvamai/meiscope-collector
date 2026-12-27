@@ -149,7 +149,7 @@ func TestEveryWayOutIsKnown(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
 	packages := map[string][]*ast.File{}
-	for _, top := range []string{"cmd", "internal"} {
+	for _, top := range []string{"cmd", "internal", "pkg"} {
 		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return err

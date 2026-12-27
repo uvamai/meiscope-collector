@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -179,9 +180,35 @@ func Verify(s Signed, coreKey ed25519.PublicKey, now time.Time) (*Scope, error) 
 	return &sc, nil
 }
 
+// invalidError is an ErrInvalid that says what is wrong.
+type invalidError struct {
+	format string // constant
+	a      []any
+}
+
+func (e *invalidError) Error() string {
+	return ErrInvalid.Error() + ": " + fmt.Sprintf(e.format, e.a...)
+}
+
+func (e *invalidError) Unwrap() error { return ErrInvalid }
+
+// NoName is Error for a log that must hold no name of a target: only numbers
+// are filled in.
+func (e *invalidError) NoName() string {
+	a := slices.Clone(e.a)
+	for i, v := range a {
+		switch v.(type) {
+		case int, float64:
+		default:
+			a[i] = "[hidden]"
+		}
+	}
+	return ErrInvalid.Error() + ": " + fmt.Sprintf(e.format, a...)
+}
+
 func (sc *Scope) validate() error {
 	bad := func(format string, a ...any) error {
-		return fmt.Errorf("%w: "+format, append([]any{ErrInvalid}, a...)...)
+		return &invalidError{format, a}
 	}
 	if sc.ID == "" || sc.TenantID == "" {
 		return bad("id and tenant_id are required")

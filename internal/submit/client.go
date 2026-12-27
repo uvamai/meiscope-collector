@@ -145,6 +145,9 @@ type PermanentError struct {
 	Problem Problem
 }
 
+// HTTPStatus is Status.
+func (e *PermanentError) HTTPStatus() int { return e.Status }
+
 func (e *PermanentError) Error() string {
 	return fmt.Sprintf("core refused the request: HTTP %d %s %s", e.Status, e.Problem.Title, e.Problem.Detail)
 }

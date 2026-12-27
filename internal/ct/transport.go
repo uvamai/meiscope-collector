@@ -142,6 +142,9 @@ type StatusError struct {
 	RetryAfter time.Duration
 }
 
+// HTTPStatus is StatusCode.
+func (e *StatusError) HTTPStatus() int { return e.StatusCode }
+
 func (e *StatusError) Error() string {
 	if e.RetryAfter > 0 {
 		return fmt.Sprintf("GET %s: HTTP %d (retry after %s)", e.URL, e.StatusCode, e.RetryAfter)

@@ -49,7 +49,7 @@ func takeMode(ctx context.Context, dir string, wait time.Duration) (*statedir.Lo
 func holdMode(ctx context.Context, getenv func(string) string) (policy privacy.Policy, held bool, release func(), err error) {
 	l, enrolled, err := shareMode(ctx, stateDir(getenv), statedir.LockWait)
 	if errors.Is(err, statedir.ErrLocked) {
-		return privacy.Policy{}, false, nil, fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err)
+		return privacy.Policy{}, false, nil, tell("another command is changing the setup of this collector: run this one again when it has ended", fmt.Errorf("another command is changing the setup of this collector: run this one again when it has ended (%w)", err))
 	}
 	if err != nil {
 		return privacy.Policy{}, false, nil, err
@@ -96,7 +96,7 @@ func (rt *enrolledRuntime) waitForMode(ctx context.Context) bool {
 		case errors.Is(err, statedir.ErrOrder):
 			wait = time.Second // this process is writing a renewed certificate
 		case err == nil:
-			err = errors.New("the identity is gone from the state directory")
+			err = plain("the identity is gone from the state directory")
 		}
 		level := slog.LevelDebug
 		if err.Error() != last && !errors.Is(err, statedir.ErrOrder) {
@@ -115,6 +115,7 @@ func (rt *enrolledRuntime) waitForMode(ctx context.Context) bool {
 // be collected.
 func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
 	p, err := rt.readMode(ctx)
+	rt.shown.set(p) // before anything can be logged that was collected
 	rt.mu.Lock()
 	rt.policy, rt.policyErr = p, err
 	rt.mu.Unlock()

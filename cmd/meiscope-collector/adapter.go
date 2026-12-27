@@ -274,7 +274,7 @@ func (s *stdoutSink) Enqueue(_ context.Context, obs []submit.Observation) error 
 // cursorsRestartMessage is logged when the cursors are of another mode or key.
 const cursorsRestartMessage = "the privacy mode or the hostname key was changed: every adapter instance is read again from the beginning"
 
-func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps adapterDeps) error {
+func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps adapterDeps) (err error) {
 	fs := flag.NewFlagSet("adapter run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "JSON file with the adapter instances (required)")
@@ -283,25 +283,27 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return err
 	}
 	if *cfgPath == "" {
-		return errors.New("--config is required")
+		return plain("--config is required")
 	}
 	cfg, err := platform.LoadConfig(getenv)
 	if err != nil {
 		return err
 	}
-	log, err := platform.NewLogger(stderr, cfg)
+	log, shown, err := newLog(stderr, cfg, getenv)
 	if err != nil {
 		return err
 	}
+	defer func() { shown.lastError(&err) }()
 	instances, err := loadAdapterConfigs(*cfgPath, fs.Args())
 	if err != nil {
-		return err
+		return tell("the file with the adapter instances cannot be used: check it with \"adapter list\"", err)
 	}
 	policy, held, release, err := holdMode(ctx, getenv)
 	if err != nil {
 		return err
 	}
 	defer release()
+	shown.set(policy)
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return err
@@ -339,7 +341,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		}
 		if coreHC == nil {
 			coreHC = hc
-			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots and MEISCOPE_CA_BUNDLE"))
+			log.Warn(unenrolledWarning, "state_directory", stateDir(getenv), "trusts", "the system roots and MEISCOPE_CA_BUNDLE")
 		}
 		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
 		if err != nil {
@@ -406,7 +408,8 @@ func refusedByCore(err error) bool {
 // run once reads the identity only when it starts, so the cause may also be a
 // renewal by the service since then (with --every see renewedSince).
 func standaloneRefused(err error, kept string) error {
-	return fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err)
+	return tell("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent",
+		fmt.Errorf("the core refused this collector's certificate (HTTP 401): it was revoked or retired in the portal, or the service renewed the certificate after this command started (run the command again to use the renewed one); nothing more is sent and %s: %w", kept, err))
 }
 
 // bufferKeyRef is the name of the buffer key in the credential source.

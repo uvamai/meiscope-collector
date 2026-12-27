@@ -63,7 +63,7 @@ func TestLoadConfigValid(t *testing.T) {
 
 func TestNewLogger(t *testing.T) {
 	var buf bytes.Buffer
-	log, err := NewLogger(&buf, Config{LogLevel: "info", LogFormat: "json"})
+	log, err := NewLogger(&buf, Config{LogLevel: "info", LogFormat: "json"}, nil)
 	if err != nil {
 		t.Fatalf("NewLogger: %v", err)
 	}

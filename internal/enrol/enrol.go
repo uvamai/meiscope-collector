@@ -64,6 +64,9 @@ type Error struct {
 	Detail string
 }
 
+// HTTPStatus is Status.
+func (e *Error) HTTPStatus() int { return e.Status }
+
 func (e *Error) Error() string {
 	msg := fmt.Sprintf("core answered HTTP %d", e.Status)
 	if e.Title != "" {
