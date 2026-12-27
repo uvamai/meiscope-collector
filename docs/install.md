@@ -590,7 +590,8 @@ re-enrolled as each site gets to it.
 ## Container
 
 The image runs `meiscope-collector run` as the distroless `nonroot` user;
-keep the state directory on a volume so the identity survives restarts.
+keep the state directory on a volume so the identity survives restarts. For
+the size of a volume that holds a buffer see "Local buffer".
 
 ```sh
 # once: enrol into the volume. -t lets the collector ask for the token
@@ -752,6 +753,21 @@ while no collector process runs. The directory must be on a local file system,
 not on a network share. Before you unset the variable or install an older
 version, read the limits in docs/adapters.md, "When the core has store and file
 observations switched off": observations can stay unsent or be lost.
+
+**Free space.** Give the directory room for the buffer (up to 512 MiB, and up to
+64 MiB of files that could not be read) and for what must stay free: 5 percent of
+the disk, at least 128 MiB and at most 512 MiB. On a volume below 512 MiB a
+quarter of it stays free, so a volume of 100 MiB holds up to 75 MiB of
+observations. Below that limit nothing new is taken, and the adapters read the
+same data again later; what waits is still sent, also when the disk is full.
+
+The running service keeps a file `renewal.reserve` (1 MiB, or 512 KiB when there
+is no room for more) in its state directory. It is deleted directly before a
+renewed certificate is stored and written again afterwards, so a full disk does
+not stop the renewal. If another program takes the space in that moment, the
+present certificate stays in use and the renewal is tried again. Do not delete
+the file; if it cannot be written, the service logs that once and tries again
+within an hour.
 
 ## Proxy
 

@@ -30,9 +30,11 @@ func TestDiskLowLimit(t *testing.T) {
 		want  uint64
 	}{
 		{"a large disk is capped at 512 MiB", 1 << 40, 512 * mib},
-		{"ten GiB is exactly 512 MiB", 10 << 30, 512 * mib},
+		{"eleven GiB are capped at 512 MiB", 11 << 30, 512 * mib},
 		{"two GiB uses the floor", 2 << 30, 128 * mib},
-		{"a tiny disk uses the floor", mib, 128 * mib},
+		{"half a GiB: the floor is a quarter of it", 512 * mib, 128 * mib},
+		{"a small volume keeps a quarter free", 100 * mib, 25 * mib},
+		{"four GiB are five percent", 4000 * mib, 200 * mib},
 	} {
 		if got := diskLowLimit(c.total); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
@@ -51,6 +53,7 @@ func TestEnqueueRefusesWhenDiskLow(t *testing.T) {
 	}{
 		{"a large disk", 1 << 40, 512 * mib},
 		{"a small disk", 2 << 30, 128 * mib},
+		{"a small volume", 100 * mib, 25 * mib},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for _, free := range []uint64{c.limit - 1, c.limit} {

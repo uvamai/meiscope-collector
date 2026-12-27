@@ -84,29 +84,17 @@ func (d *Disk) lost() bool { return d.loss > 0 && d.ops >= d.loss }
 func (d *Disk) After(r *rand.Rand) *Disk {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return &Disk{root: survive(d.root, r)}
+	return &Disk{root: survive(d.root, r, map[*node]*node{})}
 }
 
-func survive(n *node, r *rand.Rand) *node {
+// survive returns what is left of n. A file with several names stays one file;
+// files has the ones done.
+func survive(n *node, r *rand.Rand, files map[*node]*node) *node {
 	if !n.dir {
-		b := slices.Clone(n.data)
-		if slices.Equal(n.data, n.synced) {
-			return &node{data: b, synced: b, made: n.made}
+		if files[n] == nil {
+			files[n] = surviveFile(n, r)
 		}
-		same := 0
-		for same < min(len(n.data), len(n.synced)) && n.data[same] == n.synced[same] {
-			same++
-		}
-		cut := same + r.IntN(len(b)-same+1)
-		switch r.IntN(4) {
-		case 0:
-			b = slices.Clone(n.synced)
-		case 1:
-			b = b[:cut]
-		case 2:
-			clear(b[min(len(b), (cut+511)/512*512):])
-		}
-		return &node{data: b, synced: b, made: n.made}
+		return files[n]
 	}
 	out := newDir()
 	names := map[string]bool{}
@@ -124,10 +112,31 @@ func survive(n *node, r *rand.Rand) *node {
 	for _, name := range sorted {
 		states := append(slices.Clone(n.past[name]), n.entries[name])
 		if e := states[r.IntN(len(states))]; e != nil {
-			out.entries[name] = survive(e, r)
+			out.entries[name] = survive(e, r, files)
 		}
 	}
 	return out
+}
+
+func surviveFile(n *node, r *rand.Rand) *node {
+	b := slices.Clone(n.data)
+	if slices.Equal(n.data, n.synced) {
+		return &node{data: b, synced: b, made: n.made}
+	}
+	same := 0
+	for same < min(len(n.data), len(n.synced)) && n.data[same] == n.synced[same] {
+		same++
+	}
+	cut := same + r.IntN(len(b)-same+1)
+	switch r.IntN(4) {
+	case 0:
+		b = slices.Clone(n.synced)
+	case 1:
+		b = b[:cut]
+	case 2:
+		clear(b[min(len(b), (cut+511)/512*512):])
+	}
+	return &node{data: b, synced: b, made: n.made}
 }
 
 // Files returns the content of all files by path.
@@ -289,8 +298,14 @@ func (d *Disk) Rename(from, to string) error {
 	})
 }
 
-// Link implements fsutil.LinkFS. After a loss the two names are files of their
-// own.
+// SameFile is that of fsutil.OS.
+func (d *Disk) SameFile(a, b fs.FileInfo) bool {
+	x, _ := a.(info)
+	y, _ := b.(info)
+	return x.n != nil && x.n == y.n
+}
+
+// Link implements fsutil.LinkFS.
 func (d *Disk) Link(from, to string) error {
 	return d.entry("link", to, func(dir *node, base string) error {
 		n := d.find(from)

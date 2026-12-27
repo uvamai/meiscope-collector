@@ -6,33 +6,42 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // FreeSpace returns the free and total bytes of the file system that holds
 // dir, as an unprivileged user sees them, and whether that is known.
 func FreeSpace(dir string) (free, total uint64, ok bool) {
-	return freeSpace(dir)
+	free, total, ok = freeSpace(dir)
+	return free, total, ok && total > 0 // some file systems report no sizes
 }
 
-// IsDiskFull reports whether err means the file system has no space left.
+// IsDiskFull reports whether err means that the file system, or the share of it
+// that this user may take, has no space left.
 func IsDiskFull(err error) bool { return isDiskFull(err) }
 
-// ReserveSize is the size of a reserve file: a fixed amount of space that a
-// critical write can free on a nearly full disk.
+// ReserveSize is the size of a reserve file, which keeps room for files that
+// have to be written on a full disk: it is deleted directly before. Half of it
+// is enough as well. Less would be useless: the six small files of an identity
+// can take a block each, and blocks have up to 64 KiB.
 const ReserveSize = 1 << 20
 
-// WriteReserve writes a reserve file of ReserveSize random bytes at path,
-// mode 0600, durably.
+// WriteReserve writes a reserve file with random content at path, mode 0600,
+// durably; half of one when the disk has no room for a whole one.
 func WriteReserve(fsys FS, path string) error {
 	b := make([]byte, ReserveSize)
 	if _, err := rand.Read(b); err != nil {
 		return err
 	}
-	return Replace(fsys, path, b)
+	err := Replace(fsys, path, b)
+	if IsDiskFull(err) && !errors.Is(err, ErrNotSynced) {
+		err = Replace(fsys, path, b[:ReserveSize/2])
+	}
+	return err
 }
 
-// RemoveReserve removes the reserve file at path, freeing ReserveSize bytes.
-// A missing file is not an error.
+// RemoveReserve removes the reserve file at path. A missing file is not an
+// error.
 func RemoveReserve(fsys FS, path string) error {
 	if err := fsys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -40,9 +49,9 @@ func RemoveReserve(fsys FS, path string) error {
 	return fsys.SyncDir(filepath.Dir(path))
 }
 
-// ReservePresent reports whether the reserve file at path exists and has the
-// right size. An error other than a missing file is returned, so that a file
-// that cannot be read is not changed.
+// ReservePresent reports whether the reserve file at path exists and is large
+// enough. An error other than a missing file is returned, so that a file that
+// cannot be read is not changed.
 func ReservePresent(fsys FS, path string) (bool, error) {
 	f, err := fsys.OpenFile(path, os.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -56,5 +65,20 @@ func ReservePresent(fsys FS, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return st.Size() == ReserveSize, nil
+	return st.Size() == ReserveSize || st.Size() == ReserveSize/2, nil
+}
+
+// RemoveTemps removes what a crash during a Replace of path left behind.
+func RemoveTemps(fsys FS, path string) error {
+	files, err := fsys.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, f := range files {
+		if strings.HasPrefix(f.Name(), "."+filepath.Base(path)+"-") && f.Type().IsRegular() {
+			errs = append(errs, fsys.Remove(filepath.Join(filepath.Dir(path), f.Name())))
+		}
+	}
+	return errors.Join(errs...)
 }

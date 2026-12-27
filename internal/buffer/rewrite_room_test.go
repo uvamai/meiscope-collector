@@ -143,17 +143,157 @@ func TestStartLogsWhenKeyChangeWaits(t *testing.T) {
 	}
 }
 
+// waiting returns a buffer with observations 0 to 2 whose key change waits for
+// space.
+func waiting(t *testing.T) (*powerloss.Disk, *fakeSpace, *Buffer, Options) {
+	t.Helper()
+	d := powerloss.New()
+	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
+	o := ownKeys(d, newClock(), &bytes.Buffer{})
+	o.FreeSpace = fs.space
+	b, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if b.KeyChangePending() {
+		t.Fatal("a change waits before there was one")
+	}
+	fs.free = 50 << 20
+	if err := b.Rekey(); !errors.Is(err, ErrNoRoom) || !b.KeyChangePending() {
+		t.Fatalf("%v, waiting %t", err, b.KeyChangePending())
+	}
+	return d, fs, b, o
+}
+
+// TestFinishRekey: a change that waits goes on without a start and without
+// another key, once there is room. New observations are never under the old key.
+func TestFinishRekey(t *testing.T) {
+	if !checksPrivate {
+		t.Skip("own keys are refused on this system")
+	}
+	d, fs, b, _ := waiting(t)
+	if err := b.FinishRekey(); !errors.Is(err, ErrNoRoom) || !b.KeyChangePending() {
+		t.Fatalf("without room: %v", err)
+	}
+	fs.free = 600 << 20 // takes new data
+	if err := b.Enqueue(ctx, numbered(3, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.segs) != 2 || b.segs[0].key != 1 || b.segs[0].end != 4 || b.segs[1].key != 2 {
+		t.Fatalf("segments under other keys: %+v", b.segs)
+	}
+	for range 2 { // the second time there is nothing to do
+		if err := b.FinishRekey(); err != nil || b.KeyChangePending() || !slices.Equal(keysOn(d), []string{"key-2"}) {
+			t.Fatalf("with room: %v, keys %v", err, keysOn(d))
+		}
+	}
+	c := &core{ordered: true}
+	if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0, 1, 2, 3, 4}) {
+		t.Fatalf("%v, delivered %v", err, c.got)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.FinishRekey(); !errors.Is(err, errClosed) {
+		t.Fatalf("after Close: %v", err)
+	}
+}
+
+// TestDeliveryEndsAKeyChange: when what was under the old key is delivered, the
+// old key goes, also on a full disk.
+func TestDeliveryEndsAKeyChange(t *testing.T) {
+	if !checksPrivate {
+		t.Skip("own keys are refused on this system")
+	}
+	d, fs, b, _ := waiting(t)
+	fs.free = 600 << 20
+	if err := b.Enqueue(ctx, numbered(3, 2)); err != nil {
+		t.Fatal(err)
+	}
+	fs.free = 0
+	fullFor(d, errFull, ".")
+	var log bytes.Buffer
+	b.opts.Log = slog.New(slog.NewTextHandler(&log, nil))
+	c := &core{calls: 1}
+	_, _ = b.Flush(ctx, c, 2)
+	if !b.KeyChangePending() {
+		t.Fatal("the old key is gone, but one observation needs it")
+	}
+	if log.Len() > 0 {
+		t.Fatalf("not tried before there is a reason: %s", log.String())
+	}
+	c.calls = 1
+	_, _ = b.Flush(ctx, c, 1)
+	if b.KeyChangePending() || !slices.Equal(keysOn(d), []string{"key-2"}) || b.Depth() != 2 {
+		t.Fatalf("keys %v, depth %d", keysOn(d), b.Depth())
+	}
+	if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0, 1, 2, 3, 4}) {
+		t.Fatalf("%v, delivered %v", err, c.got)
+	}
+}
+
+// TestDiskFullDuringTheCopy: the disk had room, or it was not known, and got
+// full while a segment was copied. The buffer works on, and a start on the full
+// disk opens it too.
+func TestDiskFullDuringTheCopy(t *testing.T) {
+	if !checksPrivate {
+		t.Skip("own keys are refused on this system")
+	}
+	for _, known := range []bool{true, false} {
+		d := powerloss.New()
+		fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: known}
+		o := ownKeys(d, newClock(), &bytes.Buffer{})
+		o.FreeSpace = fs.space
+		b, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+			t.Fatal(err)
+		}
+		fullFor(d, errFull, "."+segmentName(1))
+		if err := b.Rekey(); !errors.Is(err, ErrNoRoom) || b.closed || !b.KeyChangePending() {
+			t.Fatalf("%v, closed %t", err, b.closed)
+		}
+		c := &core{calls: 1}
+		if _, _ = b.Flush(ctx, c, 1); len(c.got) != 1 {
+			t.Fatalf("delivered %v", c.got)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if b, err = Open(o); err != nil || !b.KeyChangePending() || b.Depth() != 2 {
+			t.Fatalf("start on the full disk: %v", err)
+		}
+		d.Hook = nil
+		if err := b.FinishRekey(); err != nil || !slices.Equal(keysOn(d), []string{"key-2"}) {
+			t.Fatalf("%v, keys %v", err, keysOn(d))
+		}
+		if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0, 1, 2}) {
+			t.Fatalf("%v, delivered %v", err, c.got)
+		}
+	}
+}
+
 // TestRoomForCountsTheCopy: what stays free is counted after the copy.
 func TestRoomForCountsTheCopy(t *testing.T) {
-	fs := &fakeSpace{total: 1 << 40, known: true}
+	fs := &fakeSpace{known: true}
 	b := &Buffer{opts: Options{FreeSpace: fs.space}}
 	for _, c := range []struct {
-		free uint64
-		want error
-	}{{rewriteFree + 999, ErrNoRoom}, {rewriteFree + 1000, nil}} {
-		fs.free = c.free
+		total, free uint64
+		want        error
+	}{
+		{1 << 40, 64<<20 + 999, ErrNoRoom},
+		{1 << 40, 64<<20 + 1000, nil},
+		{160 << 20, 10<<20 + 999, ErrNoRoom},
+		{160 << 20, 10<<20 + 1000, nil},
+	} {
+		fs.total, fs.free = c.total, c.free
 		if err := b.roomFor(1000); !errors.Is(err, c.want) {
-			t.Fatalf("%d free: %v", c.free, err)
+			t.Fatalf("%d of %d free: %v", c.free, c.total, err)
 		}
 	}
 }

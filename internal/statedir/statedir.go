@@ -40,6 +40,8 @@ var (
 	// ErrHandOver marks a file that could not be given to the owner of the
 	// directory. The file was removed again.
 	ErrHandOver = errors.New("hand it to the owner")
+
+	errNoNames = fmt.Errorf("the file system does not say how many names a file has: %w", errors.ErrUnsupported)
 )
 
 // Dir is an open directory. It implements fsutil.FS for the names of its own
@@ -186,6 +188,7 @@ func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, er
 		return d.create(name, flag, perm)
 	}
 	end := time.Now().Add(maxLook)
+	known := false // whether the names could be counted at least once
 	for try := 0; try < 10 && (try < 2 || time.Now().Before(end)); try++ {
 		// Not waiting: opening a pipe would block until somebody writes to it.
 		f, err := d.root.OpenFile(name, flag|nonblock, 0)
@@ -200,9 +203,16 @@ func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, er
 			return f, nil
 		}
 		_ = f.Close()
+		if errors.Is(err, errNoNames) {
+			continue // replaced after it was opened, unless it is always like that
+		}
 		if err != nil {
 			return nil, err
 		}
+		known = true
+	}
+	if !known {
+		return nil, fmt.Errorf("%s: %w", d.path(name), errNoNames)
 	}
 	return nil, d.refuse(name, "it keeps changing")
 }

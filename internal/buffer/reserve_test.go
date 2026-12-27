@@ -2,11 +2,14 @@ package buffer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,102 +18,186 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
 )
 
-// TestReserveFreesSpaceForThePosition: when the position cannot be written
-// because the disk is full, the reserve is removed, the write is tried once
-// more, delivered data goes away, and the reserve comes back.
-func TestReserveFreesSpaceForThePosition(t *testing.T) {
-	d := powerloss.New()
-	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
-	o := options(d, &bytes.Buffer{})
-	o.FreeSpace = fs.space
-	b, err := Open(o)
-	if err != nil {
-		t.Fatal(err)
+// errFull is what the system says when a disk is full.
+var errFull = func() syscall.Errno {
+	if runtime.GOOS == "windows" {
+		return 112 // ERROR_DISK_FULL
 	}
-	reserve := filepath.Join(dirOnDisk, reserveName)
-	if _, ok := d.Files()[reserve]; !ok {
-		t.Fatal("no reserve file")
-	}
-	if err := b.Enqueue(ctx, numbered(0, 2)); err != nil {
-		t.Fatal(err)
-	}
-	removed, injected := false, false
+	return syscall.ENOSPC
+}()
+
+// fullFor lets every new file whose name begins with one of prefixes fail for
+// lack of space, as on a disk where nothing is free. It returns how often.
+func fullFor(d *powerloss.Disk, why error, prefixes ...string) *int {
+	n := new(int)
 	d.Hook = func(op, name string) error {
-		if op == "remove" && path.Base(name) == reserveName {
-			removed = true
-		}
-		if !injected && op == "rename" && path.Base(name) == positionName {
-			injected = true
-			return syscall.ENOSPC
+		for _, p := range prefixes {
+			if op == "write" && strings.HasPrefix(path.Base(name), p) {
+				*n++
+				return why
+			}
 		}
 		return nil
 	}
-	if _, err := b.Flush(ctx, &core{calls: 1}, 2); err != nil {
-		t.Fatal(err)
+	return n
+}
+
+// onlyReserve says what is wrong with the reserve and the names beside it.
+func onlyReserve(d *powerloss.Disk) error {
+	files := d.Files()
+	r, ok := files[filepath.Join(dirOnDisk, reserveName)]
+	if !ok || len(r) != headerSize {
+		return fmt.Errorf("the reserve has %d bytes", len(r))
 	}
-	if !removed {
-		t.Fatal("the reserve was not removed")
+	if bytes.HasPrefix(r, fsutil.Stamp(positionText, formatNumber)) {
+		return errors.New("the reserve still holds a position")
 	}
-	if b.Depth() != 0 {
-		t.Fatalf("depth %d", b.Depth())
+	for name, content := range files {
+		if strings.HasPrefix(path.Base(name), ".") {
+			return fmt.Errorf("%s is left behind", name)
+		}
+		if path.Base(name) == positionName && !bytes.HasPrefix(content, fsutil.Stamp(positionText, formatNumber)) {
+			return fmt.Errorf("%s is no position", name)
+		}
 	}
-	if _, ok := d.Files()[reserve]; !ok {
-		t.Fatal("the reserve was not written again")
-	}
-	for name := range d.Files() {
-		if strings.HasSuffix(name, segmentSuffix) {
-			t.Fatalf("%s was not deleted", name)
+	return nil
+}
+
+// TestDeliveryWithTheReserve: on a disk where no new file can be written, each
+// position goes through the reserve, delivered data goes away, and the reserve
+// is there again without anything new. A start in between changes nothing.
+func TestDeliveryWithTheReserve(t *testing.T) {
+	for _, why := range []error{errFull, syscall.EDQUOT} {
+		if why == syscall.EDQUOT && runtime.GOOS == "windows" {
+			continue
+		}
+		d := powerloss.New()
+		b, _ := mustOpen(t, d)
+		ct, err := b.Named("ct")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(b.Enqueue(ctx, numbered(0, 20)), ct.Enqueue(ctx, numbered(20, 20))); err != nil {
+			t.Fatal(err)
+		}
+		full := fullFor(d, why, ".position-", ".reserve-")
+		c := &core{}
+		for i := range 20 {
+			if i == 10 {
+				if err := b.Close(); err != nil {
+					t.Fatal(err)
+				}
+				var log *bytes.Buffer
+				if b, log = mustOpen(t, d); log.Len() > 0 {
+					t.Fatal(log.String())
+				}
+				if ct, err = b.Named("ct"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, s := range []*Stream{b.Stream, ct} {
+				c.calls = 1
+				if _, err := s.Flush(ctx, c, 1); err != nil && s.Depth() != 19-i {
+					t.Fatal(err)
+				}
+				if s.Depth() != 19-i {
+					t.Fatalf("%d left after %d", s.Depth(), i+1)
+				}
+			}
+			if err := onlyReserve(d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(segmentFiles(d)) > 0 || *full != 40 || len(c.got) != 40 {
+			t.Fatalf("%d segments left, the disk was full %d times, delivered %v", len(segmentFiles(d)), *full, c.got)
 		}
 	}
 }
 
-// TestReserveComesBackOnAFullDisk: on a disk that has room only once the
-// delivered segment is gone, the position is written with the reserve, the
-// segment is deleted, and the reserve comes back before the next position.
-func TestReserveComesBackOnAFullDisk(t *testing.T) {
+// TestReserveIsForAFullDisk: another error, or one after the position got its
+// name, does not touch the reserve.
+func TestReserveIsForAFullDisk(t *testing.T) {
+	for _, c := range []struct {
+		op, name string
+		why      error
+	}{
+		{"write", ".position-", syscall.EIO},
+		{"create", ".position-", syscall.EACCES},
+		{"syncdir", mainStream, errFull},
+	} {
+		d := powerloss.New()
+		b, _ := mustOpen(t, d)
+		if err := b.Enqueue(ctx, numbered(0, 2)); err != nil {
+			t.Fatal(err)
+		}
+		d.Hook = func(op, name string) error {
+			if path.Base(name) == reserveName {
+				t.Errorf("%v at %s: %s of the reserve", c.why, c.op, op)
+			}
+			if op == c.op && strings.HasPrefix(path.Base(name), c.name) {
+				return c.why
+			}
+			return nil
+		}
+		if _, err := b.Flush(ctx, &core{calls: 1}, 1); !errors.Is(err, c.why) || b.Depth() != 2 {
+			t.Errorf("%v at %s: %v, depth %d", c.why, c.op, err, b.Depth())
+		}
+		d.Hook = nil
+		if err := drain(b, &core{}); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// TestReserveThatIsAPosition: a crash can leave the name of the reserve on the
+// file that already is the position. It is not written to.
+func TestReserveThatIsAPosition(t *testing.T) {
 	d := powerloss.New()
-	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
-	o := options(d, &bytes.Buffer{})
-	o.FreeSpace = fs.space
-	b, err := Open(o)
-	if err != nil {
+	b, _ := mustOpen(t, d)
+	if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
 		t.Fatal(err)
 	}
-	reserve := filepath.Join(dirOnDisk, reserveName)
-
-	state := struct {
-		position bool // the next position write fails
-		segments int  // delivered segments not deleted yet
-	}{}
-	d.Hook = func(op, name string) error {
-		switch {
-		case op == "rename" && path.Base(name) == positionName && state.position:
-			state.position = false
-			return syscall.ENOSPC
-		case op == "write" && strings.Contains(name, ".reserve-") && state.segments > 0:
-			return syscall.ENOSPC
-		case op == "remove" && strings.HasSuffix(name, segmentSuffix):
-			state.segments--
-		}
-		return nil
+	c := &core{calls: 1}
+	_, _ = b.Flush(ctx, c, 1)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
 	}
-
-	flush := func(from int) {
-		t.Helper()
-		state.position = true
-		state.segments = 1
-		if err := b.Enqueue(ctx, numbered(from, 2)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := b.Flush(ctx, &core{calls: 1}, 2); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := d.Files()[reserve]; !ok {
-			t.Fatalf("the reserve did not come back after position %d", from)
-		}
+	reserve, position := filepath.Join(dirOnDisk, reserveName), filepath.Join(dirOnDisk, mainStream, positionName)
+	if err := errors.Join(d.Remove(reserve), d.Link(position, reserve)); err != nil {
+		t.Fatal(err)
 	}
-	flush(0)
-	flush(2)
+	before := d.Files()[position]
+	b, _ = mustOpen(t, d)
+	if !bytes.Equal(before, d.Files()[position]) {
+		t.Fatal("the position changed")
+	}
+	if err := onlyReserve(d); err != nil {
+		t.Fatal(err)
+	}
+	fullFor(d, errFull, ".position-", ".reserve-")
+	if err := drain(b, c); err != nil || !slices.Equal(c.got, []int{0, 1, 2}) {
+		t.Fatalf("%v, delivered %v", err, c.got)
+	}
+}
+
+// TestDeliveryBringsTheReserveBack: a start on a full disk finds no reserve;
+// the space that delivery frees is used for it first.
+func TestDeliveryBringsTheReserveBack(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), b.Close(), d.Remove(filepath.Join(dirOnDisk, reserveName))); err != nil {
+		t.Fatal(err)
+	}
+	fullFor(d, errFull, ".reserve-")
+	b, _ = mustOpen(t, d)
+	if !b.reserveMissing {
+		t.Fatal("a reserve on a full disk")
+	}
+	d.Hook = nil
+	_, _ = b.Flush(ctx, &core{calls: 1}, 1)
+	if err := onlyReserve(d); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestReserveNotRewrittenWhenPresent: a start writes the reserve only when it
@@ -150,7 +237,7 @@ func TestReserveNotRewrittenWhenPresent(t *testing.T) {
 	if _, err := Open(o2); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.Files()[reserve]; len(got) != fsutil.ReserveSize {
+	if got := d.Files()[reserve]; len(got) != headerSize {
 		t.Fatalf("reserve has %d bytes", len(got))
 	}
 }
@@ -187,52 +274,82 @@ func TestReserveNeverStopsTheBuffer(t *testing.T) {
 	if err := b.Enqueue(ctx, numbered(3, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.Files()[filepath.Join(dirOnDisk, reserveName)]; len(got) != fsutil.ReserveSize {
+	if got := d.Files()[filepath.Join(dirOnDisk, reserveName)]; len(got) != headerSize {
 		t.Fatalf("reserve has %d bytes", len(got))
 	}
 }
 
-// reserveLoss runs the reserve dance and cuts the power at its n-th operation;
-// after recovery nothing is lost or taken for damage.
+// reserveLoss delivers from two streams on a full disk, changing the key in
+// between, and cuts the power at the n-th operation; after recovery nothing is
+// lost or taken for damage, and what was acknowledged is not sent again.
 func reserveLoss(n int, seed uint64) (over bool, _ error) {
 	r := rand.New(rand.NewPCG(uint64(n), seed)) //nolint:gosec // reproducible on purpose
-	d, c := powerloss.New(), &core{}
-	fs := &fakeSpace{free: 1 << 40, total: 1 << 40, known: true}
-	o := options(d, &bytes.Buffer{})
-	o.FreeSpace = fs.space
+	d, c, clk := powerloss.New(), &core{}, newClock()
+	open := func(log *bytes.Buffer) (*Buffer, error) {
+		if checksPrivate {
+			return Open(ownKeys(d, clk, log))
+		}
+		return Open(options(d, log))
+	}
+	b, err := open(&bytes.Buffer{})
+	if err != nil {
+		return false, err
+	}
+	ct, err := b.Named("ct")
+	if err != nil {
+		return false, err
+	}
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 6)), ct.Enqueue(ctx, numbered(6, 6))); err != nil {
+		return false, err
+	}
+	fullFor(d, errFull, ".position-", ".reserve-")
 	d.LoseAt(n)
-	safe := []int{}
-	if b, err := Open(o); err == nil {
-		if err := b.Enqueue(ctx, numbered(0, 2)); err == nil {
-			safe = []int{0, 1}
+	for range 3 {
+		for _, s := range []*Stream{b.Stream, ct} {
+			c.calls = 1
+			_, _ = s.Flush(ctx, c, 2)
 		}
-		injected := false
-		d.Hook = func(op, name string) error {
-			if !injected && op == "rename" && path.Base(name) == positionName {
-				injected = true
-				return syscall.ENOSPC
-			}
-			return nil
+		if checksPrivate {
+			_ = b.Rekey()
 		}
-		c.calls = 1
-		_, _ = b.Flush(ctx, c, 2)
 	}
 	over = !d.Lost()
+	left := b.Depth() + ct.Depth()
 	d = d.After(r)
-	var log bytes.Buffer
-	o2 := options(d, &log)
-	o2.FreeSpace = fs.space
-	b, err := Open(o2)
-	if err != nil {
+	for _, full := range []bool{true, false} { // the first start is on the full disk as well
+		if full {
+			fullFor(d, errFull, ".position-", ".reserve-")
+		} else {
+			d.Hook = nil
+		}
+		var log bytes.Buffer
+		if b, err = open(&log); err != nil {
+			return over, err
+		}
+		if b.Corrupt() != 0 || !full && log.Len() != 0 || strings.Contains(log.String(), "damaged") {
+			return over, fmt.Errorf("a power loss was taken for damage: %d, %s", b.Corrupt(), log.String())
+		}
+		if err := b.Close(); err != nil {
+			return over, err
+		}
+	}
+	if b, err = open(&bytes.Buffer{}); err != nil {
 		return over, err
 	}
-	if b.Corrupt() != 0 || log.Len() != 0 {
-		return over, fmt.Errorf("a power loss was taken for damage: %d, %s", b.Corrupt(), log.String())
+	// A loss just before the reserve was cleared leaves the old position in it.
+	if r := d.Files()[filepath.Join(dirOnDisk, reserveName)]; len(r) != headerSize {
+		return over, fmt.Errorf("the reserve has %d bytes", len(r))
+	}
+	if ct, err = b.Named("ct"); err != nil {
+		return over, err
+	}
+	if n := b.Depth() + ct.Depth(); n > left {
+		return over, fmt.Errorf("%d wait, %d waited before the loss", n, left)
 	}
 	if err := drain(b, c); err != nil {
 		return over, err
 	}
-	for _, i := range safe {
+	for i := range 12 {
 		if !c.has(i) {
 			return over, fmt.Errorf("observation %d is lost", i)
 		}
@@ -240,19 +357,56 @@ func reserveLoss(n int, seed uint64) (over bool, _ error) {
 	return over, nil
 }
 
-// TestReservePowerLoss: wherever the power goes while the reserve is written or
-// deleted, nothing is lost and the reserve is written again.
+// TestReservePowerLoss: wherever the power goes while positions are written
+// with the reserve, nothing is lost and the reserve is there again.
 func TestReservePowerLoss(t *testing.T) {
 	n := 1
 	for over := false; !over; n++ {
-		for seed := range uint64(5) {
+		for seed := range uint64(40) {
 			var err error
 			if over, err = reserveLoss(n, seed); err != nil {
 				t.Fatalf("operation %d, seed %d: %v", n, seed, err)
 			}
 		}
 	}
-	if n < 20 {
+	if n < 60 {
+		t.Fatalf("only %d operations", n)
+	}
+}
+
+// TestPowerLossAfterAFullDisk: a call fills segments and fails, because the disk
+// is full, and what it wrote is taken back. Wherever the power goes meanwhile,
+// that is no damage.
+func TestPowerLossAfterAFullDisk(t *testing.T) {
+	n := 1
+	for over := false; !over; n++ {
+		for seed := range uint64(40) {
+			d := powerloss.New()
+			b, _ := mustOpen(t, d)
+			if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
+				t.Fatal(err)
+			}
+			creates := 0
+			d.Hook = func(op, _ string) error {
+				if op == "create" {
+					if creates++; creates > 2 {
+						return errFull
+					}
+				}
+				return nil
+			}
+			d.LoseAt(n)
+			if err := b.Enqueue(ctx, numbered(3, 45)); err == nil {
+				t.Fatal("no error")
+			}
+			over = !d.Lost()
+			b, log := mustOpen(t, d.After(rand.New(rand.NewPCG(uint64(n), seed)))) //nolint:gosec // reproducible on purpose
+			if b.Corrupt() != 0 || b.Depth() < 3 {
+				t.Fatalf("operation %d, seed %d: %d taken for damage, depth %d; %s", n, seed, b.Corrupt(), b.Depth(), log.String())
+			}
+		}
+	}
+	if n < 15 {
 		t.Fatalf("only %d operations", n)
 	}
 }

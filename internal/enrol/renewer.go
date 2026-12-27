@@ -50,6 +50,10 @@ type Renewer struct {
 	lastErr     string
 	lastRenewed time.Time
 	expired     bool
+
+	// Only Step uses these: the leftovers of a crash are gone, and the reserve
+	// file could not be written.
+	tidied, noReserve bool
 }
 
 func (r *Renewer) policy() retry.Policy {
@@ -89,7 +93,7 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 		return 0, ErrExpired
 	}
 	if at := r.Store.RenewAt(); now.Before(at) {
-		return at.Sub(now), nil
+		return r.untilReserve(at.Sub(now)), nil
 	}
 	err := r.renew(ctx)
 	if err == nil {
@@ -100,7 +104,7 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 			"collector_id", r.Store.CollectorID(), "not_after", r.Store.NotAfter(), "renew_at", r.Store.RenewAt())
 		// Never spin: a core that issues very short certificates is still
 		// asked at most once per back-off base.
-		return max(r.Store.RenewAt().Sub(now), r.policy().Base), nil
+		return r.untilReserve(max(r.Store.RenewAt().Sub(now), r.policy().Base)), nil
 	}
 	if cerr := ctx.Err(); cerr != nil {
 		return 0, cerr
@@ -156,9 +160,7 @@ func (r *Renewer) renew(ctx context.Context) error {
 		r.log().WarnContext(ctx, "renewal: could not remove the reserve file to free space", "error", err)
 	}
 	err = r.Store.Replace(key, cred)
-	if werr := fsutil.WriteReserve(fsutil.OS{}, reserve); werr != nil {
-		r.log().WarnContext(ctx, "renewal: could not write the reserve file again", "error", werr)
-	}
+	r.ensureReserve(ctx)
 	if err != nil {
 		return fmt.Errorf("keep the renewed certificate: %w", err)
 	}
@@ -166,20 +168,33 @@ func (r *Renewer) renew(ctx context.Context) error {
 }
 
 // ensureReserve writes the renewal reserve file when it is missing or has the
-// wrong size. A failure is not a reason to stop.
+// wrong size. A failure is not a reason to stop: it is logged once, and tried
+// again within an hour (untilReserve).
 func (r *Renewer) ensureReserve(ctx context.Context) {
 	path := filepath.Join(r.Store.Dir(), RenewalReserveFile)
-	present, err := fsutil.ReservePresent(fsutil.OS{}, path)
-	if err != nil {
-		r.log().WarnContext(ctx, "renewal: could not check the reserve file", "error", err)
-		return
+	err := error(nil)
+	if !r.tidied {
+		err = fsutil.RemoveTemps(fsutil.OS{}, path)
+		r.tidied = err == nil
 	}
-	if present {
-		return
+	present, perr := fsutil.ReservePresent(fsutil.OS{}, path)
+	if perr == nil && !present {
+		perr = fsutil.WriteReserve(fsutil.OS{}, path)
 	}
-	if err := fsutil.WriteReserve(fsutil.OS{}, path); err != nil {
-		r.log().WarnContext(ctx, "renewal: could not write the reserve file", "error", err)
+	err = errors.Join(err, perr)
+	if err != nil && !r.noReserve {
+		r.log().WarnContext(ctx, "renewal: the reserve file, which makes a renewal possible on a full disk, is missing; trying again every hour", "error", err)
 	}
+	r.noReserve = err != nil
+}
+
+// untilReserve shortens a wait while the reserve file is missing: the disk may
+// have room long before the next renewal.
+func (r *Renewer) untilReserve(wait time.Duration) time.Duration {
+	if r.noReserve {
+		return min(wait, time.Hour)
+	}
+	return wait
 }
 
 // ErrRenewedValidity refuses a renewed certificate that is not valid now or

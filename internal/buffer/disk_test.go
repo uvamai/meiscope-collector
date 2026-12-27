@@ -375,7 +375,7 @@ func filled(t *testing.T) *powerloss.Disk {
 // another version.
 func TestAnyDamagedByte(t *testing.T) {
 	files := filesWithoutReserve(filled(t))
-	if len(files) != 3 {
+	if len(files) != 4 { // a segment and a position, twice
 		t.Fatalf("%d files", len(files))
 	}
 	for name, content := range files {
@@ -394,7 +394,7 @@ func TestAnyDamagedByte(t *testing.T) {
 					t.Fatalf("%s byte %d: %v", name, i, err)
 				}
 				isPosition := path.Base(name) == positionName
-				if isPosition != (b.Corrupt() == 0) || isPosition && len(c.got) != 4 || strings.Contains(name, heldSuffix) && len(c.got) != 3 {
+				if isPosition != (b.Corrupt() == 0) || isPosition && len(c.got) != 4 || !isPosition && strings.Contains(name, heldSuffix) && len(c.got) != 3 {
 					t.Fatalf("%s byte %d: corrupt %d, delivered %v", name, i, b.Corrupt(), c.got)
 				}
 				if err := b.Enqueue(ctx, numbered(9, 1)); err != nil {
@@ -488,6 +488,13 @@ func filesWithoutReserve(d *powerloss.Disk) map[string][]byte {
 	return m
 }
 
+// segmentFiles returns the segments in d.Files.
+func segmentFiles(d *powerloss.Disk) map[string][]byte {
+	m := d.Files()
+	maps.DeleteFunc(m, func(name string, _ []byte) bool { return !strings.HasSuffix(name, segmentSuffix) })
+	return m
+}
+
 // segments fills main with observations 0 to 44 and returns the paths of its
 // segments in order.
 func segments(t *testing.T) (*powerloss.Disk, []string) {
@@ -497,11 +504,11 @@ func segments(t *testing.T) (*powerloss.Disk, []string) {
 	if err := b.Enqueue(ctx, numbered(0, 45)); err != nil {
 		t.Fatal(err)
 	}
-	names := slices.Sorted(maps.Keys(filesWithoutReserve(d)))
+	names := slices.Sorted(maps.Keys(segmentFiles(d)))
 	if len(names) < 3 {
 		t.Fatalf("%d segments", len(names))
 	}
-	for name, content := range filesWithoutReserve(d) {
+	for name, content := range segmentFiles(d) {
 		if int64(len(content)) > b.segmentBytes {
 			t.Fatalf("%s has %d bytes", name, len(content))
 		}
@@ -607,7 +614,7 @@ func TestLeftoverThatCannotBeDeleted(t *testing.T) {
 	if err := b.Enqueue(ctx, numbered(0, 2)); err != nil {
 		t.Fatal(err)
 	}
-	old := d.Files()
+	old := segmentFiles(d)
 	b, _ = mustOpen(t, d)
 	if err := errors.Join(drain(b, &core{}), b.Enqueue(ctx, numbered(2, 2)), drain(b, &core{})); err != nil {
 		t.Fatal(err)
@@ -642,7 +649,7 @@ func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range filesWithoutReserve(d) {
+	for name, content := range segmentFiles(d) {
 		for i := range headerSize {
 			bad := slices.Clone(content)
 			bad[i] ^= 1
@@ -792,7 +799,7 @@ func TestRecordsBelongToTheirSegment(t *testing.T) {
 	if err := errors.Join(b.Enqueue(ctx, numbered(0, 1)), ct.Enqueue(ctx, numbered(1, 1))); err != nil {
 		t.Fatal(err)
 	}
-	names := slices.Sorted(maps.Keys(d.Files())) // ct, main
+	names := slices.Sorted(maps.Keys(segmentFiles(d))) // ct, main
 	files := d.Files()
 	d.Put(names[1], append(files[names[1]][:headerSize], files[names[0]][headerSize:]...))
 	b, _ = mustOpen(t, d)
@@ -1125,14 +1132,25 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 	}
 }
 
-// TestMissingPositionIsReported: delivered observations may be sent again.
+// TestMissingPositionIsReported: delivered observations may be sent again. With
+// the position it is known that the first segment was not delivered.
 func TestMissingPositionIsReported(t *testing.T) {
-	d, names := segments(t)
-	if err := d.Remove(names[0]); err != nil {
-		t.Fatal(err)
-	}
-	if b, log := mustOpen(t, d); b.Corrupt() != 0 || !strings.Contains(log.String(), "position is missing") {
-		t.Fatalf("corrupt %d, %s", b.Corrupt(), log.String())
+	for _, position := range []bool{false, true} {
+		d, names := segments(t)
+		second, _ := segmentNumber(path.Base(names[1]))
+		lost, text := int(second)-1, "damaged or missing" //nolint:gosec // small
+		if err := d.Remove(names[0]); err != nil {
+			t.Fatal(err)
+		}
+		if !position {
+			lost, text = 0, "position is missing"
+			if err := d.Remove(filepath.Join(filepath.Dir(names[0]), positionName)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b, log := mustOpen(t, d); b.Corrupt() != lost || !strings.Contains(log.String(), text) {
+			t.Fatalf("position %t: corrupt %d, %s", position, b.Corrupt(), log.String())
+		}
 	}
 }
 
@@ -1259,11 +1277,18 @@ func TestDirectoriesOnDisk(t *testing.T) {
 	}
 	for _, name := range []string{segmentName(9), positionName} {
 		p := filepath.Join(main, name)
+		aside := filepath.Join(base, "aside")
+		if err := os.Rename(p, aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
 		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		refused(p, "not a regular file")
 		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(aside, p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 	}
@@ -1284,7 +1309,7 @@ func TestLossCountsOnce(t *testing.T) {
 		if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
 			t.Fatal(err)
 		}
-		for name, raw := range d.Files() {
+		for name, raw := range segmentFiles(d) {
 			for _, i := range damaged {
 				raw[b.pending[i].off+nonceSize] ^= 1
 			}

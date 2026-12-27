@@ -64,17 +64,8 @@ const (
 	mainStream      = "main"
 	heldSuffix      = ".held"
 	unreadableDir   = "unreadable"
-	reserveName     = "reserve" // the buffer's reserve file
+	reserveName     = "reserve" // see writePosition
 	epochFull       = "full"    // host names as they are
-
-	// Free space below which the buffer refuses new data (Enqueue) and defers a
-	// key change (rewrite). Enqueue needs the smaller of minFreeBytes and
-	// freeFraction of the disk, never less than minFreeFloor. A key change
-	// leaves at least rewriteFree.
-	minFreeBytes = 512 << 20
-	freeFraction = 5 // percent of the disk
-	minFreeFloor = 128 << 20
-	rewriteFree  = 64 << 20
 )
 
 var (
@@ -86,14 +77,16 @@ var (
 	// of another Owner. They are not sent or changed.
 	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity; nothing was sent or changed. Use the identity that collected them, or move the buffer directory away: then they are not sent")
 	// ErrDiskLow is returned by Enqueue when the disk has too little free
-	// space; the caller keeps its data (an adapter does not advance its cursor)
-	// and tries again later.
+	// space (DiskLow). As with ErrFull nothing was taken: the caller keeps its
+	// data (an adapter does not advance its cursor) and tries again later. Going
+	// on with Flush is right, because that makes room.
 	ErrDiskLow = errors.New("the disk is nearly full; the caller keeps its data and tries again later")
 
 	errClosed = errors.New("buffer is closed")
-	// ErrNoRoom is returned by Rekey when a key change cannot finish for lack
-	// of free space: the old key stays on disk for the segments it encrypts,
-	// and a later start tries again.
+	// ErrNoRoom is returned by Rekey and FinishRekey when the disk has no room
+	// for the key change. The buffer stays open and works. New observations go
+	// under the new key, if it was made already; the old key stays on disk as
+	// long as KeyChangePending says so.
 	ErrNoRoom = errors.New("not enough free space to finish the key change; the old key is kept for the old segments")
 	// errNoOwnKeys is for a system where nothing shows who may read a key file.
 	errNoOwnKeys = errors.New("a buffer cannot keep its own keys on this system: who may read a key file cannot be checked here")
@@ -150,7 +143,9 @@ type Buffer struct {
 	named   map[uint32]bool // numbers that segments name which no key opened
 	closed  bool
 	started bool
-	lock    *statedir.Lock // nil: the caller's, or given back
+	// rewriting: a key change is under way (rewrite).
+	rewriting bool
+	lock      *statedir.Lock // nil: the caller's, or given back
 
 	// freeUnknown remembers that the unknown free space was logged once.
 	freeUnknown bool
@@ -285,11 +280,10 @@ func (b *Buffer) start() error {
 		if !errors.Is(err, ErrNoRoom) {
 			return fmt.Errorf("key change not finished: %w", err)
 		}
-		b.opts.Log.Warn("buffer: the key change waits for free space")
+		b.opts.Log.Warn("buffer: " + KeyChangeWaits)
 	}
 	b.started = true
 	b.renewIdleKey()
-	b.reserveMissing = true
 	b.ensureReserve()
 	return b.pruneUnreadable()
 }

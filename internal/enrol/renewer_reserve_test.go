@@ -1,15 +1,18 @@
 package enrol_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,5 +152,50 @@ func TestRenewalReserveIsGoneDuringReplace(t *testing.T) {
 
 	if _, err := os.Stat(reservePath(store)); err != nil {
 		t.Fatalf("the reserve is not back: %v", err)
+	}
+}
+
+// TestRenewalReserveMissing: a state directory where the reserve cannot be
+// written is logged once, and the renewer comes back within an hour until it is
+// there. A leftover of a crash goes.
+func TestRenewalReserveMissing(t *testing.T) {
+	core := enroltest.NewCore(t)
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	core.SetNow(clk.Now)
+	store, r := enrolled(t, core, clk)
+	var log bytes.Buffer
+	r.Log = slog.New(slog.NewTextHandler(&log, nil))
+	leftover := filepath.Join(store.Dir(), "."+enrol.RenewalReserveFile+"-123")
+	// A directory of that name with something in it: no file can replace it.
+	inTheWay := filepath.Join(reservePath(store), "x")
+	if err := errors.Join(os.WriteFile(leftover, []byte("half"), 0o600), os.MkdirAll(inTheWay, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		wait, err := r.Step(context.Background())
+		if err != nil || wait != time.Hour {
+			t.Fatalf("wait %v, %v", wait, err)
+		}
+		clk.Advance(wait)
+	}
+	if n := strings.Count(log.String(), "reserve"); n == 0 || strings.Count(log.String(), "level=WARN") != 1 {
+		t.Fatalf("log: %s", log.String())
+	}
+	if _, err := os.Stat(leftover); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the leftover is still there: %v", err)
+	}
+	if err := os.RemoveAll(reservePath(store)); err != nil {
+		t.Fatal(err)
+	}
+	wait, err := r.Step(context.Background())
+	if err != nil || !clk.Now().Add(wait).Equal(store.RenewAt()) {
+		t.Fatalf("wait %v, %v", wait, err)
+	}
+	if fi, err := os.Stat(reservePath(store)); err != nil || fi.Size() != fsutil.ReserveSize {
+		t.Fatalf("the reserve is not there: %v", err)
+	}
+	clk.Advance(wait)
+	if wait, err := r.Step(context.Background()); err != nil || wait <= time.Hour {
+		t.Fatalf("after a renewal: wait %v, %v", wait, err)
 	}
 }

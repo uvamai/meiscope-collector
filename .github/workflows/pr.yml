@@ -53,7 +53,8 @@ jobs:
       # What root does in the state directory of the service's user, and the
       # hand-over of files to that user, is only exercised by root
       # (internal/statedir, internal/credential, internal/vault,
-      # internal/identity, and enrol without CAP_CHOWN or CAP_FOWNER and
+      # internal/identity, a full disk in internal/buffer and internal/enrol,
+      # which root has to mount, and enrol without CAP_CHOWN or CAP_FOWNER and
       # "credential vault" in cmd/meiscope-collector). The
       # step fails when those tests are skipped or missing, not only when they
       # fail. Last in the job, so no later step builds into a Go cache that
@@ -69,6 +70,13 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/coarse.img" /mnt/coarse
           sudo -E env "PATH=$PATH" TEST_COARSE_DIR=/mnt/coarse go test -count=1 -v ./internal/statedir/... ./internal/credential/... ./internal/vault/... ./internal/identity/... >"$out" 2>&1 || { cat "$out"; exit 1; }
           sudo -E env "PATH=$PATH" go test -count=1 -v -run '^(TestEnrolWithoutCAP(CHOWN|FOWNER)KeepsTheCode|TestRootGivesTheVaultSetupToTheService)$' ./cmd/meiscope-collector/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
+          # Two small file systems that the tests fill completely.
+          truncate -s 64M "$RUNNER_TEMP/full.img"
+          mkfs.ext4 -q -m 0 "$RUNNER_TEMP/full.img"
+          sudo mkdir /mnt/full-ext4 /mnt/full-tmpfs
+          sudo mount -o loop "$RUNNER_TEMP/full.img" /mnt/full-ext4
+          sudo mount -t tmpfs -o size=32M tmpfs /mnt/full-tmpfs
+          sudo -E env "PATH=$PATH" TEST_FULL_DISKS=/mnt/full-ext4:/mnt/full-tmpfs go test -p 1 -count=1 -v -run 'OnAFullDisk$' ./internal/buffer/ ./internal/enrol/ >>"$out" 2>&1 || { cat "$out"; exit 1; }
           grep -e '^--- ' -e '^ok' -e '^FAIL' "$out"
           grep -q -e '^--- PASS: TestRootHandsOverWhatItMakes ' "$out"
           grep -q -e '^--- PASS: TestOwners ' "$out"
@@ -83,6 +91,10 @@ jobs:
           grep -q -e '^--- PASS: TestNamesInTheServiceDirectory ' "$out"
           grep -q -e '^--- PASS: TestNamesInADirectoryOfSeveralUsers ' "$out"
           grep -q -e '^--- PASS: TestNamesWithTimesInSeconds ' "$out"
+          grep -q -e '^--- PASS: TestReadWhileTheServiceReplaces ' "$out"
+          grep -q -e '^--- PASS: TestNoCountOfNames ' "$out"
+          grep -q -e '^--- PASS: TestDeliveryOnAFullDisk ' "$out"
+          grep -q -e '^--- PASS: TestRenewalOnAFullDisk ' "$out"
           grep -q -e '^--- PASS: TestLinkInAStickyDirectory ' "$out"
           grep -q -e '^--- PASS: TestTheServiceTakesLocksOfRoot ' "$out"
           grep -q -e '^--- PASS: TestRootGivesTheCredentialFilesToTheService ' "$out"
