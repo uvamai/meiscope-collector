@@ -52,7 +52,7 @@ func Load(dir string, env Env) (*Config, error) {
 	}
 	defer func() { _ = d.Close() }()
 	var c *Config
-	b, _, err := d.Read(FileName, MaxFile)
+	b, _, err := d.ForSetup().Read(FileName, MaxFile)
 	if err == nil {
 		c, err = Parse(b, env)
 	}

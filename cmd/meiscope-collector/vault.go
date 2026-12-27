@@ -143,7 +143,7 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 			return fmt.Errorf("state directory: %w", err)
 		}
 		defer func() { _ = state.Close() }()
-		if err := vault.Apply(state, l, installed, conf.Names()); err != nil {
+		if err := vault.Apply(state.ForSetup(), l, installed, conf.Names()); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "these credentials now come from the vault only: %s\n", strings.Join(conf.Names(), ", "))
@@ -205,7 +205,7 @@ func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(strin
 			return fmt.Errorf("state directory: %w", err)
 		}
 		defer func() { _ = state.Close() }()
-		if err := vault.Remove(state, l, installed, marked); err != nil {
+		if err := vault.Remove(state.ForSetup(), l, installed, marked); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "the vault is no longer used; restart the collector: %s\n", advice.Restart(runtime.GOOS))

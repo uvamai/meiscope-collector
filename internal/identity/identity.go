@@ -63,9 +63,6 @@ var lockWait = 10 * time.Second
 // retired would stay trusted.
 var identityNames = []string{caFile, scopeKeysFile, metaFile, identityFile}
 
-// DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
-const DefaultDir = "/var/lib/meiscope-collector"
-
 var keyIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // ScopeSigningKey is one pinned scope-signing key (schema ScopeSigningKey).
@@ -235,7 +232,7 @@ type stateFiles struct {
 }
 
 // Rename implements fsutil.FS; tests look at the files at that moment.
-func (s stateFiles) Rename(from, to string) error { return renameIn(s.root, from, to) }
+func (s stateFiles) Rename(from, to string) error { return renameIn(s, from, to) }
 
 func newStateFiles(root *os.Root) (stateFiles, error) {
 	d, err := handOver(root)
@@ -435,7 +432,7 @@ var errShared = errors.New("seems to be used by others too")
 // nor lost+found, which a new file system has.
 func notShared(root *os.Root, ours []string) error {
 	if runtime.GOOS == "windows" {
-		return nil // no mode bits: nothing is made owner-only there
+		return nil // no mode bits; package statedir refuses a directory that others may use
 	}
 	d, err := root.Open(".")
 	if err != nil {
@@ -559,7 +556,7 @@ func writeFiles(files stateFiles, data map[string][]byte) error {
 
 // renameIn gives a finished temporary file its final name. It is a variable
 // so that a test can look at the file at the moment it gets that name.
-var renameIn = (*os.Root).Rename
+var renameIn = func(s stateFiles, from, to string) error { return s.Dir.Rename(from, to) }
 
 // handOver looks for the owner of the open directory. It is a variable so that
 // a test can have it fail.
@@ -570,39 +567,37 @@ var handOver = statedir.New
 // nothing; a test sets it to swap the directory's path at that moment.
 var opened = func(*os.Root) {}
 
-// Load reads the identity in dir. On systems with POSIX permissions it
-// refuses an identity.pem that other users can read or write, and a state
-// directory, ca.pem, scope-keys.json or identity.json that other users can
-// write or that another non-root user owns (checkPerm): each of them decides
-// whom the collector trusts.
+func notEnrolled(dir string) error {
+	return fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
+}
+
+// reading is called by Load before it reads each file. It does nothing; a test
+// sets it to change the directory at that moment.
+var reading = func(string) {}
+
+// Load reads the identity in dir. It refuses an identity.pem that other users
+// can read or write, and a state directory, ca.pem, scope-keys.json or
+// identity.json that other users can write or that another user than root owns
+// (openToLoad): each of them decides whom the collector trusts. On Windows
+// others may not read any of them either.
 func Load(dir string) (*Store, error) {
-	idPath := filepath.Join(dir, identityFile)
-	st, err := os.Stat(idPath)
+	open, done, err := openToLoad(dir)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
-		}
 		return nil, err
 	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&denyOthersAny != 0 {
-		return nil, fmt.Errorf("%s is accessible by other users (mode %v); it must be 0600", idPath, st.Mode().Perm())
-	}
-	if err := checkPerm(idPath, denyOthersAny); err != nil {
-		return nil, err
-	}
-	if err := checkPerm(dir, denyOthersWrite); err != nil {
-		return nil, err
-	}
-	for _, name := range []string{caFile, scopeKeysFile, metaFile} {
-		if err := checkPerm(filepath.Join(dir, name), denyOthersWrite); err != nil {
-			return nil, err
-		}
+	defer done()
+	read := func(name string) ([]byte, error) {
+		reading(name)
+		return open(name)
 	}
 	// identity.pem is read before the three files that go with it, as it is
 	// written after them (identityNames): a renewal saved meanwhile gives the
 	// old certificate, which Reload does not take, never the new one with an
 	// old file.
-	raw, err := os.ReadFile(filepath.Clean(idPath))
+	raw, err := read(identityFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, notEnrolled(dir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -635,16 +630,16 @@ func Load(dir string) (*Store, error) {
 	if key == nil {
 		return nil, fmt.Errorf("%s holds no private key", identityFile)
 	}
-	ca, err := os.ReadFile(filepath.Clean(filepath.Join(dir, caFile)))
+	ca, err := read(caFile)
 	if err != nil {
 		return nil, err
 	}
 	var keys []ScopeSigningKey
-	if err := readJSON(filepath.Join(dir, scopeKeysFile), &keys); err != nil {
+	if err := readJSON(read, scopeKeysFile, &keys); err != nil {
 		return nil, err
 	}
 	var m meta
-	if err := readJSON(filepath.Join(dir, metaFile), &m); err != nil {
+	if err := readJSON(read, metaFile, &m); err != nil {
 		return nil, err
 	}
 	cred := Credentials{CollectorID: m.CollectorID, CertificateChain: string(chain), CABundle: string(ca), ScopeSigningKeys: keys}
@@ -658,13 +653,13 @@ func Load(dir string) (*Store, error) {
 	}, nil
 }
 
-func readJSON(path string, v any) error {
-	b, err := os.ReadFile(filepath.Clean(path))
+func readJSON(read func(string) ([]byte, error), name string, v any) error {
+	b, err := read(name)
 	if err != nil {
 		return err
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }
@@ -692,7 +687,7 @@ func (s *Store) Replace(key crypto.Signer, cred Credentials) error {
 	if err := keysPinned(cred.ScopeSigningKeys, s.ScopeKeys()); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(s.dir)
+	root, err := statedir.OpenRoot(s.dir, false)
 	if err != nil {
 		return fmt.Errorf("state directory: %w", err)
 	}

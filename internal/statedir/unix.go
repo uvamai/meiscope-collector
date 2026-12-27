@@ -35,6 +35,10 @@ func ownerOf(st fs.FileInfo) owner {
 	return owner{int(s.Uid), int(s.Gid)}
 }
 
+func plainName(string) bool { return true }
+
+func (d *Dir) link(from, to string) error { return d.root.Link(from, to) }
+
 // links returns how many names the open file has.
 func links(f *os.File) (uint64, error) {
 	st, err := f.Stat()

@@ -65,10 +65,12 @@ func (OS) CreateTemp(dir, pattern string) (File, string, error) {
 }
 
 // Rename implements FS.
-func (OS) Rename(from, to string) error { return os.Rename(from, to) }
+func (OS) Rename(from, to string) error {
+	return WhileInUse(func() error { return os.Rename(from, to) })
+}
 
 // Remove implements FS.
-func (OS) Remove(name string) error { return os.Remove(name) }
+func (OS) Remove(name string) error { return WhileInUse(func() error { return os.Remove(name) }) }
 
 // Link gives the file from the second name to, if to is free.
 func (OS) Link(from, to string) error { return os.Link(from, to) }

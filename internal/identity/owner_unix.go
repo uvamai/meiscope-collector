@@ -9,6 +9,9 @@ import (
 	"syscall"
 )
 
+// DefaultDir is the state directory when MEISCOPE_STATE_DIR is unset.
+func DefaultDir() string { return "/var/lib/meiscope-collector" }
+
 // fileOwner returns the uid owning the file, when the platform reports it.
 func fileOwner(st fs.FileInfo) (int, bool) {
 	if s, ok := st.Sys().(*syscall.Stat_t); ok {
