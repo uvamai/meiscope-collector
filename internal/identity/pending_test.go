@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/testpki"
 )
@@ -94,8 +95,8 @@ func TestARenewalIsSavedAndThenUsed(t *testing.T) {
 	if !p.store.NotBefore().Equal(old) || p.store.Generation() != 1 || !p.again(t).NotBefore().Equal(old) {
 		t.Fatal("used already")
 	}
-	if got, notAfter, err := p.store.SavedRenewal(); err != nil || got != identity.RenewalSaved || !notAfter.After(p.now.Add(time.Hour-time.Minute)) {
-		t.Fatalf("%v, %v, %v", got, notAfter, err)
+	if got, leaf, err := p.store.SavedRenewal(); err != nil || got != identity.RenewalSaved || !leaf.NotBefore.Equal(p.now) {
+		t.Fatalf("%v, %v", got, err)
 	}
 	if err := p.store.FlushRenewal(); err != nil {
 		t.Fatal(err)
@@ -152,8 +153,16 @@ func TestOnlyALaterRenewalIsUsed(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, use %t", name, use), func(t *testing.T) {
 				p := newPending(t)
 				p.save(t)
+				saved, err := os.ReadFile(p.path(identity.PendingFile))
+				if err != nil {
+					t.Fatal(err)
+				}
 				url, key, cred := change(t, p)
 				if _, err := identity.Save(p.dir, url, key, cred); err != nil {
+					t.Fatal(err)
+				}
+				// Save removes the file; an older version does not know it.
+				if err := os.WriteFile(p.path(identity.PendingFile), saved, 0o600); err != nil {
 					t.Fatal(err)
 				}
 				before := stateFiles(t, p.dir)
@@ -324,5 +333,62 @@ func TestCleanKnowsTheSavedRenewal(t *testing.T) {
 	}
 	if err := p.store.UseRenewal(); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("use without a file: %v", err)
+	}
+}
+
+// TestFlushAsksTheSystem: for the saved file, and for each file of the identity.
+// What the system answers for any of them is the result.
+func TestFlushAsksTheSystem(t *testing.T) {
+	p := newPending(t)
+	p.save(t)
+	for _, c := range []struct {
+		name  string
+		flush func() error
+		files []string
+	}{
+		{"saved renewal", p.store.FlushRenewal, []string{identity.PendingFile}},
+		{"identity", p.store.FlushIdentity, identityFiles},
+	} {
+		for _, bad := range append([]string{""}, c.files...) {
+			var asked []string
+			restore := identity.OnSync(func(name string) error {
+				asked = append(asked, name)
+				if name == bad {
+					return fmt.Errorf("%w: %s", fsutil.ErrNotFlushed, name)
+				}
+				return nil
+			})
+			err := c.flush()
+			restore()
+			if !slices.Equal(slices.Sorted(slices.Values(asked)), slices.Sorted(slices.Values(c.files))) {
+				t.Errorf("%s: asked for %v, want %v", c.name, asked, c.files)
+			}
+			if errors.Is(err, fsutil.ErrNotFlushed) != (bad != "") || bad != "" && !strings.Contains(err.Error(), bad) {
+				t.Errorf("%s, %q not flushed: %v", c.name, bad, err)
+			}
+		}
+	}
+}
+
+// TestEnrollingAgainRemovesASavedRenewal: it belongs to the identity before, and
+// both files can hold a private key. A renewal does not touch them.
+func TestEnrollingAgainRemovesASavedRenewal(t *testing.T) {
+	p := newPending(t)
+	p.save(t)
+	if err := os.WriteFile(p.path(identity.DamagedFile), []byte("private key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, cred := credsFrom(t, p.ca, p.now.Add(-time.Minute), p.keys...)
+	if err := p.store.Replace(key, cred); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, p.path(identity.PendingFile)) || !exists(t, p.path(identity.DamagedFile)) {
+		t.Fatal("removed by a renewal")
+	}
+	if _, err := identity.Save(p.dir, pendingURL, key, cred); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(stateFiles(t, p.dir))); !slices.Equal(got, slices.Sorted(slices.Values(kept))) {
+		t.Fatalf("files %v", got)
 	}
 }

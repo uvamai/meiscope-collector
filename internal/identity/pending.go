@@ -165,18 +165,18 @@ func (s *Store) SaveRenewal(key crypto.Signer, cred Credentials) error {
 }
 
 // SavedRenewal looks for a saved renewal, decides whether it may be used, and
-// says until when its certificate is valid. One that may never be used is removed
+// returns its certificate. One that may never be used is removed
 // (ErrRenewalDeleted, ErrRenewalDamaged). With any other error the file is
 // kept, and the question can be asked again.
-func (s *Store) SavedRenewal() (state Renewal, notAfter time.Time, err error) {
+func (s *Store) SavedRenewal() (state Renewal, leaf *x509.Certificate, err error) {
 	err = s.inStateDir(func(files stateFiles) error {
 		r, st, err := s.decide(files)
 		if err == nil && st != NoRenewal {
-			state, notAfter = st, r.cert.Leaf.NotAfter
+			state, leaf = st, r.cert.Leaf
 		}
 		return err
 	})
-	return state, notAfter, err
+	return state, leaf, err
 }
 
 // decide reads PendingFile and compares it with the identity on disk. The caller
@@ -215,11 +215,14 @@ func (s *Store) FlushRenewal() error { return s.flush(PendingFile) }
 // FlushIdentity does the same for the files of the identity in use.
 func (s *Store) FlushIdentity() error { return s.flush(identityNames...) }
 
+// syncName is fsutil.SyncName, for a test to look at the calls.
+var syncName = fsutil.SyncName
+
 func (s *Store) flush(names ...string) error {
 	return s.inStateDir(func(files stateFiles) error {
 		var errs []error
 		for _, name := range names {
-			errs = append(errs, fsutil.SyncName(files, name))
+			errs = append(errs, syncName(files, name))
 		}
 		return errors.Join(errs...)
 	})
@@ -251,12 +254,17 @@ func (s *Store) DropRenewal() error {
 		if state == RenewalSaved {
 			return errors.New("the saved renewal is not used yet")
 		}
-		var errs []error
-		for _, name := range []string{PendingFile, DamagedFile} {
-			if err := files.Remove(name); !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
-			}
-		}
-		return errors.Join(errs...)
+		return dropSaved(files)
 	})
+}
+
+// dropSaved removes what is left of a saved renewal.
+func dropSaved(files stateFiles) error {
+	var errs []error
+	for _, name := range []string{PendingFile, DamagedFile} {
+		if err := files.Remove(name); !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

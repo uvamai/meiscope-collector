@@ -555,6 +555,9 @@ func (s *Store) write(files stateFiles, core string, key crypto.Signer, cred Cre
 	}); err != nil {
 		return err
 	}
+	if !renewal {
+		_ = dropSaved(files) // of the identity before; if it stays, the start of the service removes it
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gen++

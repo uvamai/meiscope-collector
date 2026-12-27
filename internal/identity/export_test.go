@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
@@ -108,4 +109,13 @@ func SetLockWait(d time.Duration) (restore func()) {
 	prev := lockWait
 	lockWait = d
 	return func() { lockWait = prev }
+}
+
+// OnSync has every name that FlushRenewal and FlushIdentity write out go to f
+// instead, until the returned function is called. Tests that use it must not run
+// in parallel.
+func OnSync(f func(name string) error) (restore func()) {
+	prev := syncName
+	syncName = func(_ fsutil.FS, name string) error { return f(name) }
+	return func() { syncName = prev }
 }
