@@ -195,7 +195,18 @@ func TestRenewalReserveMissing(t *testing.T) {
 		t.Fatalf("the reserve is not there: %v", err)
 	}
 	clk.Advance(wait)
-	if wait, err := r.Step(context.Background()); err != nil || wait <= time.Hour {
+	wait, err = r.Step(context.Background())
+	if err != nil || wait <= time.Hour {
 		t.Fatalf("after a renewal: wait %v, %v", wait, err)
+	}
+
+	// The same directly after a renewal.
+	if err := errors.Join(os.Remove(reservePath(store)), os.MkdirAll(inTheWay, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(wait)
+	before := store.NotAfter()
+	if wait, err = r.Step(context.Background()); err != nil || wait != time.Hour || !store.NotAfter().After(before) {
+		t.Fatalf("after a renewal without the reserve: wait %v, %v", wait, err)
 	}
 }

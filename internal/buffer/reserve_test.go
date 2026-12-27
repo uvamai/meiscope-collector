@@ -200,6 +200,104 @@ func TestDeliveryBringsTheReserveBack(t *testing.T) {
 	}
 }
 
+// TestReserveAfterAFailedSwap: the disk is full, and a sync fails after the
+// reserve got the name of the position. Later there is space for one write: the
+// reserve comes back, and the next full disk is no problem.
+func TestReserveAfterAFailedSwap(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := b.Enqueue(ctx, numbered(0, 5)); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	d.Hook = func(op, name string) error {
+		switch {
+		case op == "write" && strings.HasPrefix(path.Base(name), ".position-"):
+			return errFull
+		case op == "rename" && path.Base(name) == positionName:
+			swapped = true
+		case op == "syncdir" && swapped:
+			return syscall.EIO
+		}
+		return nil
+	}
+	c := &core{calls: 1}
+	if _, err := b.Flush(ctx, c, 1); !errors.Is(err, syscall.EIO) || !swapped || b.Depth() != 5 {
+		t.Fatalf("%v, swapped %t, depth %d", err, swapped, b.Depth())
+	}
+	d.Hook = nil
+	c.calls = 1
+	_, _ = b.Flush(ctx, c, 1)
+	if n := len(d.Files()[filepath.Join(dirOnDisk, reserveName)]); n != headerSize || b.Depth() != 4 {
+		t.Fatalf("the reserve has %d bytes, depth %d", n, b.Depth())
+	}
+	fullFor(d, errFull, ".position-", ".reserve-")
+	if err := drain(b, c); err != nil || b.Depth() != 0 {
+		t.Fatalf("%v, depth %d", err, b.Depth())
+	}
+	if err := onlyReserve(d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDeletedReserve: somebody deletes the reserve while the buffer is open.
+// A full disk then stops delivery; with space both go on.
+func TestDeletedReserve(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	if err := errors.Join(b.Enqueue(ctx, numbered(0, 3)), d.Remove(filepath.Join(dirOnDisk, reserveName))); err != nil {
+		t.Fatal(err)
+	}
+	fullFor(d, errFull, ".position-", ".reserve-")
+	if _, err := b.Flush(ctx, &core{calls: 1}, 1); !errors.Is(err, errFull) || b.Depth() != 3 {
+		t.Fatalf("%v, depth %d", err, b.Depth())
+	}
+	d.Hook = nil
+	_, _ = b.Flush(ctx, &core{calls: 1}, 1)
+	if err := onlyReserve(d); err != nil || b.Depth() != 2 {
+		t.Fatalf("%v, depth %d", err, b.Depth())
+	}
+}
+
+// TestClosedBufferWritesNoReserve: the directory may have another owner.
+func TestClosedBufferWritesNoReserve(t *testing.T) {
+	d := powerloss.New()
+	fullFor(d, errFull, ".reserve-")
+	b, _ := mustOpen(t, d)
+	d.Hook = nil
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enqueue(ctx, numbered(0, 1)); !errors.Is(err, errClosed) {
+		t.Fatal(err)
+	}
+	if n := len(d.Files()); !b.reserveMissing || n != 0 {
+		t.Fatalf("%d files", n)
+	}
+}
+
+// TestNewPositionAfterALostOne: it says what was delivered as far as that is
+// known, so that the deleted segments are not taken for a loss.
+func TestNewPositionAfterALostOne(t *testing.T) {
+	d, names := segments(t)
+	b, _ := mustOpen(t, d)
+	first, _ := segmentNumber(path.Base(names[1]))
+	_, _ = b.Flush(ctx, &core{calls: 1}, int(first)-1) //nolint:gosec // small
+	if len(segmentFiles(d)) != len(names)-1 {
+		t.Fatalf("%d segments left", len(segmentFiles(d)))
+	}
+	if err := errors.Join(b.Close(), d.Remove(filepath.Join(dirOnDisk, mainStream, positionName))); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = mustOpen(t, d)
+	if err := errors.Join(b.Enqueue(ctx, numbered(50, 1)), b.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if b, log := mustOpen(t, d); b.Corrupt() != 0 || log.Len() > 0 {
+		t.Fatalf("corrupt %d, %s", b.Corrupt(), log.String())
+	}
+}
+
 // TestReserveNotRewrittenWhenPresent: a start writes the reserve only when it
 // is missing or has the wrong size.
 func TestReserveNotRewrittenWhenPresent(t *testing.T) {

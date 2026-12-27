@@ -302,6 +302,7 @@ func TestEverySyncWithKeysIsNeeded(t *testing.T) {
 // sent in between. Nothing is lost. A full disk closes it only when a file is
 // already replaced or deleted.
 func TestRekeyFails(t *testing.T) {
+	needOwnKeys(t)
 	for _, why := range []syscall.Errno{syscall.EIO, errFull} {
 		t.Run(why.Error(), func(t *testing.T) { rekeyFails(t, why) })
 	}

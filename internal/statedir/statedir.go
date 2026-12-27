@@ -202,7 +202,11 @@ func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, er
 		}
 		_ = f.Close()
 		if errors.Is(err, errNoNames) {
-			continue // replaced after it was opened, unless it is always like that
+			// Replaced after it was opened, unless it is always like that. A
+			// rename that is under way may need a moment: until it is complete,
+			// the name still leads to the file without names.
+			time.Sleep(time.Duration(try+1) * time.Millisecond)
+			continue
 		}
 		if err != nil {
 			return nil, err

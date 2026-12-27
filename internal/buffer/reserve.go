@@ -132,6 +132,9 @@ func (b *Buffer) useReserve(path string, data []byte) error {
 
 func (b *Buffer) overwriteReserve(data []byte) error {
 	f, err := b.fs.OpenFile(b.reservePath(), os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		b.reserveMissing = true // somebody deleted it; ensureReserve writes it again
+	}
 	if err != nil {
 		return err
 	}

@@ -21,8 +21,10 @@ This file is renamed to the version at its release.
   or a renewal can leave in the state directory, is removed at the next start
   of the service.
 - The local buffer takes nothing new when its disk is nearly full, and still
-  sends what waits, also on a full disk (docs/adapters.md, "When the disk is
-  nearly full"). The buffer directory has a new small file `reserve`.
+  sends what waits, also on a full disk, except on copy-on-write file systems
+  such as Btrfs and ZFS, where sending goes on when there is space
+  (docs/adapters.md, "When the disk is nearly full"). The buffer directory has a
+  new small file `reserve`.
 - The service keeps a file `renewal.reserve` of 1 MiB in the state directory, so
   that a full disk does not stop the renewal of its certificate.
 - `credential list` prints a stored name that is not a valid credential name

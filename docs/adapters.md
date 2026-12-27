@@ -199,7 +199,9 @@ with "the disk is nearly full", the adapter does not advance its cursor, and
 the same data is read again once there is space. What waits is still sent, also
 on a disk that is completely full: for that the buffer keeps a small file,
 `reserve`, whose place on the disk it uses for the next position. Leave that
-file where it is. Where the system does not say how much space is free, the
+file where it is. On Btrfs, ZFS, APFS and other copy-on-write file systems
+sending stops when the disk is completely full, and goes on when there is space;
+nothing is lost. Where the system does not say how much space is free, the
 buffer takes data without this check and logs one warning.
 
 ### Damaged files, other versions and a new key
