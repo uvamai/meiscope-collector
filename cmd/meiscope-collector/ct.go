@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/ct"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -159,7 +160,24 @@ func ctLoop(ctx context.Context, clk clock.Clock, every time.Duration, poll func
 	}
 }
 
+// Logged when the saved CT progress is of another mode or key (ct.State.Enter).
+// The second line only with positions in logs.
+const (
+	ctRestartMessage = "the privacy mode or the hostname key was changed: Cert Spotter is read again from the beginning"
+	ctGapMessage     = "the CT logs in MEISCOPE_CT_LOGS are not read again: a certificate that was found only there before the change is not sent under its new name"
+)
+
 func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, mode modeSource, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
+	policy := mode()
+	if !policy.Valid() {
+		return privacy.ErrNoPolicy
+	}
+	if logs, changed := st.Enter(policy.Epoch()); changed {
+		log.Warn(ctRestartMessage)
+		if logs > 0 {
+			log.Warn(ctGapMessage, "logs", logs)
+		}
+	}
 	if sub != nil {
 		ds, err := ownedDomains(ctx, sub, log)
 		if err != nil {

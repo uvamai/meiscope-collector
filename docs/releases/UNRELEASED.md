@@ -51,6 +51,12 @@ This file is renamed to the version at its release.
   this version does not have, collects and sends nothing. `GET /status` then has
   `"blocked": "privacy_mode"` (docs/install.md). A renewal keeps the mark of this
   mode in `identity.pem`.
+- The files with the progress of CT polls and adapters belong to one privacy mode
+  and key; a file of an earlier version is used on. After a change of either, the
+  sources are read again from the beginning, and the log says so. The logs in
+  `MEISCOPE_CT_LOGS` are the exception: "the CT logs in MEISCOPE_CT_LOGS are not
+  read again: a certificate that was found only there before the change is not
+  sent under its new name".
 - `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
   kept for keys of the collector itself.
 - On Linux the collector asks the kernel not to write its memory to a file after

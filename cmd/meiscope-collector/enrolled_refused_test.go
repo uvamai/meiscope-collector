@@ -749,6 +749,7 @@ func TestEnrolledTransportErrorsNeverShowCoreURLCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	rt.loadMode(ctx) // as run does when it has the lock
 	// Every call an enrolled run makes to the core: scopes, renewal, CT.
 	if err := rt.scopes.Refresh(ctx); err == nil {
 		t.Fatal("the scope fetch reached a core that is down")

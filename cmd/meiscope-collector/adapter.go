@@ -271,6 +271,9 @@ func (s *stdoutSink) Enqueue(_ context.Context, obs []submit.Observation) error 
 	return nil
 }
 
+// cursorsRestartMessage is logged when the cursors are of another mode or key.
+const cursorsRestartMessage = "the privacy mode or the hostname key was changed: every adapter instance is read again from the beginning"
+
 func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps adapterDeps) error {
 	fs := flag.NewFlagSet("adapter run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -354,9 +357,12 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
 		stateFile = ""
 	}
-	cursors, err := adapter.LoadCursors(stateFile)
+	cursors, err := adapter.LoadCursors(stateFile, policy.Epoch())
 	if err != nil {
 		return err
+	}
+	if cursors.Changed() {
+		log.Warn(cursorsRestartMessage)
 	}
 	// Observations held by an earlier run: the core had them switched off.
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}

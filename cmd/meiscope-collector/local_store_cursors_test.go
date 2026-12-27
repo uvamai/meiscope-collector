@@ -84,7 +84,7 @@ func TestCoreSwitchForEveryLocalStoreCursor(t *testing.T) {
 				HTTP: &http.Client{Transport: recordedSource{t, tc.dir}}, Creds: staticCreds{"synthetic": "synthetic"},
 				Clock: clk, Log: quietLog(), Features: adapter.Features{LocalStoreV1: true},
 			}
-			cursors, _ := adapter.LoadCursors("")
+			cursors, _ := adapter.LoadCursors("", "full")
 			sw := &coreSwitch{log: quietLog()}
 			for i, on := range switches {
 				core.SetLocalStore(on)

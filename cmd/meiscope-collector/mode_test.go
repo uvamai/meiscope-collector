@@ -214,7 +214,7 @@ func TestDryRunsKeepNamesIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			instances[0].Settings["host"] = "a." + markedName + ".example"
-			cursors, err := adapter.LoadCursors("")
+			cursors, err := adapter.LoadCursors("", "full")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -238,6 +238,89 @@ func TestDryRunsKeepNamesIn(t *testing.T) {
 				t.Errorf("no mode: %v, printed %s", err, out)
 			}
 		})
+	}
+}
+
+// TestProgressOfAnotherModeIsReadAgain: a poll and an adapter run after a change
+// of the mode or the key read everything again and say so, once, and what they
+// then save counts.
+func TestProgressOfAnotherModeIsReadAgain(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.core.Submit.SetDomains("owned.example")
+	dir := t.TempDir()
+	ctState, cursors := filepath.Join(dir, "ct.json"), filepath.Join(dir, "cursors.json")
+	ctEnv, adapterEnv := f.ctEnv(t, map[string]string{"MEISCOPE_CT_STATE_FILE": ctState}), f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": cursors})
+	config := writeConfig(t)
+	replace := func(path, old, with string) {
+		t.Helper()
+		b, err := os.ReadFile(path) //nolint:gosec // a file of the test
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.Replace(string(b), old, with, 1)), 0o600); err != nil { //nolint:gosec // a file of the test
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		run    func(log io.Writer) error
+		change func()
+		say    []string
+	}{
+		"ct-poll": {
+			func(log io.Writer) error {
+				return ctPollCmd(context.Background(), nil, io.Discard, log, ctEnv, testDeps(nil))
+			},
+			func() {
+				replace(ctState, "{", `{"epoch":"h1:other",`)
+				replace(ctState, `"log_next": {}`, `"log_next": {"https://log.example/": 7}`)
+			},
+			[]string{ctRestartMessage, ctGapMessage},
+		},
+		"adapter run": {
+			func(log io.Writer) error {
+				return adapterCmd(context.Background(), []string{"run", "--config", config}, io.Discard, log, adapterEnv, adapterTestDeps(nil))
+			},
+			func() {
+				replace(cursors, "{", `{"epoch":"h1:other","cursors":{`)
+				b, _ := os.ReadFile(cursors)                                         //nolint:gosec // a file of the test
+				if err := os.WriteFile(cursors, append(b, '}'), 0o600); err != nil { //nolint:gosec // a file of the test
+					t.Fatal(err)
+				}
+			},
+			[]string{cursorsRestartMessage},
+		},
+	} {
+		// The first run, one with nothing new, one after the change, and again
+		// one with nothing new.
+		for i, sends := range []bool{true, false, true, false} {
+			if i == 2 {
+				c.change()
+			}
+			var log bytes.Buffer
+			before := len(f.core.Submit.Batches())
+			if err := c.run(&log); err != nil {
+				t.Fatalf("%s, run %d: %v", name, i+1, err)
+			}
+			if sent := len(f.core.Submit.Batches()) > before; sent != sends {
+				t.Errorf("%s, run %d: sent %v", name, i+1, sent)
+			}
+			for _, m := range c.say {
+				if strings.Contains(log.String(), m) != (i == 2) {
+					t.Errorf("%s, run %d: %q in the log: %v", name, i+1, m, i != 2)
+				}
+			}
+		}
+	}
+	if b, err := os.ReadFile(ctState); err != nil || !strings.Contains(string(b), `"https://log.example/": 7`) { //nolint:gosec // a file of the test
+		t.Errorf("the position in the log is lost: %v, %s", err, b)
+	}
+}
+
+// TestNoPollWithoutAMode: neither a CT service nor the core is asked.
+func TestNoPollWithoutAMode(t *testing.T) {
+	st := ct.NewState()
+	if err := pollOnce(context.Background(), nil, st, "", inMode(privacy.Policy{}), nil, "", io.Discard, quietLog()); !errors.Is(err, privacy.ErrNoPolicy) {
+		t.Error(err)
 	}
 }
 
