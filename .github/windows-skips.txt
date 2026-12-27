@@ -70,6 +70,7 @@ internal/fsutil freespace_unix_test.go # statfs and the errors of a full disk un
 internal/identity exists_unix_test.go # POSIX modes
 internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user
+internal/identity inspect_unix_test.go # POSIX owners, modes and links
 internal/identity owner_unix_test.go # POSIX modes and owners, directories that are replaced
 internal/identity reload_unix_test.go # replaces files while they are read
 internal/statedir file_unix_test.go # POSIX owners and links, files that are replaced while they are read

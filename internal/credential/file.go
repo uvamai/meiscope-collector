@@ -40,6 +40,13 @@ type FileSource struct {
 	IdentityPath string
 }
 
+// The names of the two files in the state directory, where the collector looks
+// for them when no setting says otherwise.
+const (
+	DefaultFile    = "credentials.age"
+	DefaultKeyFile = "credentials-key.txt"
+)
+
 // ErrNoFile is returned for a credential file that does not exist. It is not
 // ErrNotFound: a wrong path must not look like a file without the credential,
 // which some callers accept.
@@ -164,6 +171,9 @@ func readFile(path string) ([]byte, fs.FileMode, error) {
 
 func (f FileSource) identities() ([]age.Identity, error) {
 	b, mode, err := readFile(f.IdentityPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("the credential identity %s does not exist: put it back from your backup, or run \"meiscope-collector credential init\" if nothing was stored yet", f.IdentityPath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
 	}
@@ -280,17 +290,28 @@ func (f FileSource) WithLock(ctx context.Context, create bool, do func(*Locked) 
 	return do(LockedIn(d, name, f))
 }
 
-// Set stores value under ref. The reference must be valid and the value
-// non-empty.
-func (l *Locked) Set(ref, value string) error {
+// MaySet says why Set refuses ref, or nil: it is no reference, or names a key
+// that the collector makes itself. A mistyped one would make new host-name
+// hashes that match none of the old ones.
+func MaySet(ref string) error {
 	if !refPattern.MatchString(ref) {
 		return fmt.Errorf("invalid credential reference %q", ref)
 	}
+	switch ref {
+	case RefHostnameKey, RefHostnameKeyPrevious, RefSignInMarkKey:
+		return fmt.Errorf("credential %s: %w", ref, ErrReserved)
+	}
+	return nil
+}
+
+// Set stores value under ref. The reference must be one that MaySet allows
+// and the value non-empty.
+func (l *Locked) Set(ref, value string) error {
+	if err := MaySet(ref); err != nil {
+		return err
+	}
 	if value == "" {
 		return errors.New("empty credential value")
-	}
-	if ref == RefSignInMarkKey {
-		return fmt.Errorf("credential %s: %w", ref, ErrReserved)
 	}
 	return l.change(true, func(m map[string]string) error {
 		if c, _ := contents(m); slices.Contains(c.VaultNames, ref) { // a damaged list is reported by whoever reads through it

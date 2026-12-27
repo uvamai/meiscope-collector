@@ -592,7 +592,7 @@ func Load(dir string) (*Store, error) {
 	st, err := os.Stat(idPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
+			return nil, noIdentity(dir)
 		}
 		return nil, err
 	}
@@ -610,11 +610,20 @@ func Load(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	return parse(dir, func(name string) ([]byte, error) { return os.ReadFile(filepath.Clean(filepath.Join(dir, name))) })
+}
+
+func noIdentity(dir string) error {
+	return fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
+}
+
+// parse makes the Store of dir from its files, which read returns by name.
+func parse(dir string, read func(name string) ([]byte, error)) (*Store, error) {
 	// identity.pem is read before the three files that go with it, as it is
 	// written after them (identityNames): a renewal saved meanwhile gives the
 	// old certificate, which Reload does not take, never the new one with an
 	// old file.
-	raw, err := os.ReadFile(filepath.Clean(idPath))
+	raw, err := read(identityFile)
 	if err != nil {
 		return nil, err
 	}
@@ -647,16 +656,16 @@ func Load(dir string) (*Store, error) {
 	if key == nil {
 		return nil, fmt.Errorf("%s holds no private key", identityFile)
 	}
-	ca, err := os.ReadFile(filepath.Clean(filepath.Join(dir, caFile)))
+	ca, err := read(caFile)
 	if err != nil {
 		return nil, err
 	}
 	var keys []ScopeSigningKey
-	if err := readJSON(filepath.Join(dir, scopeKeysFile), &keys); err != nil {
+	if err := readJSON(read, scopeKeysFile, &keys); err != nil {
 		return nil, err
 	}
 	var m meta
-	if err := readJSON(filepath.Join(dir, metaFile), &m); err != nil {
+	if err := readJSON(read, metaFile, &m); err != nil {
 		return nil, err
 	}
 	cred := Credentials{CollectorID: m.CollectorID, CertificateChain: string(chain), CABundle: string(ca), ScopeSigningKeys: keys}
@@ -670,13 +679,13 @@ func Load(dir string) (*Store, error) {
 	}, nil
 }
 
-func readJSON(path string, v any) error {
-	b, err := os.ReadFile(filepath.Clean(path))
+func readJSON(read func(name string) ([]byte, error), name string, v any) error {
+	b, err := read(name)
 	if err != nil {
 		return err
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }

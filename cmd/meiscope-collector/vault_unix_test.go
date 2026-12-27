@@ -55,6 +55,36 @@ func TestRootGivesTheVaultSetupToTheService(t *testing.T) {
 	check(2)
 }
 
+// TestRootSetsUpCredentialsForTheService: without any setting, what root stores
+// is where the service looks, and belongs to it.
+func TestRootSetsUpCredentialsForTheService(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
+	}
+	const serviceUser, serviceGroup = 61693, 61694
+	state, call := defaultStore(t)
+	if err := errors.Join(os.Mkdir(state, 0o700), os.Chown(state, serviceUser, serviceGroup)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][]string{{"init"}, {"set", "api_token"}} {
+		if _, err := call("v1\n", c...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"credentials.age", "credentials-key.txt", "credentials.lock"} {
+		st, err := os.Lstat(filepath.Join(state, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := st.Sys().(*syscall.Stat_t); s.Uid != serviceUser || s.Gid != serviceGroup || st.Mode() != 0o600 {
+			t.Errorf("%s: %d:%d %v", name, s.Uid, s.Gid, st.Mode())
+		}
+	}
+	if out, err := call("", "list"); err != nil || strings.TrimSpace(out) != "api_token" {
+		t.Errorf("list as root: %v, %q", err, out)
+	}
+}
+
 // TestVaultOffWithoutSudo: what is not to be seen is neither "no vault" nor a
 // damaged setup, and nothing of it is changed.
 func TestVaultOffWithoutSudo(t *testing.T) {

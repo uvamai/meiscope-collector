@@ -39,6 +39,8 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 UMask=0077
+# A memory image would hold the private key and the credentials.
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

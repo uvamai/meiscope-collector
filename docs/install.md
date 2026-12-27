@@ -698,28 +698,36 @@ Credentials (the Fleet API token, the Cert Spotter key, the proxy login, the
 buffer key) are read from an age-encrypted file; the process environment is
 not a credential source in release builds.
 
-Put both files into the collector's state directory. The packaged service runs
-under a user that systemd picks, and that directory is the only place whose
-files belong to this user; in a directory of another user it cannot read
-them. Add these lines to `/etc/meiscope-collector/collector.env`:
-
-```sh
-MEISCOPE_CREDENTIAL_FILE=/var/lib/meiscope-collector/credentials.age
-# the collector's keystore
-MEISCOPE_CREDENTIAL_KEY_FILE=/var/lib/meiscope-collector/credentials-key.txt
-```
-
-Then, in a root shell (`sudo -s`):
+The file is `credentials.age` in the state directory
+(`/var/lib/meiscope-collector`), and its key, the collector's keystore, is
+`credentials-key.txt` beside it. No setting is needed. In a root shell
+(`sudo -s`):
 
 ```sh
 set -a; . /etc/meiscope-collector/collector.env; set +a
-meiscope-collector credential init                    # creates the age identity
+meiscope-collector credential init                    # creates the key
 meiscope-collector credential set fleet_api_token     # asks for the value
 head -c 32 /dev/urandom | base64 | meiscope-collector credential set buffer_key
 meiscope-collector credential list                    # names only, never values
 meiscope-collector credential delete fleet_api_token  # removes one
-systemctl restart meiscope-collector                  # after a change in collector.env
+systemctl restart meiscope-collector                  # after the first "credential set"
 ```
+
+The first line loads the settings of the service: a command started with `sudo`
+does not see them. `credential set` and `credential delete` print the file they
+changed.
+
+To keep the two files elsewhere, set both `MEISCOPE_CREDENTIAL_FILE` and
+`MEISCOPE_CREDENTIAL_KEY_FILE` in `/etc/meiscope-collector/collector.env`. The
+files in the state directory are then not read. The packaged service runs under a
+user that systemd picks, and the state directory is the only place whose files
+belong to this user; in a directory of another user it cannot read them.
+
+With both files in one directory the encryption helps only when the credential
+file is copied alone. Whoever can read the directory, as root can, has both. The
+same holds for the private key of the collector, which is there too. The packaged
+service writes no memory image after a crash (`LimitCORE=0`), because it would
+hold these values. For a container use `docker run --ulimit core=0`.
 
 Run as root, `credential init`, `credential set` and `enrol` give each file
 they write to the user that owns the directory, so the service can read it. In
@@ -744,7 +752,9 @@ name in `MEISCOPE_BUFFER_KEY_REF`), `hostname_key`, `hostname_key_previous`,
 `signin_mark_key`, `vault_secret_id` and `vault_client_secret`. No adapter,
 proxy, CT or receiver setting can use one of them as its credential, and
 `credential delete` refuses the first four, because data that waits on the
-host cannot be read without its key. A command that does not see
+host cannot be read without its key. `credential set` refuses
+`hostname_key`, `hostname_key_previous` and `signin_mark_key`: only the
+collector itself writes them. A command that does not see
 `MEISCOPE_BUFFER_KEY_REF` (the lines above load it from `collector.env`)
 cannot know another name of the buffer key. `credential delete` then refuses
 every value that has the form of one, 32 bytes in base64, and says how to go

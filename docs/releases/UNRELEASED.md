@@ -10,6 +10,9 @@ This file is renamed to the version at its release.
   neither. With both set and nothing stored yet, the service starts, but Cert
   Spotter is no longer asked; certificate transparency goes on with crt.sh
   only. Store a credential with `credential set`, or remove both settings.
+- **A credential file in the state directory is now used without a setting.** If
+  `credentials.age` is there and you removed the two settings to stop using it,
+  move the file away.
 - **Run a dry run on an installed collector as root.** `adapter run`,
   `ct-poll`, `ct-baseline` and `receiver run` now stop when there is a state
   directory that they cannot read, also when they send nothing. Without a state
@@ -40,6 +43,13 @@ This file is renamed to the version at its release.
   new small file `reserve`.
 - The service keeps a file `renewal.reserve` of 1 MiB in the state directory, so
   that a full disk does not stop the renewal of its certificate.
+- The credential file no longer needs a setting: without one it is
+  `credentials.age` in the state directory, with its key `credentials-key.txt`
+  beside it. `credential set` and `credential delete` print the file they
+  changed.
+- `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
+  kept for keys of the collector itself.
+- The packaged service writes no memory image after a crash.
 - `credential list` prints a stored name that is not a valid credential name
   in quotes, with its control characters escaped.
 - A release has a Windows file only when the file is signed. Signing is not set
