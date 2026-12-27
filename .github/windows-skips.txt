@@ -13,6 +13,7 @@ internal/identity TestLoadRefusesTrustFilesWritableByOthers # sets POSIX modes
 internal/identity TestLoadRefusesFilesOwnedByAnotherUser # needs chown
 internal/identity TestTheLockIsNotAnotherUsersFile # sets POSIX modes
 internal/buffer TestKeyFile # sets POSIX modes and owners
+internal/logfile TestFileMode # looks at POSIX modes
 
 # The buffer does not keep its own keys on Windows
 # (TestOwnKeysNeedPrivateFiles checks that it refuses to).
