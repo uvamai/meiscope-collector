@@ -10,6 +10,7 @@ internal/identity TestLoadRefusesIdentityReadableByOthers # sets POSIX modes
 internal/identity TestSaveWritesOwnerOnlyFiles # sets POSIX modes
 internal/identity TestLoadRefusesTrustFilesWritableByOthers # sets POSIX modes
 internal/identity TestLoadRefusesFilesOwnedByAnotherUser # needs chown
+internal/identity TestTheLockIsNotAnotherUsersFile # sets POSIX modes
 internal/buffer TestKeyFile # sets POSIX modes and owners
 
 # The buffer does not keep its own keys on Windows
@@ -33,6 +34,9 @@ internal/buffer TestRekeyFails # needs own keys
 internal/buffer TestRewriteKeepsDamageInItsPlace # needs own keys
 internal/buffer TestSegmentThatNamesTheHighestKeyNumber # needs own keys
 internal/buffer TestUnreadableKeyIsNotLost # needs own keys
+
+# Windows does not allow what they do first.
+internal/identity TestSaveStaysInTheDirectoryItOpened # renames a directory that is open
 
 # They need something that this job does not set up.
 internal/adapter/osquery TestFleetIntegration # needs Linux containers
