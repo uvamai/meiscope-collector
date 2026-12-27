@@ -385,10 +385,7 @@ func reserveLoss(n int, seed uint64) (over bool, _ error) {
 	r := rand.New(rand.NewPCG(uint64(n), seed)) //nolint:gosec // reproducible on purpose
 	d, c, clk := powerloss.New(), &core{}, newClock()
 	open := func(log *bytes.Buffer) (*Buffer, error) {
-		if checksPrivate {
-			return Open(ownKeys(d, clk, log))
-		}
-		return Open(options(d, log))
+		return Open(ownKeys(d, clk, log))
 	}
 	b, err := open(&bytes.Buffer{})
 	if err != nil {
@@ -408,9 +405,7 @@ func reserveLoss(n int, seed uint64) (over bool, _ error) {
 			c.calls = 1
 			_, _ = s.Flush(ctx, c, 2)
 		}
-		if checksPrivate {
-			_ = b.Rekey()
-		}
+		_ = b.Rekey()
 	}
 	over = !d.Lost()
 	left := b.Depth() + ct.Depth()

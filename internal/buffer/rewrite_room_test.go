@@ -16,7 +16,6 @@ import (
 // room leaves the old segment in use, the buffer open and working, and a later
 // start with room finishes it.
 func TestRewriteWithoutRoom(t *testing.T) {
-	needOwnKeys(t)
 	d, clk := powerloss.New(), newClock()
 	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
 	o := ownKeys(d, clk, &bytes.Buffer{})
@@ -65,7 +64,6 @@ func TestRewriteWithoutRoom(t *testing.T) {
 // a further Rekey on a full disk finishes the unfinished change instead of
 // making another key.
 func TestRekeyWithoutRoom(t *testing.T) {
-	needOwnKeys(t)
 	d, clk := powerloss.New(), newClock()
 	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
 	o := ownKeys(d, clk, &bytes.Buffer{})
@@ -117,7 +115,6 @@ func TestRekeyWithoutRoom(t *testing.T) {
 // TestStartLogsWhenKeyChangeWaits: a start that finds an unfinished key change
 // with no room logs that it waits for free space.
 func TestStartLogsWhenKeyChangeWaits(t *testing.T) {
-	needOwnKeys(t)
 	d, clk := powerloss.New(), newClock()
 	fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: true}
 	o := ownKeys(d, clk, &bytes.Buffer{})
@@ -175,7 +172,6 @@ func waiting(t *testing.T) (*powerloss.Disk, *fakeSpace, *Buffer, Options) {
 // TestFinishRekey: a change that waits goes on without a start and without
 // another key, once there is room. New observations are never under the old key.
 func TestFinishRekey(t *testing.T) {
-	needOwnKeys(t)
 	d, fs, b, _ := waiting(t)
 	if err := b.FinishRekey(); !errors.Is(err, ErrNoRoom) || !b.KeyChangePending() {
 		t.Fatalf("without room: %v", err)
@@ -207,7 +203,6 @@ func TestFinishRekey(t *testing.T) {
 // TestDeliveryEndsAKeyChange: when what was under the old key is delivered, the
 // old key goes, also on a full disk.
 func TestDeliveryEndsAKeyChange(t *testing.T) {
-	needOwnKeys(t)
 	d, fs, b, _ := waiting(t)
 	fs.free = 600 << 20
 	if err := b.Enqueue(ctx, numbered(3, 2)); err != nil {
@@ -238,7 +233,6 @@ func TestDeliveryEndsAKeyChange(t *testing.T) {
 // TestALossAtTheStartKeepsTheOldKey: a start that passes a loss in one stream
 // writes a position before the others are loaded. The old key stays for them.
 func TestALossAtTheStartKeepsTheOldKey(t *testing.T) {
-	needOwnKeys(t)
 	d, fs, b, o := waiting(t) // main is under the old key
 	fs.free = 600 << 20
 	ct, err := b.Named("ct") // loaded before main
@@ -280,7 +274,6 @@ func TestALossAtTheStartKeepsTheOldKey(t *testing.T) {
 // full while a segment was copied. The buffer works on, and a start on the full
 // disk opens it too.
 func TestDiskFullDuringTheCopy(t *testing.T) {
-	needOwnKeys(t)
 	for _, known := range []bool{true, false} {
 		d := powerloss.New()
 		fs := &fakeSpace{free: 10 << 30, total: 1 << 40, known: known}

@@ -219,12 +219,20 @@ func (b *Buffer) readStart(path string, n int64) ([]byte, int64, error) {
 		return nil, 0, err
 	}
 	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
+	raw, st, err := startOf(f, n)
 	if err != nil {
 		return nil, 0, err
 	}
+	return raw, st.Size(), nil
+}
+
+func startOf(f fsutil.File, n int64) ([]byte, fs.FileInfo, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
 	raw := make([]byte, min(n, st.Size()))
-	return raw, st.Size(), readAt(f, raw, 0)
+	return raw, st, readAt(f, raw, 0)
 }
 
 // load takes over what survey found.
@@ -742,14 +750,17 @@ func (s *Stream) sealPosition(seq uint64) ([]byte, error) {
 }
 
 // dropDelivered deletes the segments before the position. One that cannot be
-// deleted counts against the bound and is tried again.
+// deleted ends it, because each may wait for others to close the file. What is
+// left counts against the bound and is tried again.
 func (s *Stream) dropDelivered() {
+	failed := false
 	s.segs = slices.DeleteFunc(s.segs, func(seg *segment) bool {
-		if seg.end > s.acked+1 {
+		if failed || seg.end > s.acked+1 {
 			return false
 		}
 		if err := s.fs().Remove(s.path(seg)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			s.b.opts.Log.Warn("buffer: could not delete a delivered segment", "stream", s.name, "error", err)
+			failed = true
 			return false
 		}
 		*s.used() -= seg.size

@@ -219,8 +219,9 @@ buffer takes data without this check and logs one warning.
 - **Links are refused.** `main`, `main.held` and `unreadable` must be real
   directories. To keep the buffer on another disk, set `MEISCOPE_BUFFER_DIR`.
 - **On Windows** a power loss within seconds after a write can lose
-  observations that were confirmed, because new file names cannot be forced to
-  disk there.
+  observations that were confirmed. The collector writes the file and its
+  directory out, but Windows does not promise that a new file name is on the
+  disk then.
 - **A file of another version is refused.** `buffer.log` and `held.log` of
   versions up to 0.4, and files with a format number this version does not know,
   stop the command with a message that names the file. Nothing is read, changed

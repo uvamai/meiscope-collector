@@ -356,3 +356,23 @@ func TestTheServicePutsThingsInTheWay(t *testing.T) {
 		t.Errorf("the file elsewhere: %q, %v", b, err)
 	}
 }
+
+// TestTheNameIsSynced: as for the real file system in package fsutil, through
+// the open directory.
+func TestTheNameIsSynced(t *testing.T) {
+	state, _ := stateDir(t)
+	d := opened(t, state)
+	if err := d.SyncName("x"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no file: %v", err)
+	}
+	must(t, fsutil.Replace(d, "x", []byte("1")), d.SyncName("x"), d.SyncDir("."))
+	release, err := winsectest.Hold(filepath.Join(state, "x"), 0)
+	must(t, err)
+	defer release()
+	if err := d.SyncName("x"); err != nil {
+		t.Errorf("held by others: %v", err)
+	}
+	if err := d.SyncName(`..\outer`); !errors.Is(err, ErrRefused) {
+		t.Errorf("a path: %v", err)
+	}
+}

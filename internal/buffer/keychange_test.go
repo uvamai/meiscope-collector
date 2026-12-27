@@ -12,7 +12,6 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
-	"github.com/uvamai/meiscope-collector/internal/privacy"
 )
 
 // TestDamagedFrameStopsTheKeyChange: when the length of a record is damaged
@@ -106,7 +105,6 @@ func (l *lateFile) ReadDir(name string) ([]fs.DirEntry, error) {
 func TestKeyOfAnotherProcessIsNotOverwritten(t *testing.T) {
 	foreign := bytes.Repeat([]byte{9}, KeySize)
 	d, clk := powerloss.New(), newClock()
-	needOwnKeys(t)
 	o := ownKeys(d, clk, &bytes.Buffer{})
 	o.fs = &lateFile{d, dirOnDisk + "/key-1", foreign}
 	if _, err := Open(o); err == nil || !strings.Contains(err.Error(), "key-1") {
@@ -261,16 +259,5 @@ func TestCountOfAnUnopenedSegment(t *testing.T) {
 	b, log := openOwn(t, d, clk)
 	if b.Corrupt() != 10 || !strings.Contains(log.String(), "records are damaged or missing") || strings.Contains(log.String(), "at most") {
 		t.Fatalf("corrupt %d, log %s", b.Corrupt(), log.String())
-	}
-}
-
-// TestOwnKeysNeedPrivateFiles: where nothing shows who may read a key file,
-// the buffer does not keep keys.
-func TestOwnKeysNeedPrivateFiles(t *testing.T) {
-	if checksPrivate {
-		t.Skip("this system shows it")
-	}
-	if _, err := Open(Options{Dir: t.TempDir(), Policy: privacy.Full(), OwnKeys: true}); !errors.Is(err, errNoOwnKeys) {
-		t.Fatal(err)
 	}
 }

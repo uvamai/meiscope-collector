@@ -29,16 +29,8 @@ func ownKeys(d *powerloss.Disk, clk clock.Clock, log *bytes.Buffer) Options {
 	return o
 }
 
-func needOwnKeys(t *testing.T) {
-	t.Helper()
-	if !checksPrivate {
-		t.Skip("own keys are refused on this system")
-	}
-}
-
 func openOwn(t *testing.T, d *powerloss.Disk, clk clock.Clock) (*Buffer, *bytes.Buffer) {
 	t.Helper()
-	needOwnKeys(t)
 	var log bytes.Buffer
 	b, err := Open(ownKeys(d, clk, &log))
 	if err != nil {
@@ -250,7 +242,6 @@ type loss func(n int, seed uint64, hook func(op, name string) error) (bool, erro
 // changed, every segment is the old or the new one with its key beside it, the
 // next start finishes, and nothing is taken for damage.
 func TestPowerLossWithKeys(t *testing.T) {
-	needOwnKeys(t)
 	for name, at := range map[string]loss{"rekey": rekeyLoss, "idle": idleLoss, "switch": switchLoss} {
 		t.Run(name, func(t *testing.T) {
 			n := 1
@@ -271,7 +262,6 @@ func TestPowerLossWithKeys(t *testing.T) {
 
 // TestEverySyncWithKeysIsNeeded: see TestEverySyncIsNeeded.
 func TestEverySyncWithKeysIsNeeded(t *testing.T) {
-	needOwnKeys(t)
 	for what, c := range map[string]struct {
 		op, pattern string
 		at          loss
@@ -310,7 +300,6 @@ func TestEverySyncWithKeysIsNeeded(t *testing.T) {
 // sent in between. Nothing is lost. A full disk closes it only when a file is
 // already replaced or deleted.
 func TestRekeyFails(t *testing.T) {
-	needOwnKeys(t)
 	for _, why := range []syscall.Errno{syscall.EIO, errFull} {
 		t.Run(why.Error(), func(t *testing.T) { rekeyFails(t, why) })
 	}
@@ -473,7 +462,6 @@ func TestRewriteKeepsDamageInItsPlace(t *testing.T) {
 // encrypted, in every stream and exactly once. The files are set aside, a new
 // key is made, and the buffer goes on.
 func TestLostKey(t *testing.T) {
-	needOwnKeys(t)
 	const file = dirOnDisk + "/key-1"
 	for what, spoil := range map[string]func(*powerloss.Disk){
 		"missing":  func(d *powerloss.Disk) { _ = d.Remove(file) },
@@ -715,7 +703,6 @@ func TestKeyIsRenewedWhenNothingWaits(t *testing.T) {
 // TestKindsOfKeyDoNotMix: a directory is used with a key from the credentials
 // or with the buffer's own; the other way it is refused and not changed.
 func TestKindsOfKeyDoNotMix(t *testing.T) {
-	needOwnKeys(t)
 	for _, own := range []bool{false, true} {
 		d, clk := powerloss.New(), newClock()
 		a, z := options(d, &bytes.Buffer{}), ownKeys(d, clk, &bytes.Buffer{})
@@ -748,11 +735,10 @@ func TestKindsOfKeyDoNotMix(t *testing.T) {
 }
 
 // TestKeyFile runs on the real file system: a private file is made, and one
-// that is not private any more is refused and not touched.
+// that is not private any more is refused and not touched. For rights on
+// Windows see windows_test.go.
 func TestKeyFile(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no modes and owners")
-	}
+	posix := runtime.GOOS != "windows"
 	dir := t.TempDir()
 	o := Options{Dir: dir, Policy: privacy.Full(), OwnKeys: true}
 	b, err := Open(o)
@@ -763,7 +749,7 @@ func TestKeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, "key-2")
-	if fi, err := os.Lstat(p); err != nil || fi.Mode() != 0o600 || fi.Size() != KeySize {
+	if fi, err := os.Lstat(p); err != nil || posix && fi.Mode() != 0o600 || fi.Size() != KeySize {
 		t.Fatalf("%v, %v", fi, err)
 	}
 	if b, err = Open(o); err != nil || b.Depth() != 1 {
@@ -773,8 +759,7 @@ func TestKeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := filepath.Join(t.TempDir(), "other")
-	for what, c := range map[string]struct{ do, undo func() error }{
-		"mode":        {func() error { return os.Chmod(p, 0o640) }, func() error { return os.Chmod(p, 0o600) }}, //nolint:gosec // the point of the test
+	cases := map[string]struct{ do, undo func() error }{
 		"second name": {func() error { return os.Link(p, other) }, func() error { return os.Remove(other) }},
 		"link": {
 			func() error { return errors.Join(os.Rename(p, other), os.Symlink(other, p)) },
@@ -784,7 +769,11 @@ func TestKeyFile(t *testing.T) {
 			func() error { return errors.Join(os.Rename(p, other), os.Mkdir(p, 0o700)) },
 			func() error { return errors.Join(os.Remove(p), os.Rename(other, p)) },
 		},
-	} {
+	}
+	if posix {
+		cases["mode"] = struct{ do, undo func() error }{func() error { return os.Chmod(p, 0o640) }, func() error { return os.Chmod(p, 0o600) }} //nolint:gosec // the point of the test
+	}
+	for what, c := range cases {
 		if err := c.do(); err != nil {
 			t.Fatal(err)
 		}

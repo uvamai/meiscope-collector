@@ -168,7 +168,6 @@ func switchLoss(n int, seed uint64, hook func(op, name string) error) (over bool
 // every stream and held part, under a new key. Nothing is lost or reported as
 // damage, and the order stays.
 func TestSwitch(t *testing.T) {
-	needOwnKeys(t)
 	clk := newClock()
 	d, err := clearDisk(clk)
 	if err != nil {
@@ -236,7 +235,6 @@ func TestSwitch(t *testing.T) {
 // TestSwitchOfAnEmptyBuffer: nothing waits, but the disk may keep old data in
 // free blocks, and the key that opens it goes too.
 func TestSwitchOfAnEmptyBuffer(t *testing.T) {
-	needOwnKeys(t)
 	d, clk := powerloss.New(), newClock()
 	b, _ := openOwn(t, d, clk)
 	if err := errors.Join(b.Enqueue(ctx, whole(0, 1)), drain(b, &core{})); err != nil {
@@ -256,7 +254,6 @@ func TestSwitchOfAnEmptyBuffer(t *testing.T) {
 // not taken for damage, also after a crash before it is passed. Its neighbours
 // are delivered.
 func TestSwitchDropsWhatHasNoForm(t *testing.T) {
-	needOwnKeys(t)
 	collect := func(clk clock.Clock) *powerloss.Disk {
 		d := powerloss.New()
 		b, _ := openOwn(t, d, clk)
@@ -318,7 +315,6 @@ func TestSwitchDropsWhatHasNoForm(t *testing.T) {
 // TestSwitchDropsWhatGetsTooLarge: a record of the largest size that gets longer
 // is dropped and counted, and the next start does not take it for damage.
 func TestSwitchDropsWhatGetsTooLarge(t *testing.T) {
-	needOwnKeys(t)
 	d, clk := powerloss.New(), newClock()
 	o := ownKeys(d, clk, &bytes.Buffer{})
 	o.MaxBytes = 64 << 20
@@ -368,7 +364,6 @@ func TestSwitchDropsWhatGetsTooLarge(t *testing.T) {
 // TestSwitchWithoutRoom: Open fails, so nothing can be sent, and goes on when
 // there is room. This is not so for other key changes (TestRewriteWithoutRoom).
 func TestSwitchWithoutRoom(t *testing.T) {
-	needOwnKeys(t)
 	clk := newClock()
 	d, err := clearDisk(clk)
 	if err != nil {
@@ -440,7 +435,6 @@ func TestSwitchWithoutRoom(t *testing.T) {
 // TestSwitchAndAnotherMode: a switch that is not finished is not turned back,
 // and does not go on with another key.
 func TestSwitchAndAnotherMode(t *testing.T) {
-	needOwnKeys(t)
 	clk := newClock()
 	d, err := clearDisk(clk)
 	if err != nil {
@@ -475,7 +469,6 @@ func TestSwitchAndAnotherMode(t *testing.T) {
 // TestNothingUnreadableIsKeptInTheMode: a segment that cannot be read is deleted
 // and reported; nobody can say what is in it.
 func TestNothingUnreadableIsKeptInTheMode(t *testing.T) {
-	needOwnKeys(t)
 	clk := newClock()
 	d, err := clearDisk(clk)
 	if err != nil {

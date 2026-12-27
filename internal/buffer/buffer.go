@@ -102,8 +102,6 @@ var (
 	// under the new key, if it was made already; the old key stays on disk as
 	// long as KeyChangePending says so.
 	ErrNoRoom = errors.New("not enough free space to finish the key change; the old key is kept for the old segments")
-	// errNoOwnKeys is for a system where nothing shows who may read a key file.
-	errNoOwnKeys = errors.New("a buffer cannot keep its own keys on this system: who may read a key file cannot be checked here")
 )
 
 // Options configure a buffer.
@@ -195,9 +193,6 @@ func Open(opts Options) (*Buffer, error) {
 	}
 	if opts.OwnKeys && !opts.Key.Empty() {
 		return nil, errors.New("a buffer that makes its own keys takes none")
-	}
-	if opts.OwnKeys && !checksPrivate {
-		return nil, errNoOwnKeys
 	}
 	if !opts.OwnKeys && len(opts.Key.Reveal()) != KeySize {
 		return nil, fmt.Errorf("buffer key must be %d bytes", KeySize)
