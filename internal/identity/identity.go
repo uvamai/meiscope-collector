@@ -571,17 +571,25 @@ func notEnrolled(dir string) error {
 	return fmt.Errorf("not enrolled: no %s in %s (run meiscope-collector enrol)", identityFile, dir)
 }
 
+// reading is called by Load before it reads each file. It does nothing; a test
+// sets it to change the directory at that moment.
+var reading = func(string) {}
+
 // Load reads the identity in dir. It refuses an identity.pem that other users
 // can read or write, and a state directory, ca.pem, scope-keys.json or
 // identity.json that other users can write or that another user than root owns
 // (openToLoad): each of them decides whom the collector trusts. On Windows
 // others may not read any of them either.
 func Load(dir string) (*Store, error) {
-	read, done, err := openToLoad(dir)
+	open, done, err := openToLoad(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
+	read := func(name string) ([]byte, error) {
+		reading(name)
+		return open(name)
+	}
 	// identity.pem is read before the three files that go with it, as it is
 	// written after them (identityNames): a renewal saved meanwhile gives the
 	// old certificate, which Reload does not take, never the new one with an

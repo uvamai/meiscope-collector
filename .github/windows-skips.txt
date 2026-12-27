@@ -13,6 +13,7 @@ internal/identity TestLoadRefusesTrustFilesWritableByOthers # sets POSIX modes
 internal/identity TestLoadRefusesFilesOwnedByAnotherUser # needs chown
 internal/identity TestTheLockIsNotAnotherUsersFile # sets POSIX modes
 internal/buffer TestKeyFile # sets POSIX modes and owners
+internal/logfile TestFileMode # looks at POSIX modes
 
 # The buffer does not keep its own keys on Windows
 # (TestOwnKeysNeedPrivateFiles checks that it refuses to).
@@ -59,7 +60,7 @@ internal/identity exists_unix_test.go # POSIX modes; administrators see every di
 internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user; Windows: identity_windows_test.go
 internal/identity owner_unix_test.go # POSIX modes and owners, and an open directory that is moved, which Windows refuses; Windows: identity_windows_test.go
-internal/identity reload_unix_test.go # named pipes in the file system; Windows: TestReloadDuringARenewal in identity_windows_test.go
+internal/identity reload_unix_test.go # named pipes in the file system; Windows: TestReloadDuringARenewal in reload_test.go
 internal/statedir file_unix_test.go # POSIX owners, links and change times; Windows: windows_test.go
 internal/statedir race_unix_test.go # POSIX users and change times; Windows: TestTheServicePutsThingsInTheWay
 internal/statedir unix_test.go # POSIX owners, modes and links; Windows: windows_test.go

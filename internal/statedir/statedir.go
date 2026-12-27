@@ -238,6 +238,13 @@ func (d *Dir) check(f *os.File, name string, u use) (again bool, err error) {
 	if !d.strict && u != useLock {
 		return false, nil
 	}
+	// First the open file, then its name: one that is replaced meanwhile, which
+	// can change what is seen of it, is opened again and not refused.
+	var why string
+	var useErr error
+	if d.strict {
+		why, useErr = d.mayUse(f, u)
+	}
 	if at, err := d.root.Lstat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	} else if err == nil && at.Mode()&fs.ModeSymlink != 0 {
@@ -248,9 +255,10 @@ func (d *Dir) check(f *os.File, name string, u use) (again bool, err error) {
 	if !d.strict {
 		return false, nil
 	}
-	if why, err := d.mayUse(f, u); err != nil {
-		return false, err
-	} else if why != "" {
+	if useErr != nil {
+		return false, useErr
+	}
+	if why != "" {
 		return false, d.refuse(name, why)
 	}
 	if u == useLock {
