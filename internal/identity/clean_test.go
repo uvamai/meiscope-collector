@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -325,6 +326,9 @@ func TestReserveKeepsTheCodeWhileAnotherWrites(t *testing.T) {
 // holds only the lock of an earlier enrol is not taken for one that somebody
 // else uses. With a file of somebody else in it, it is.
 func TestTheLockIsNotAnotherUsersFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes only")
+	}
 	dir := t.TempDir()
 	if err := identity.CheckHandOver(dir); err != nil {
 		t.Fatal(err)
