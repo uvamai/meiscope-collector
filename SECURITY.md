@@ -33,8 +33,7 @@ cosign verify-blob \
 gh attestation verify meiscope-collector_linux_amd64 --repo uvamai/meiscope-collector
 ```
 
-A release has a Windows file only when it is Authenticode-signed. Signing is not
-set up yet, so no release has one.
+Windows files are released only with an Authenticode signature.
 
 ## Design commitments
 
