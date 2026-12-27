@@ -78,6 +78,62 @@ func TestNamesInADirectoryOfSeveralUsers(t *testing.T) {
 	}
 }
 
+// TestReadWhileTheServiceReplaces: a file that its user replaces all the time is
+// read, as the old or the new one.
+func TestReadWhileTheServiceReplaces(t *testing.T) {
+	_, dir := serviceDir(t)
+	at, next := filepath.Join(dir, "x"), filepath.Join(dir, "next")
+	replace := func() error {
+		return errors.Join(os.WriteFile(next, []byte("good"), 0o600), os.Chown(next, serviceUser, serviceGroup), os.Rename(next, at))
+	}
+	must(t, replace())
+	stop, stopped := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				stopped <- nil
+				return
+			case <-time.After(time.Millisecond):
+				if err := replace(); err != nil {
+					stopped <- err
+					return
+				}
+			}
+		}
+	}()
+	all, busy := 0, 0
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); all++ {
+		b, _, err := ReadFile(at, 100)
+		if errors.Is(err, ErrRefused) { // ten times in a row
+			busy++
+		} else if err != nil || string(b) != "good" {
+			t.Errorf("%q, %v", b, err)
+			break
+		}
+	}
+	close(stop)
+	must(t, <-stopped)
+	if t.Logf("%d reads, %d gave up", all, busy); busy > all/100 {
+		t.Error("too many")
+	}
+}
+
+// TestNoCountOfNames: where the file system never says how many names a file
+// has, that is the error, and it comes at once.
+func TestNoCountOfNames(t *testing.T) {
+	_, dir := serviceDir(t)
+	at := filepath.Join(dir, "x")
+	must(t, os.WriteFile(at, []byte("good"), 0o600), os.Chown(at, serviceUser, serviceGroup))
+	system := nameCount
+	t.Cleanup(func() { nameCount = system })
+	nameCount = func(fs.FileInfo) uint64 { return 0 }
+	start := time.Now()
+	if _, _, err := ReadFile(at, 100); !errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrRefused) || time.Since(start) > time.Second {
+		t.Errorf("%v after %s", err, time.Since(start))
+	}
+}
+
 //nolint:gosec // whoever runs the test names the directory
 func TestNamesWithTimesInSeconds(t *testing.T) {
 	needsRoot(t)

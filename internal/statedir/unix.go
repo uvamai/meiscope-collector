@@ -39,7 +39,7 @@ func plainName(string) bool { return true }
 
 func (d *Dir) link(from, to string) error { return d.root.Link(from, to) }
 
-// links returns how many names the open file has.
+// links returns how many names the open file has, or errNoNames.
 func links(f *os.File) (uint64, error) {
 	st, err := f.Stat()
 	if err != nil {
@@ -47,13 +47,14 @@ func links(f *os.File) (uint64, error) {
 	}
 	n := nameCount(st)
 	if n == 0 {
-		return 0, errors.ErrUnsupported
+		return 0, errNoNames
 	}
 	return n, nil
 }
 
-// nameCount is 0 when the system does not say it, or no name is left.
-func nameCount(st fs.FileInfo) uint64 {
+// nameCount is 0 when the system does not say it, or no name is left. A test
+// replaces it.
+var nameCount = func(st fs.FileInfo) uint64 {
 	s, ok := st.Sys().(*syscall.Stat_t)
 	if !ok {
 		return 0

@@ -190,6 +190,20 @@ one exception, described next.
 Each cycle logs `collector heartbeat` with `buffer_depth`, `buffer_held` and
 `buffer_expired`; the version is in every log line.
 
+### When the disk is nearly full
+
+The buffer takes nothing new when less than 5 percent of its disk is free, at
+least 128 MiB and at most 512 MiB. On a volume below 512 MiB, such as a small
+container volume, it is a quarter of the volume. The adapter run then stops
+with "the disk is nearly full", the adapter does not advance its cursor, and
+the same data is read again once there is space. What waits is still sent, also
+on a disk that is completely full: for that the buffer keeps a small file,
+`reserve`, whose place on the disk it uses for the next position. Leave that
+file where it is. On Btrfs, ZFS, APFS and other copy-on-write file systems
+sending stops when the disk is completely full, and goes on when there is space;
+nothing is lost. Where the system does not say how much space is free, the
+buffer takes data without this check and logs one warning.
+
 ### Damaged files, other versions and a new key
 
 - **Damage costs only what it hit.** A record that cannot be read is skipped,

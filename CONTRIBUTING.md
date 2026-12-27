@@ -43,6 +43,12 @@ task lint
 - Every adapter ships with redacted recorded fixtures; every probe plugin ships
   with a TLS zoo target.
 
+## Code written by AI agents
+
+Parts of this code are written by AI agents and reviewed by people before they
+are merged. Such commits carry a `Co-Authored-By` line. Every commit is signed
+off under the Developer Certificate of Origin by UVAMAI.
+
 ## Pull requests
 
 - Short-lived branches (`feat/...`, `fix/...`, `docs/...`). The title follows

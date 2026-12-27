@@ -18,6 +18,11 @@ import (
 // renewer on clk, whose waits are not jittered.
 func enrolled(t *testing.T, core *enroltest.Core, clk clock.Clock) (*identity.Store, *enrol.Renewer) {
 	t.Helper()
+	return enrolledIn(t, t.TempDir(), core, clk)
+}
+
+func enrolledIn(t *testing.T, dir string, core *enroltest.Core, clk clock.Clock) (*identity.Store, *enrol.Renewer) {
+	t.Helper()
 	key, _ := identity.NewKey()
 	csr, _ := identity.CSR(key)
 	cl, err := enrol.New(core.URL, core.Client(), "meiscope-collector/test")
@@ -28,7 +33,7 @@ func enrolled(t *testing.T, core *enroltest.Core, clk clock.Clock) (*identity.St
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := identity.Save(t.TempDir(), core.URL, key, cred)
+	store, err := identity.Save(dir, core.URL, key, cred)
 	if err != nil {
 		t.Fatal(err)
 	}

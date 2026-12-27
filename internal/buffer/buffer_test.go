@@ -267,7 +267,7 @@ func TestBoundedAndSpaceComesBack(t *testing.T) {
 	if err := b.Enqueue(context.Background(), []submit.Observation{obs(1000)}); err != nil {
 		t.Fatalf("enqueue after drain: %v", err)
 	}
-	if n := len(content(snapshot(t, dir))); n > 4000 {
+	if n := len(contentWithoutReserve(t, dir)); n > 4000 {
 		t.Fatalf("%d bytes on disk, over the bound", n)
 	}
 }

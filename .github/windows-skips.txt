@@ -33,7 +33,11 @@ cmd/meiscope-collector tokenfile_fifo_test.go # named pipes in the file system
 cmd/meiscope-collector tokenfile_unix_test.go # POSIX owners, symbolic links, removing the open token file; Windows: tokenfile_windows_test.go
 cmd/meiscope-collector vault_unix_test.go # POSIX modes and owners; Windows: vault_windows_test.go
 internal/buffer private_unix_test.go # POSIX owners; Windows: windows_test.go
+internal/buffer fulldisk_unix_test.go # small file systems that are really full
 internal/credential shared_unix_test.go # POSIX owners and links; Windows: file_windows_test.go
+internal/enrol fulldisk_unix_test.go # small file systems that are really full
+internal/fsutil/fulldisk fulldisk_unix_test.go # small file systems that are really full
+internal/fsutil freespace_unix_test.go # statfs of POSIX
 internal/identity exists_unix_test.go # POSIX modes; administrators see every directory on Windows
 internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user; Windows: identity_windows_test.go

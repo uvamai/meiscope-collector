@@ -30,6 +30,8 @@ import (
 // The tests in this file run the buffer on a disk in memory that loses what
 // was not synced, fails when told to, and can be read and changed quickly.
 
+// dirOnDisk is the directory of the buffer on the simulated disk. Its Files have
+// slashes on every system, so tests join these names with package path.
 const dirOnDisk = "/state/buffer"
 
 func options(d *powerloss.Disk, log *bytes.Buffer) Options {
@@ -185,7 +187,7 @@ func lossAt(n int, seed uint64, hook func(op, name string) error) error {
 			return fmt.Errorf("observation %d is lost", i)
 		}
 	}
-	for name := range d.Files() {
+	for name := range filesWithoutReserve(d) {
 		if path.Base(name) != positionName {
 			return fmt.Errorf("%s is left behind", name)
 		}
@@ -374,8 +376,8 @@ func filled(t *testing.T) *powerloss.Disk {
 // opens, only that file's part is lost, and it is never taken for a file of
 // another version.
 func TestAnyDamagedByte(t *testing.T) {
-	files := filled(t).Files()
-	if len(files) != 3 {
+	files := filesWithoutReserve(filled(t))
+	if len(files) != 4 { // a segment and a position, twice
 		t.Fatalf("%d files", len(files))
 	}
 	for name, content := range files {
@@ -394,7 +396,7 @@ func TestAnyDamagedByte(t *testing.T) {
 					t.Fatalf("%s byte %d: %v", name, i, err)
 				}
 				isPosition := path.Base(name) == positionName
-				if isPosition != (b.Corrupt() == 0) || isPosition && len(c.got) != 4 || strings.Contains(name, heldSuffix) && len(c.got) != 3 {
+				if isPosition != (b.Corrupt() == 0) || isPosition && len(c.got) != 4 || !isPosition && strings.Contains(name, heldSuffix) && len(c.got) != 3 {
 					t.Fatalf("%s byte %d: corrupt %d, delivered %v", name, i, b.Corrupt(), c.got)
 				}
 				if err := b.Enqueue(ctx, numbered(9, 1)); err != nil {
@@ -408,7 +410,7 @@ func TestAnyDamagedByte(t *testing.T) {
 // TestNewerFormatIsRefused: an intact file with another format number is
 // neither read nor changed, whatever follows its stamp, and nothing else is.
 func TestNewerFormatIsRefused(t *testing.T) {
-	for name := range filled(t).Files() {
+	for name := range filesWithoutReserve(filled(t)) {
 		text := segmentText
 		if path.Base(name) == positionName {
 			text = positionText
@@ -449,14 +451,15 @@ func TestAnotherOwnerOrKeyIsRefused(t *testing.T) {
 }
 
 // TestReadErrorIsNotDamage: a file that cannot be read now may be readable
-// later, so the buffer does not open and changes nothing.
+// later, so the buffer does not open and changes nothing. The reserve holds no
+// data: TestReserveNeverStopsTheBuffer.
 func TestReadErrorIsNotDamage(t *testing.T) {
 	for _, op := range []string{"readdir", "open", "read"} {
 		for fail := 1; ; fail++ {
 			d, n := filled(t), 0
 			before := d.Files()
-			d.Hook = func(o, _ string) error {
-				if o == op {
+			d.Hook = func(o, name string) error {
+				if o == op && path.Base(name) != reserveName {
 					if n++; n == fail {
 						return syscall.EIO
 					}
@@ -480,6 +483,20 @@ func TestReadErrorIsNotDamage(t *testing.T) {
 	}
 }
 
+// filesWithoutReserve returns d.Files without the buffer's reserve file.
+func filesWithoutReserve(d *powerloss.Disk) map[string][]byte {
+	m := d.Files()
+	delete(m, path.Join(dirOnDisk, reserveName))
+	return m
+}
+
+// segmentFiles returns the segments in d.Files.
+func segmentFiles(d *powerloss.Disk) map[string][]byte {
+	m := d.Files()
+	maps.DeleteFunc(m, func(name string, _ []byte) bool { return !strings.HasSuffix(name, segmentSuffix) })
+	return m
+}
+
 // segments fills main with observations 0 to 44 and returns the paths of its
 // segments in order.
 func segments(t *testing.T) (*powerloss.Disk, []string) {
@@ -489,11 +506,11 @@ func segments(t *testing.T) (*powerloss.Disk, []string) {
 	if err := b.Enqueue(ctx, numbered(0, 45)); err != nil {
 		t.Fatal(err)
 	}
-	names := slices.Sorted(maps.Keys(d.Files()))
+	names := slices.Sorted(maps.Keys(segmentFiles(d)))
 	if len(names) < 3 {
 		t.Fatalf("%d segments", len(names))
 	}
-	for name, content := range d.Files() {
+	for name, content := range segmentFiles(d) {
 		if int64(len(content)) > b.segmentBytes {
 			t.Fatalf("%s has %d bytes", name, len(content))
 		}
@@ -599,7 +616,7 @@ func TestLeftoverThatCannotBeDeleted(t *testing.T) {
 	if err := b.Enqueue(ctx, numbered(0, 2)); err != nil {
 		t.Fatal(err)
 	}
-	old := d.Files()
+	old := segmentFiles(d)
 	b, _ = mustOpen(t, d)
 	if err := errors.Join(drain(b, &core{}), b.Enqueue(ctx, numbered(2, 2)), drain(b, &core{})); err != nil {
 		t.Fatal(err)
@@ -634,7 +651,7 @@ func TestDamagedHeaderOfTheOnlySegment(t *testing.T) {
 	if err := b.Enqueue(ctx, numbered(0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range d.Files() {
+	for name, content := range segmentFiles(d) {
 		for i := range headerSize {
 			bad := slices.Clone(content)
 			bad[i] ^= 1
@@ -693,7 +710,7 @@ func TestDamageAfterOpen(t *testing.T) {
 func TestUnreadableSegmentsAreBounded(t *testing.T) {
 	d := powerloss.New()
 	b, _ := mustOpen(t, d)
-	if err := fsutil.MkdirAll(d, filepath.Join(dirOnDisk, unreadableDir), 0o700); err != nil {
+	if err := fsutil.MkdirAll(d, path.Join(dirOnDisk, unreadableDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	now := b.opts.Clock.Now()
@@ -703,13 +720,13 @@ func TestUnreadableSegmentsAreBounded(t *testing.T) {
 		return name
 	}
 	put(73*time.Hour, 1)
-	if mustOpen(t, d); len(d.Files()) != 0 {
+	if mustOpen(t, d); len(filesWithoutReserve(d)) != 0 {
 		t.Fatal("still there after 73 hours")
 	}
 	put(3*time.Hour, 1)
 	want := []string{put(2*time.Hour, 24<<20), put(time.Hour, 40<<20)}
 	mustOpen(t, d)
-	if got := slices.Sorted(maps.Keys(d.Files())); !slices.Equal(got, want) {
+	if got := slices.Sorted(maps.Keys(filesWithoutReserve(d))); !slices.Equal(got, want) {
 		t.Fatalf("kept %v, want %v", got, want)
 	}
 }
@@ -762,15 +779,15 @@ func TestStreams(t *testing.T) {
 func TestOtherDirectoriesAreLeftAlone(t *testing.T) {
 	d := powerloss.New()
 	for _, dir := range []string{"spool", "lost+found"} {
-		if err := fsutil.MkdirAll(d, filepath.Join(dirOnDisk, dir), 0o700); err != nil {
+		if err := fsutil.MkdirAll(d, path.Join(dirOnDisk, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		d.Put(filepath.Join(dirOnDisk, dir, ".hidden.json-1"), []byte("x"))
+		d.Put(path.Join(dirOnDisk, dir, ".hidden.json-1"), []byte("x"))
 	}
-	d.Put(filepath.Join(dirOnDisk, "identity.json"), []byte("x"))
-	before := d.Files()
+	d.Put(path.Join(dirOnDisk, "identity.json"), []byte("x"))
+	before := filesWithoutReserve(d)
 	b, log := mustOpen(t, d)
-	if len(b.streams) != 1 || log.Len() != 0 || !maps.EqualFunc(before, d.Files(), bytes.Equal) {
+	if len(b.streams) != 1 || log.Len() != 0 || !maps.EqualFunc(before, filesWithoutReserve(d), bytes.Equal) {
 		t.Fatalf("streams %v, %s", b.streams, log.String())
 	}
 }
@@ -784,7 +801,7 @@ func TestRecordsBelongToTheirSegment(t *testing.T) {
 	if err := errors.Join(b.Enqueue(ctx, numbered(0, 1)), ct.Enqueue(ctx, numbered(1, 1))); err != nil {
 		t.Fatal(err)
 	}
-	names := slices.Sorted(maps.Keys(d.Files())) // ct, main
+	names := slices.Sorted(maps.Keys(segmentFiles(d))) // ct, main
 	files := d.Files()
 	d.Put(names[1], append(files[names[1]][:headerSize], files[names[0]][headerSize:]...))
 	b, _ = mustOpen(t, d)
@@ -1045,7 +1062,7 @@ func TestSegmentOfAnotherKeyIsRefused(t *testing.T) {
 func TestImpossibleNumbers(t *testing.T) {
 	for _, n := range []uint64{maxNumber + 1, 1<<64 - 1} {
 		d, _ := segments(t)
-		d.Put(filepath.Join(dirOnDisk, mainStream, segmentName(n)), []byte("x"))
+		d.Put(path.Join(dirOnDisk, mainStream, segmentName(n)), []byte("x"))
 		b, _ := mustOpen(t, d)
 		if b.Corrupt() != 1 || b.Depth() != 45 {
 			t.Fatalf("%d: corrupt %d, depth %d", n, b.Corrupt(), b.Depth())
@@ -1090,7 +1107,7 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 		"too high": {seal(number), 45}, "not sealed": {plain, 45}, "header of a segment": {segment, 45},
 	} {
 		d, _ := segments(t)
-		d.Put(filepath.Join(dirOnDisk, mainStream, positionName), c.raw)
+		d.Put(path.Join(dirOnDisk, mainStream, positionName), c.raw)
 		if b, log := mustOpen(t, d); b.Depth() != c.depth || (log.Len() == 0) != (what == "good") {
 			t.Errorf("%s: depth %d, want %d; %s", what, b.Depth(), c.depth, log.String())
 		}
@@ -1117,14 +1134,25 @@ func TestPositionBelongsToItsStream(t *testing.T) {
 	}
 }
 
-// TestMissingPositionIsReported: delivered observations may be sent again.
+// TestMissingPositionIsReported: delivered observations may be sent again. With
+// the position it is known that the first segment was not delivered.
 func TestMissingPositionIsReported(t *testing.T) {
-	d, names := segments(t)
-	if err := d.Remove(names[0]); err != nil {
-		t.Fatal(err)
-	}
-	if b, log := mustOpen(t, d); b.Corrupt() != 0 || !strings.Contains(log.String(), "position is missing") {
-		t.Fatalf("corrupt %d, %s", b.Corrupt(), log.String())
+	for _, position := range []bool{false, true} {
+		d, names := segments(t)
+		second, _ := segmentNumber(path.Base(names[1]))
+		lost, text := int(second)-1, "damaged or missing" //nolint:gosec // small
+		if err := d.Remove(names[0]); err != nil {
+			t.Fatal(err)
+		}
+		if !position {
+			lost, text = 0, "position is missing"
+			if err := d.Remove(filepath.Join(filepath.Dir(names[0]), positionName)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b, log := mustOpen(t, d); b.Corrupt() != lost || !strings.Contains(log.String(), text) {
+			t.Fatalf("position %t: corrupt %d, %s", position, b.Corrupt(), log.String())
+		}
 	}
 }
 
@@ -1251,11 +1279,18 @@ func TestDirectoriesOnDisk(t *testing.T) {
 	}
 	for _, name := range []string{segmentName(9), positionName} {
 		p := filepath.Join(main, name)
+		aside := filepath.Join(base, "aside")
+		if err := os.Rename(p, aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
 		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		refused(p, "not a regular file")
 		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(aside, p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 	}
@@ -1276,7 +1311,7 @@ func TestLossCountsOnce(t *testing.T) {
 		if err := b.Enqueue(ctx, numbered(0, 3)); err != nil {
 			t.Fatal(err)
 		}
-		for name, raw := range d.Files() {
+		for name, raw := range segmentFiles(d) {
 			for _, i := range damaged {
 				raw[b.pending[i].off+nonceSize] ^= 1
 			}

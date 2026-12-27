@@ -176,8 +176,15 @@ func TestNothingIsWrittenAfterClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(filepath.Join(dir, "reserve")); err != nil { // a reason to write
+		t.Fatal(err)
+	}
 	before := snapshot(t, dir)
 	if _, err := b.Flush(ctx, closing{b}, 10); err == nil {
+		t.Error("no error")
+	}
+	b.DiskLow()
+	if b.Enqueue(ctx, []submit.Observation{obs(2)}) == nil || b.FinishRekey() == nil {
 		t.Error("no error")
 	}
 	if !maps.EqualFunc(before, snapshot(t, dir), bytes.Equal) {
