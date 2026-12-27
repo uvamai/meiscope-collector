@@ -128,7 +128,13 @@ func (s *sink) outcomes() map[int][]string {
 func TestRunProbesExactlyTheListedTargets(t *testing.T) {
 	p := newPKI(t)
 	ok := tlsServer(t, p)
-	plain := listen(t, func(c net.Conn) { _, _ = c.Read(make([]byte, 1)); _, _ = io.WriteString(c, "HTTP/1.1 400 Bad\r\n\r\n") })
+	// It reads until the client closes: closing with unread data resets the
+	// connection, and Windows then throws the answer away.
+	plain := listen(t, func(c net.Conn) {
+		_, _ = c.Read(make([]byte, 1))
+		_, _ = io.WriteString(c, "HTTP/1.1 400 Bad\r\n\r\n")
+		_, _ = io.Copy(io.Discard, c)
+	})
 	unlisted := tlsServer(t, p)
 	closed := closedPort(t)
 
