@@ -45,7 +45,7 @@ func newClock() *clock.Fake { return clock.NewFake(time.Date(2026, 10, 24, 0, 0,
 // keysOn returns the names of the key files, except those set aside.
 func keysOn(d *powerloss.Disk) (names []string) {
 	for name := range d.Files() {
-		if path.Dir(filepath.ToSlash(name)) == dirOnDisk && !strings.HasPrefix(path.Base(name), ".") {
+		if path.Dir(filepath.ToSlash(name)) == dirOnDisk && strings.HasPrefix(path.Base(name), keyPrefix) {
 			names = append(names, path.Base(name))
 		}
 	}

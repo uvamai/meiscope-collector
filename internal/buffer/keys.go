@@ -215,6 +215,9 @@ func (b *Buffer) Rekey() error {
 		return fmt.Errorf("buffer key: %w", err)
 	}
 	if err := b.rewrite(); err != nil {
+		if errors.Is(err, errNoRoom) {
+			return fmt.Errorf("buffer key change needs more free space; the current key stays in use: %w", err)
+		}
 		b.closed = true // what is on disk may be further than what is in memory
 		return fmt.Errorf("buffer key change not finished, open the buffer again: %w", err)
 	}
@@ -297,6 +300,9 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 		if _, ok := places[e.seq]; e.seg == seg && !ok {
 			return fmt.Errorf("%s: %w: record %d cannot be reached any more; the file was not changed", s.path(seg), fsutil.ErrDamaged, e.seq)
 		}
+	}
+	if err := s.b.roomFor(int64(len(out))); err != nil {
+		return err
 	}
 	if err := fsutil.Replace(s.fs(), s.path(seg), out); err != nil {
 		return err

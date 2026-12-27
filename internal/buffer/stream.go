@@ -650,7 +650,7 @@ func (s *Stream) ack(seq uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.Replace(s.fs(), filepath.Join(s.dir(), positionName), b); err != nil {
+	if err := s.b.writePosition(filepath.Join(s.dir(), positionName), b); err != nil {
 		return err
 	}
 	s.acked, s.positioned, s.positionKey = seq, true, k.number
