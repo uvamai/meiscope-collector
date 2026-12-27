@@ -136,6 +136,37 @@ func TestExact(t *testing.T) {
 	}
 }
 
+func TestOwnFile(t *testing.T) {
+	own := func() object {
+		o := made(ServiceWrites, false)
+		o.owner, o.protected = ServiceSID, false
+		for i := range o.list {
+			o.list[i].flags = inherited
+		}
+		return o
+	}
+	if err := own().ownFile(ServiceSID); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*object){
+		"of an administrator":    func(o *object) { o.owner = administratorsSID },
+		"directory":              func(o *object) { o.dir = true },
+		"link":                   func(o *object) { o.reparse = true },
+		"no entry for the owner": func(o *object) { o.list = o.list[:3] },
+		"not inherited":          func(o *object) { o.list[2].flags = 0 },
+		"for others too":         func(o *object) { o.list = append(o.list, entry{sid: usersSID, mask: 1}) },
+		"default of a process": func(o *object) {
+			o.list = []entry{{mask: fullAccess, sid: ServiceSID}, {mask: fullAccess, sid: systemSID}}
+		},
+	} {
+		o := own()
+		change(&o)
+		if err := o.ownFile(ServiceSID); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestSDDL(t *testing.T) {
 	want := "O:S-1-5-32-544D:P(A;OICI;0x1f01ff;;;S-1-5-18)(A;OICI;0x1f01ff;;;S-1-5-32-544)" +
 		"(A;OICI;0x1200a9;;;S-1-5-80-1)(A;OICI;0x20000;;;S-1-3-4)"

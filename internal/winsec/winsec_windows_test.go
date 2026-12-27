@@ -394,7 +394,10 @@ func TestSwapWhileOpening(t *testing.T) {
 }
 
 // attempt is something that the other account tries.
-type attempt struct{ Do, Path, To string }
+type attempt struct {
+	Do, Path, To string
+	want         string // for the test, not for the service
+}
 
 type job struct {
 	Service  string // whom the rule takes for the collector's service
@@ -445,6 +448,8 @@ func (a attempt) try() error {
 			return err
 		}
 		return windows.SetNamedSecurityInfo(a.Path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, u.User.Sid, nil, nil, nil)
+	case "MakeDir":
+		return MakeDir(a.Path, ServiceWrites)
 	case "Create", "Create for reading":
 		r := ServiceWrites
 		if a.Do != "Create" {
@@ -637,8 +642,9 @@ func TestTheServiceWritesButKeepsTheRights(t *testing.T) {
 	})
 }
 
-// TestFilesThatTheServiceMakes: the service owns them, and still cannot give
-// others rights on them. Without the entry for the owner it could.
+// TestFilesThatTheServiceMakes: the service owns them, has its rights from the
+// directory, and still cannot give others rights on them. Without the entry
+// for the owner it could.
 func TestFilesThatTheServiceMakes(t *testing.T) {
 	dir := base(t)
 	mayGiveAway(t)
@@ -648,22 +654,66 @@ func TestFilesThatTheServiceMakes(t *testing.T) {
 	check(t, MakeDir(state, ServiceWrites))
 	without := filepath.Join(dir, "without")
 	file(t, without, sddl(service, wanted(ServiceWrites, false, service)[:3]))
-	key := filepath.Join(state, "key")
-	got := asService(t, dir, name, job{service, []attempt{
+	key, below := filepath.Join(state, "key"), filepath.Join(state, "below")
+	attempts := []attempt{
 		{Do: "Create", Path: key},
 		{Do: "change rights", Path: key},
 		{Do: "change rights", Path: without},
 		{Do: "Create for reading", Path: filepath.Join(state, "setup")},
-	}})
-	if got[0] != "" || !strings.Contains(got[1], "Access is denied") || got[2] != "" || !strings.Contains(got[3], "needs an administrator") {
-		t.Fatalf("results: %q", got)
+		{Do: "Create", Path: key},
+		{Do: "MakeDir", Path: filepath.Join(state, "made")},
+		{Do: "make a directory", Path: below},
+		{Do: "Create", Path: filepath.Join(below, "key")},
 	}
-	f, err := Open(root(t, state, ServiceWrites), "key", ServiceWrites)
-	check(t, err)
-	o, err := lookAt(f)
-	check(t, errors.Join(err, f.Close()))
-	if o.owner != service || !o.protected || len(o.list) != 4 {
-		t.Errorf("the file of the service: %+v", o)
+	for i, want := range []string{"", "Access is denied", "", "needs an administrator", "exists", "needs an administrator", "", ""} {
+		attempts[i].want = want
+	}
+	for i, got := range asService(t, dir, name, job{service, attempts}) {
+		a := attempts[i]
+		if a.want == "" && got != "" || !strings.Contains(got, a.want) {
+			t.Errorf("%s %s: %q, want %q", a.Do, a.Path, got, a.want)
+		}
+	}
+	for _, in := range []string{state, below} {
+		f, err := Open(root(t, in, ServiceWrites), "key", ServiceWrites)
+		check(t, err)
+		o, err := lookAt(f)
+		check(t, errors.Join(err, o.ownFile(service), f.Close()))
+	}
+}
+
+// TestNothingOrTooLittleToInherit: the directory passes the rule, but does not
+// hand our list down. The service must not get a file there.
+func TestNothingOrTooLittleToInherit(t *testing.T) {
+	dir := base(t)
+	name := newName("inherits")
+	as(t, sidOf(name))
+	list := wanted(ServiceWrites, true, service)
+	some := sddl(administratorsSID, list[:3]) + fmt.Sprintf("(A;;%#x;;;%s)", readControl, ownerRightsSID)
+	for i := range list {
+		list[i].flags = 0
+	}
+	var attempts []attempt
+	for at, rights := range map[string]string{"nothing": sddl(administratorsSID, list), "no entry for the owner": some} {
+		path := filepath.Join(dir, at)
+		mkdir(t, path, rights)
+		_ = root(t, path, ServiceWrites) // it passes the rule
+		attempts = append(attempts, attempt{Do: "make", Path: filepath.Join(path, "plain")}, attempt{Do: "Create", Path: filepath.Join(path, "key")})
+	}
+	for i, got := range asService(t, dir, name, job{service, attempts}) {
+		a := attempts[i]
+		if a.Do == "make" { // Windows itself allows it
+			if got != "" {
+				t.Errorf("%s: %s", a.Path, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, ErrRefused.Error()+": ") {
+			t.Errorf("%s: %q, want a refusal", a.Path, got)
+		}
+		if _, err := os.Lstat(a.Path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was left behind: %v", a.Path, err)
+		}
 	}
 }
 

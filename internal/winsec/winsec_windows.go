@@ -101,34 +101,34 @@ func look(h windows.Handle) (object, error) {
 	return o, nil
 }
 
-// ownerOfNew is who owns what this process makes. It is always set: a policy
-// can make a person the owner of what an administrator makes.
-func ownerOfNew(r Rule) (string, error) {
+// asAdmin says whether this process makes files as an administrator, who sets
+// owner and rights itself. The service cannot: Windows refuses it a file with
+// rights of its own choice where it may not change rights. Nobody else makes
+// any.
+func asAdmin(r Rule) (bool, error) {
 	admins, err := windows.StringToSid(administratorsSID)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	if is, err := windows.Token(0).IsMember(admins); err != nil {
-		return "", err
-	} else if is {
-		return administratorsSID, nil
+	if is, err := windows.Token(0).IsMember(admins); err != nil || is {
+		return is, err
 	}
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	if r == ServiceWrites && u.User.Sid.String() == service {
-		return service, nil
+		return false, nil
 	}
-	return "", errors.New("this needs an administrator")
+	return false, errNeedsAdmin
 }
 
+var errNeedsAdmin = errors.New("this needs an administrator")
+
+// descriptor names the owner too: a person can otherwise become the owner of
+// what an administrator makes.
 func descriptor(r Rule, dir bool) (*windows.SECURITY_DESCRIPTOR, error) {
-	owner, err := ownerOfNew(r)
-	if err != nil {
-		return nil, err
-	}
-	return windows.SecurityDescriptorFromString(sddl(owner, wanted(r, dir, service)))
+	return windows.SecurityDescriptorFromString(sddl(administratorsSID, wanted(r, dir, service)))
 }
 
 // openDir opens a directory without following a link in its last part. While
@@ -189,18 +189,25 @@ func holdAbove(path string) (release func(), err error) {
 	return release, nil
 }
 
-// MakeDir makes the directory path with owner and rights in one step. One that
-// exists is accepted only when it is exactly what MakeDir would have made;
-// otherwise nothing is changed.
+// MakeDir makes the directory path with owner and rights in one step, as an
+// administrator. One that exists is accepted only when it is exactly what
+// MakeDir would have made; otherwise nothing is changed.
 func MakeDir(path string, r Rule) error {
 	release, err := holdAbove(path)
 	if err != nil {
 		return err
 	}
 	defer release()
-	sd, err := descriptor(r, true)
+	admin, err := asAdmin(r)
+	if err == nil && !admin {
+		err = errNeedsAdmin
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
+	}
+	sd, err := descriptor(r, true)
+	if err != nil {
+		return err
 	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -275,12 +282,47 @@ func same(f *os.File, root *os.Root) error {
 
 // Create makes a new file in root with owner and rights in one step and opens
 // it for reading and writing. It never opens what exists.
+//
+// What an administrator makes gets our access list. What the service makes
+// gets the same one from the directory. In both cases the open file is looked
+// at before anything is written to it; one that is not right is removed.
 func Create(root *os.Root, name string, r Rule) (*os.File, error) {
-	sd, err := descriptor(r, false)
+	full := filepath.Join(root.Name(), name)
+	admin, err := asAdmin(r)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(root.Name(), name), err)
+		return nil, fmt.Errorf("%s: %w", full, err)
 	}
-	return openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_CREATE, sd)
+	var sd *windows.SECURITY_DESCRIPTOR
+	if admin {
+		if sd, err = descriptor(r, false); err != nil {
+			return nil, err
+		}
+	}
+	f, err := openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE, sd)
+	if err != nil {
+		return nil, err
+	}
+	o, err := lookAt(f)
+	switch {
+	case err != nil:
+	case admin:
+		err = o.exact(r, service)
+	default:
+		err = o.ownFile(service)
+	}
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("%s: %w", full, err), remove(f), f.Close())
+	}
+	return f, nil
+}
+
+// remove removes the open file itself, whatever its name is now. It is gone
+// when the last handle is closed.
+func remove(f *os.File) error {
+	return control(f, func(h windows.Handle) error {
+		yes := byte(1)
+		return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &yes, 1)
+	})
 }
 
 // Open opens a file in root for reading when the rule holds for it. A link is
