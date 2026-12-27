@@ -1,0 +1,48 @@
+# Unit tests on Windows Server 2022 and 2025, with the release tags and with
+# the development tag. The versions are named, not "latest", so that a run says
+# what it was made on. Every test that is skipped is named with its reason in
+# .github/windows-skips.txt; any other skip fails the job (scripts/skipcheck).
+# Actions are pinned by commit SHA; the tag is in the comment.
+name: windows-unit
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-unit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+  GO_VERSION: "1.27.5"
+
+jobs:
+  unit:
+    name: unit tests (${{ matrix.os }}, ${{ matrix.tags || 'release tags' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false # each version reports for itself
+      matrix:
+        os: [windows-2022, windows-2025]
+        tags: ["", devcredentials]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: go vet
+        run: go vet "-tags=${{ matrix.tags }}" ./...
+      - name: unit tests
+        run: go run ./scripts/skipcheck -list .github/windows-skips.txt -- -count=1 "-tags=${{ matrix.tags }}" ./...

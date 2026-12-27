@@ -1,0 +1,43 @@
+# Tests that are skipped on Windows, with the reason: package, test, reason.
+# The windows-unit job fails at any other skip, and at a line here that is not
+# needed any more (scripts/skipcheck). Prefer making a test work on Windows to
+# adding a line.
+
+# They look at POSIX modes and owners, which Windows does not have.
+cmd/meiscope-collector TestEnrolTokenFileModeAndWipe # sets POSIX modes
+internal/credential TestFileSourceRejectsOpenIdentity # sets POSIX modes
+internal/identity TestLoadRefusesIdentityReadableByOthers # sets POSIX modes
+internal/identity TestSaveWritesOwnerOnlyFiles # sets POSIX modes
+internal/identity TestLoadRefusesTrustFilesWritableByOthers # sets POSIX modes
+internal/identity TestLoadRefusesFilesOwnedByAnotherUser # needs chown
+internal/buffer TestKeyFile # sets POSIX modes and owners
+
+# The buffer does not keep its own keys on Windows
+# (TestOwnKeysNeedPrivateFiles checks that it refuses to).
+internal/buffer TestCountOfAnUnopenedSegment # needs own keys
+internal/buffer TestDamagedFrameStopsTheKeyChange # needs own keys
+internal/buffer TestDamagedKeyOfAnEmptyBuffer # needs own keys
+internal/buffer TestForeignSegmentDoesNotCostTheKey # needs own keys
+internal/buffer TestEverySyncWithKeysIsNeeded # needs own keys
+internal/buffer TestKeyIsRenewedWhenNothingWaits # needs own keys
+internal/buffer TestKeyOfAnotherProcessIsNotOverwritten # needs own keys
+internal/buffer TestKindsOfKeyDoNotMix # needs own keys
+internal/buffer TestLastKeyNumber # needs own keys
+internal/buffer TestLostKey # needs own keys
+internal/buffer TestLostOldKey # needs own keys
+internal/buffer TestPositionProvesTheKey # needs own keys
+internal/buffer TestPowerLossWithKeys # needs own keys
+internal/buffer TestRekey # needs own keys
+internal/buffer TestRekeyAfterAFailedCall # needs own keys
+internal/buffer TestRekeyFails # needs own keys
+internal/buffer TestRewriteKeepsDamageInItsPlace # needs own keys
+internal/buffer TestSegmentThatNamesTheHighestKeyNumber # needs own keys
+internal/buffer TestUnreadableKeyIsNotLost # needs own keys
+
+# They need something that this job does not set up.
+internal/adapter/osquery TestFleetIntegration # needs Linux containers
+internal/adapter/osquery TestOsqueryPackLinuxIntegration # needs a Linux container
+internal/adapter/osquery TestWindowsPackRun # needs osquery output: the windows-osquery workflow runs it
+internal/egress TestPinnedOnlyIgnoresSystemRoots # SSL_CERT_FILE sets the system roots on Linux only
+internal/egress TestPinnedChild # the second process of TestPinnedOnlyIgnoresSystemRoots
+internal/egress TestSquidProxy # needs a Linux container
