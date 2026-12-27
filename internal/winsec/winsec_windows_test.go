@@ -461,6 +461,9 @@ func (a attempt) try() error {
 		}
 		return f.Close()
 	}
+	if access, ok := strings.CutPrefix(a.Do, "variant "); ok {
+		return variant(a, access)
+	}
 	return errors.New("unknown attempt " + a.Do)
 }
 
