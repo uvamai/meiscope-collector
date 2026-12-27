@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -46,7 +47,7 @@ func obs(i int) submit.Observation {
 
 func open(t *testing.T, dir string, k credential.Secret, clk clock.Clock, mod func(*buffer.Options)) *buffer.Buffer {
 	t.Helper()
-	o := buffer.Options{Dir: dir, Key: k, Clock: clk}
+	o := buffer.Options{Dir: dir, Policy: privacy.Full(), Key: k, Clock: clk}
 	if mod != nil {
 		mod(&o)
 	}
@@ -69,7 +70,7 @@ func newCore(t *testing.T) *submittest.Core {
 }
 
 func noRetry(core *submittest.Core, clk clock.Clock) *submit.Client {
-	c, _ := submit.New(core.URL, core.Client(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}))
+	c, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}))
 	return c
 }
 
@@ -322,10 +323,10 @@ func TestTornTailAndWrongKey(t *testing.T) {
 		t.Fatalf("enqueue after recovery: %v depth %d", err, b.Depth())
 	}
 	_ = b.Close()
-	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
+	if _, err := buffer.Open(buffer.Options{Dir: dir, Policy: privacy.Full(), Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
 		t.Fatalf("wrong key: %v", err)
 	}
-	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret("short")}); err == nil {
+	if _, err := buffer.Open(buffer.Options{Dir: dir, Policy: privacy.Full(), Key: credential.NewSecret("short")}); err == nil {
 		t.Fatal("short key accepted")
 	}
 }
@@ -376,7 +377,7 @@ func TestUnknownRejectionCode(t *testing.T) {
 	dir, k, clk := t.TempDir(), key(t), clock.NewFake(t0)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
-	sub, err := submit.New(core.URL, core.Client(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
 	if err != nil {
 		t.Fatal(err)
 	}

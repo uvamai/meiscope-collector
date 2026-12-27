@@ -10,6 +10,16 @@ This file is renamed to the version at its release.
   neither. With both set and nothing stored yet, the service starts, but Cert
   Spotter is no longer asked; certificate transparency goes on with crt.sh
   only. Store a credential with `credential set`, or remove both settings.
+- **A credential file in the state directory is now used without a setting.** If
+  `credentials.age` is there and you removed the two settings to stop using it,
+  move the file away.
+- **Run a dry run on an installed collector as root.** `adapter run`,
+  `ct-poll`, `ct-baseline` and `receiver run` now stop when there is a state
+  directory that they cannot read, also when they send nothing. Without a state
+  directory nothing changes.
+- **Stop every collector process before you enrol again**, also other containers
+  that use the same volume. `enrol` now refuses to work beside a running one;
+  its code is not used then.
 
 ## Changes
 
@@ -17,6 +27,12 @@ This file is renamed to the version at its release.
   the file `identity.lock` in the state directory. It is empty and stays
   there. `enrol` holds it from its last check until the identity is written;
   a second `enrol` at the same time stops before its code is used.
+- The service and the commands that collect share a second lock,
+  `privacy.lock`, on an enrolled host. While another command changes the setup of
+  the collector, nothing is scanned or polled; `GET /status` then shows
+  `"blocked": "state_directory_locked"` (docs/install.md, "Locks in the state
+  directory"). The same happens on a state directory in which the service cannot
+  write: until now it went on there until the next renewal.
 - A temporary file with a new private key, which a power loss during `enrol`
   or a renewal can leave in the state directory, is removed at the next start
   of the service.
@@ -28,6 +44,25 @@ This file is renamed to the version at its release.
 - The service keeps a file `renewal.reserve` of 1 MiB, or less when there is no
   room for more (at least 384 KiB), in the state directory, so that a full disk
   does not stop the renewal of its certificate.
+- The credential file no longer needs a setting: without one it is
+  `credentials.age` in the state directory, with its key `credentials-key.txt`
+  beside it. `credential set` and `credential delete` print the file they
+  changed.
+- A collector whose settings or `identity.pem` ask for metadata-only mode, which
+  this version does not have, collects and sends nothing. `GET /status` then has
+  `"blocked": "privacy_mode"` (docs/install.md). A renewal keeps the mark of this
+  mode in `identity.pem`.
+- The files with the progress of CT polls and adapters belong to one privacy mode
+  and key; a file of an earlier version is used on. After a change of either, the
+  sources are read again from the beginning, and the log says so. The logs in
+  `MEISCOPE_CT_LOGS` are the exception: "the CT logs in MEISCOPE_CT_LOGS are not
+  read again: a certificate that was found only there before the change is not
+  sent under its new name".
+- `credential set` refuses `hostname_key` and `hostname_key_previous`, which are
+  kept for keys of the collector itself.
+- On Linux the collector asks the kernel not to write its memory to a file after
+  a crash, because it holds keys and credentials. The packaged service also has
+  `LimitCORE=0`. A crash reporter of the system can have rules of its own.
 - `credential list` prints a stored name that is not a valid credential name
   in quotes, with its control characters escaped.
 - A release has a Windows file only when the file is signed. Signing is not set

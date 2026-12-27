@@ -36,3 +36,22 @@ func FuzzApply(f *testing.F) {
 		}
 	})
 }
+
+// FuzzParseKey: whatever is accepted is the only spelling of a usable key.
+func FuzzParseKey(f *testing.F) {
+	for _, s := range []string{exampleText, publicText, zerosText, onesText, "", KeyPrefix} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		k, err := ParseKey(s)
+		if err != nil {
+			if k.Valid() {
+				t.Fatal("a key with an error")
+			}
+			return
+		}
+		if b := [keyBytes]byte(k.bytes()); k.Text() != s || weakKey(&b) {
+			t.Fatalf("%q was accepted", s)
+		}
+	})
+}

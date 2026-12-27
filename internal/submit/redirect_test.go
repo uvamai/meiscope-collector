@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -29,7 +30,7 @@ func TestSubmitDoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer origin.Close()
 	for _, hc := range []*http.Client{nil, origin.Client()} {
-		cl, err := submit.New(origin.URL, hc, submit.WithRetry(retry.Policy{Attempts: 2}))
+		cl, err := submit.New(origin.URL, hc, privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 2}))
 		if err != nil {
 			t.Fatal(err)
 		}

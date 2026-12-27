@@ -13,6 +13,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -68,13 +69,13 @@ func TestCoreSwitchForEveryLocalStoreCursor(t *testing.T) {
 			}
 			t.Cleanup(core.Close)
 			clk := clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC))
-			sub, err := submit.New(core.URL, core.Client(), submit.WithClock(clk))
+			sub, err := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithClock(clk))
 			if err != nil {
 				t.Fatal(err)
 			}
 			var buf *buffer.Buffer
 			if buffered {
-				if buf, err = buffer.Open(buffer.Options{Dir: t.TempDir(), Key: credential.NewSecret(strings.Repeat("\x07", buffer.KeySize)), Clock: clk}); err != nil {
+				if buf, err = buffer.Open(buffer.Options{Dir: t.TempDir(), Policy: privacy.Full(), Key: credential.NewSecret(strings.Repeat("\x07", buffer.KeySize)), Clock: clk}); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = buf.Close() })
@@ -83,11 +84,11 @@ func TestCoreSwitchForEveryLocalStoreCursor(t *testing.T) {
 				HTTP: &http.Client{Transport: recordedSource{t, tc.dir}}, Creds: staticCreds{"synthetic": "synthetic"},
 				Clock: clk, Log: quietLog(), Features: adapter.Features{LocalStoreV1: true},
 			}
-			cursors, _ := adapter.LoadCursors("")
+			cursors, _ := adapter.LoadCursors("", "full")
 			sw := &coreSwitch{log: quietLog()}
 			for i, on := range switches {
 				core.SetLocalStore(on)
-				if err := adapterCycle(context.Background(), env, []adapter.Config{tc.cfg}, cursors, sub, buf, sw, io.Discard, quietLog()); err != nil {
+				if err := adapterCycle(context.Background(), env, []adapter.Config{tc.cfg}, cursors, inMode(privacy.Full()), sub, buf, sw, io.Discard, quietLog()); err != nil {
 					t.Fatalf("cycle %d: %v", i+1, err)
 				}
 				if !on && (len(core.Rejected()) == 0 || len(core.Accepted()) != 0) {

@@ -25,6 +25,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -214,9 +215,10 @@ func (c *coreSwitch) set(off bool) {
 
 // directSink submits straight to the core (no buffer configured).
 type directSink struct {
-	sub *submit.Client
-	sw  *coreSwitch
-	log *slog.Logger
+	mode modeSource
+	sub  *submit.Client
+	sw   *coreSwitch
+	log  *slog.Logger
 }
 
 // Enqueue submits obs. When the core has store and file observations
@@ -224,6 +226,10 @@ type directSink struct {
 // stays; while that is known, each call offers the core one of them, and the
 // rest only once the core takes that one.
 func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error {
+	obs, err := d.mode.apply(ctx, obs, d.log)
+	if err != nil {
+		return err
+	}
 	first, rest := obs, []submit.Observation(nil)
 	if local, others := submit.SplitLocalStore(obs); d.sw.off && len(local) > 0 {
 		others = append(others, local[0])
@@ -265,6 +271,9 @@ func (s *stdoutSink) Enqueue(_ context.Context, obs []submit.Observation) error 
 	return nil
 }
 
+// cursorsRestartMessage is logged when the cursors are of another mode or key.
+const cursorsRestartMessage = "the privacy mode or the hostname key was changed: every adapter instance is read again from the beginning"
+
 func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps adapterDeps) error {
 	fs := flag.NewFlagSet("adapter run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -288,6 +297,11 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
+	policy, held, release, err := holdMode(ctx, getenv)
+	if err != nil {
+		return err
+	}
+	defer release()
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return err
@@ -307,6 +321,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	env := adapter.Env{HTTP: hc, Creds: creds, Clock: deps.clk, Log: log, Features: feats}
 
+	mode := inMode(policy)
 	var sub *submit.Client
 	var buf *buffer.Buffer
 	var store *identity.Store // the identity the core client presents; nil: none
@@ -318,7 +333,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		// no identity a release build stops here; a development build
 		// submits with hc.
 		var coreHC *http.Client
-		coreHC, store, err = enrolledCoreClient(getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
+		coreHC, store, err = enrolledCoreClient(held, getenv, cfg.CoreURL, tr, creds, 2*time.Minute)
 		if err != nil {
 			return err
 		}
@@ -326,12 +341,12 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			coreHC = hc
 			log.Warn(unenrolledWarning(stateDir(getenv), "the system roots and MEISCOPE_CA_BUNDLE"))
 		}
-		sub, err = submit.New(cfg.CoreURL, coreHC, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
+		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
 		if err != nil {
 			return err
 		}
 		if dir := getenv("MEISCOPE_BUFFER_DIR"); dir != "" {
-			if buf, err = openBuffer(ctx, dir, getenv, creds, deps.clk, log); err != nil {
+			if buf, err = openBuffer(ctx, dir, getenv, creds, policy, deps.clk, log); err != nil {
 				return err
 			}
 			defer func() { _ = buf.Close() }()
@@ -342,15 +357,18 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
 		stateFile = ""
 	}
-	cursors, err := adapter.LoadCursors(stateFile)
+	cursors, err := adapter.LoadCursors(stateFile, policy.Epoch())
 	if err != nil {
 		return err
+	}
+	if cursors.Changed() {
+		log.Warn(cursorsRestartMessage)
 	}
 	// Observations held by an earlier run: the core had them switched off.
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
 	for {
 		reloadExpired(store, deps.clk, log)
-		err := adapterCycle(ctx, env, instances, cursors, sub, buf, sw, stdout, log)
+		err := adapterCycle(ctx, env, instances, cursors, mode, sub, buf, sw, stdout, log)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {
 				continue // the same cycle again, with the renewed certificate
@@ -419,7 +437,7 @@ func notTheBufferKey(getenv func(string) string, name string, v credential.Secre
 	return fmt.Errorf("the value of %s has the form of the key for the local buffer, and without that key data that waits on this host is lost; nothing was changed. Run the command with %s set as in the settings of the service, or to %s if the service does not set it", name, envBufferKeyRef, DefaultBufferKeyRef)
 }
 
-func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
+func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, policy privacy.Policy, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
 	ref := bufferKeyRef(getenv)
 	s, err := credential.Own(ctx, creds, ref)
 	if err != nil {
@@ -429,21 +447,21 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 	if !ok {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
-	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Clock: clk, Log: log})
+	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Policy: policy, Clock: clk, Log: log})
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One
 // instance failing does not stop the others. Observations the core had
 // switched off are offered to it first, so that the instances can go on in the
 // same cycle once it takes them.
-func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
+func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, mode modeSource, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
 	var sink adapter.Sink
 	dry := &stdoutSink{}
 	switch {
 	case buf != nil:
 		sink = buf
 	case sub != nil:
-		sink = directSink{sub: sub, sw: sw, log: log}
+		sink = directSink{mode: mode, sub: sub, sw: sw, log: log}
 	default:
 		sink = dry
 	}
@@ -493,7 +511,7 @@ func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Conf
 		log.Info("collector heartbeat", "buffer_depth", buf.Depth(), "buffer_held", buf.Held(), "buffer_expired", buf.Expired(), "sent", res.Sent, "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", res.Rejected, "rejected_reasons", res.Reasons)
 	}
 	if sub == nil && len(dry.obs) > 0 {
-		if err := writeDryRun(stdout, dry.obs, "  "); err != nil {
+		if err := writeDryRun(ctx, stdout, mode, dry.obs, "  ", log); err != nil {
 			errs = append(errs, err)
 		}
 	}

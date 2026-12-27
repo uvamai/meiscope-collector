@@ -27,6 +27,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -60,6 +61,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if err := noMemoryImage(); err != nil {
+		fmt.Fprintf(stderr, "meiscope-collector: after a crash the system may write the memory of this process, with its keys, to a file (%v)\n", err)
+	}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -119,10 +123,15 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		return err
 	}
 	dir := stateDir(getenv)
-	enrolled, err := identity.Exists(dir)
-	if err != nil {
+	// Waits for an enrol that is under way.
+	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)
+	if err != nil && !enrolled {
 		return err
 	}
+	if err != nil {
+		log.Warn("waited for the lock in vain", "error", err)
+	}
+	defer func() { giveBack(mode) }()
 	if err := identity.Clean(dir); err != nil {
 		log.Warn("temporary files that an interrupted enrolment or renewal left in "+dir+" could not be removed; one of them can hold a private key, readable by its owner only", "error", err.Error())
 	}
@@ -131,17 +140,20 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		if err != nil {
 			return err
 		}
+		rt.mode = mode
 		ln, err := net.Listen("tcp", cfg.HealthAddr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", cfg.HealthAddr, err)
 		}
-		return serveWith(ctx, ln, log, idleInterval, rt.sched, rt, cfg.StatusRemote)
+		err = serveWith(ctx, ln, log, idleInterval, rt.sched, rt, cfg.StatusRemote)
+		mode = rt.mode // it may have been taken only later
+		return err
 	}
 	// Not enrolled. Without a scope file there is nothing to probe: serve
 	// /healthz so that a service started before "enrol" does not crash-loop.
 	// With one, the schedule is a dry run unless MEISCOPE_CORE_URL is set;
 	// submitting without an identity is for development builds only.
-	var sub *submit.Client
+	submits := false
 	switch {
 	case getenv(envScopeFile) == "":
 		log.Warn("this collector is not enrolled (no identity in " + dir + "): nothing is collected or sent; run \"meiscope-collector enrol\" (docs/install.md)")
@@ -150,11 +162,23 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		return errNotEnrolled(dir)
 	default:
 		log.Warn(unenrolledWarning(dir, "the system roots"))
-		if sub, err = submit.New(cfg.CoreURL, nil, submit.WithLogger(log)); err != nil {
+		submits = true
+	}
+	var form modeSource
+	if getenv(envScopeFile) != "" { // without one nothing is collected
+		policy, err := modeToCollect(ctx, getenv, false)
+		if err != nil {
+			return err
+		}
+		form = inMode(policy)
+	}
+	var sub *submit.Client
+	if submits {
+		if sub, err = submit.New(cfg.CoreURL, nil, form, submit.WithLogger(log)); err != nil {
 			return err
 		}
 	}
-	sched, err := newProbeSchedule(getenv, sub, stdout, log)
+	sched, err := newProbeSchedule(getenv, form, sub, stdout, log)
 	if err != nil {
 		return err
 	}

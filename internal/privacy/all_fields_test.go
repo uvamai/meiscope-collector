@@ -290,7 +290,7 @@ func TestRecordedSources(t *testing.T) {
 				HTTP: &http.Client{Transport: recorded(c.dir)}, Creds: creds{}, Clock: clock.NewFake(at), Log: slog.New(slog.DiscardHandler),
 				Features: adapter.Features{LocalStoreV1: true},
 			}
-			cursors, _ := adapter.LoadCursors("")
+			cursors, _ := adapter.LoadCursors("", "full")
 			var s sink
 			if _, err := adapter.RunOnce(context.Background(), env, c.cfg, cursors, &s); err != nil || len(s.obs) == 0 {
 				t.Fatalf("%d observations, %v", len(s.obs), err)

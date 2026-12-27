@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -41,7 +42,7 @@ func fileObservation() submit.Observation {
 
 func TestProposedAdapterObservations(t *testing.T) {
 	core := newProposedCore(t)
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	withPort := storeObservation()
 	withPort.Target.Port = 443
 	noStore := storeObservation()

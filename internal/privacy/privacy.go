@@ -14,6 +14,7 @@
 package privacy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,21 +39,22 @@ const (
 // use of it is an error.
 type Policy struct {
 	mode  mode
-	key   func() []byte // a function, because fmt shows what a pointer leads to for some verbs
+	key   func() []byte // as in Key
 	epoch string
 }
 
-// Full returns the mode that sends observations as they are.
-func Full() Policy { return Policy{mode: full, epoch: "full"} }
+// ClearEpoch is the epoch of Full: names are readable in what has it.
+const ClearEpoch = "full"
 
-// newMetadataOnly returns the mode that sends hashes. keyID is the short name
-// of the key.
-func newMetadataOnly(key *[32]byte, keyID string) (Policy, error) {
-	if key == nil || keyID == "" {
-		return Policy{}, errors.New("privacy: metadata-only mode needs a key and its id")
+// Full returns the mode that sends observations as they are.
+func Full() Policy { return Policy{mode: full, epoch: ClearEpoch} }
+
+// MetadataOnly returns the mode that sends hashes made with k.
+func MetadataOnly(k Key) (Policy, error) {
+	if !k.Valid() {
+		return Policy{}, ErrNoKey
 	}
-	k := *key
-	return Policy{mode: metadataOnly, key: func() []byte { return k[:] }, epoch: "h1:" + keyID}, nil
+	return Policy{mode: metadataOnly, key: k.bytes, epoch: "h1:" + k.ID()}, nil
 }
 
 // Valid reports whether the policy is one of the modes.
@@ -71,12 +73,15 @@ const (
 	BadPath    Reason = "bad_path"    // the path is missing, too long or not printable
 	BadStore   Reason = "bad_store"   // the store locator is missing, too long or not printable
 	LongStore  Reason = "long_store"  // the store locator is too long once it is hashed
+	TooLarge   Reason = "too_large"   // the observation waited in the buffer and is too large for it once it is hashed
 	BadLeaf    Reason = "bad_leaf"    // the first certificate is not one DER sequence
 	NotAllowed Reason = "not_allowed" // the mode has no form for this kind of observation or for a value it needs
 )
 
 // Reasons returns all reasons in a fixed order.
-func Reasons() []Reason { return []Reason{BadHost, BadPath, BadStore, LongStore, BadLeaf, NotAllowed} }
+func Reasons() []Reason {
+	return []Reason{BadHost, BadPath, BadStore, LongStore, TooLarge, BadLeaf, NotAllowed}
+}
 
 // Counts says what Apply took away: names of reasons and fields with numbers,
 // never a value. The zero value is empty.
@@ -121,6 +126,23 @@ func (c *Counts) Add(d Counts) {
 
 // Empty reports whether nothing was taken away.
 func (c Counts) Empty() bool { return len(c.Dropped) == 0 && len(c.LeftOut) == 0 }
+
+// The messages of Log.
+const (
+	DroppedMessage = "metadata-only mode: observations were dropped, because they have no form without names; they are not sent later either"
+	LeftOutMessage = "metadata-only mode: values that have no form without names were left out"
+)
+
+// Log writes what was taken away from the collected observations, if anything:
+// a warning when some were dropped, because nothing reads them again.
+func (c Counts) Log(ctx context.Context, log *slog.Logger, collected int) {
+	switch {
+	case len(c.Dropped) > 0:
+		log.WarnContext(ctx, DroppedMessage, "observations", collected, "not_sent", c)
+	case len(c.LeftOut) > 0:
+		log.InfoContext(ctx, LeftOutMessage, "observations", collected, "not_sent", c)
+	}
+}
 
 // LogValue implements slog.LogValuer: one group with the numbers.
 func (c Counts) LogValue() slog.Value {

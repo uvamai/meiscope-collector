@@ -21,6 +21,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/adapter/osquery"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -84,7 +85,7 @@ func submitAll(t *testing.T, obs []submit.Observation) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	res, err := cl.Submit(context.Background(), obs)
 	if err != nil {
 		t.Fatalf("%v; core errors %v", err, core.Errors())

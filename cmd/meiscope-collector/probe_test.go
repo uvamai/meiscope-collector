@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -112,11 +113,11 @@ func TestProbeScheduleSubmitsToTheCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(core.Close)
-	sub, err := submit.New(core.URL, core.Client())
+	sub, err := submit.New(core.URL, core.Client(), privacy.Full())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := newProbeSchedule(f.env(nil), sub, io.Discard, quietLog())
+	s, err := newProbeSchedule(f.env(nil), inMode(privacy.Full()), sub, io.Discard, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,12 +144,30 @@ func TestProbeScheduleSubmitsToTheCore(t *testing.T) {
 	}
 }
 
+// TestRunWithAScopeFilePrints: run on a host that is not enrolled probes the
+// scopes of the file and prints what it finds, names and all: no mode was set.
+func TestRunWithAScopeFilePrints(t *testing.T) {
+	f := newProbeFixture(t)
+	f.writeScope(t, 1, nil)
+	var out logBuffer
+	_, stop := startRunTo(t, map[string]string{
+		envStateDir: t.TempDir(), envScopeFile: f.scopeFile, envScopeKeys: f.keysFile, envScopeState: f.stateFile,
+	}, &out)
+	eventually(t, "the observations are printed", func() bool { return strings.HasSuffix(out.String(), "}\n") })
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+	if s := out.String(); !strings.Contains(s, `"outcome":"cert_seen"`) || !strings.Contains(s, `"sni":"www.example.test"`) {
+		t.Errorf("printed %s", s)
+	}
+}
+
 func TestProbeScheduleRefusesBadScopes(t *testing.T) {
 	f := newProbeFixture(t)
 	var out bytes.Buffer
 	run := func() {
 		t.Helper()
-		s, err := newProbeSchedule(f.env(nil), nil, &out, quietLog())
+		s, err := newProbeSchedule(f.env(nil), inMode(privacy.Full()), nil, &out, quietLog())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,10 +202,10 @@ func TestProbeScheduleRefusesBadScopes(t *testing.T) {
 
 func TestProbeScheduleConfig(t *testing.T) {
 	f := newProbeFixture(t)
-	if s, err := newProbeSchedule(func(string) string { return "" }, nil, io.Discard, quietLog()); s != nil || err != nil {
+	if s, err := newProbeSchedule(func(string) string { return "" }, inMode(privacy.Full()), nil, io.Discard, quietLog()); s != nil || err != nil {
 		t.Fatalf("no scope file: %v %v", s, err)
 	}
-	if _, err := newProbeSchedule(f.env(map[string]string{envScopeKeys: ""}), nil, io.Discard, quietLog()); err == nil {
+	if _, err := newProbeSchedule(f.env(map[string]string{envScopeKeys: ""}), inMode(privacy.Full()), nil, io.Discard, quietLog()); err == nil {
 		t.Fatal("scope file without pinned keys accepted")
 	}
 	bad := filepath.Join(f.dir, "bad-keys.json")
@@ -194,7 +213,7 @@ func TestProbeScheduleConfig(t *testing.T) {
 		if err := os.WriteFile(bad, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newProbeSchedule(f.env(map[string]string{envScopeKeys: bad}), nil, io.Discard, quietLog()); err == nil {
+		if _, err := newProbeSchedule(f.env(map[string]string{envScopeKeys: bad}), inMode(privacy.Full()), nil, io.Discard, quietLog()); err == nil {
 			t.Errorf("keys %q accepted", content)
 		}
 	}
@@ -216,7 +235,7 @@ func TestProbeScheduleConfig(t *testing.T) {
 func TestPauseAndResumeEndpoints(t *testing.T) {
 	f := newProbeFixture(t)
 	f.writeScope(t, 1, nil)
-	s, err := newProbeSchedule(f.env(nil), nil, io.Discard, quietLog())
+	s, err := newProbeSchedule(f.env(nil), inMode(privacy.Full()), nil, io.Discard, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}

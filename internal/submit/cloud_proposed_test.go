@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -55,7 +56,7 @@ func TestCloudProposalObservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	withPort := cloudObservation()
 	withPort.Target.Port = 443
 	noResource := cloudObservation()

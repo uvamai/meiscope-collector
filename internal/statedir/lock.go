@@ -28,10 +28,17 @@ var (
 // The order holds for the process, not for one goroutine. So a process that
 // keeps DataLock while it runs, as a service does, takes PrivacyLock before
 // that or not at all. If it needs PrivacyLock again, it gives DataLock back
-// first.
+// first. The service never takes CredentialsLock or AdaptersLock: while it held
+// one, a renewal of its certificate could not take IdentityLock.
+//
+// The order is checked between the locks of one directory only. A setting can
+// put a file and its lock elsewhere, for example the credential file. Two
+// processes that take such locks in different orders wait for each other until
+// LockWait is over; then one of them is refused.
 const (
-	PrivacyLock     = "privacy.lock"
-	DataLock        = "data.lock" // what is read and not yet delivered: buffer and cursors
+	PrivacyLock     = "privacy.lock"  // in which form observations are sent
+	DataLock        = "data.lock"     // what is read and not yet delivered: buffer and cursors
+	IdentityLock    = "identity.lock" // the files of the identity
 	CredentialsLock = "credentials.lock"
 	AdaptersLock    = "adapters.lock"
 )
@@ -39,7 +46,7 @@ const (
 // LockWait is how long a command waits for a lock.
 const LockWait = 10 * time.Second
 
-var lockOrder = []string{PrivacyLock, DataLock, CredentialsLock, AdaptersLock}
+var lockOrder = []string{PrivacyLock, DataLock, IdentityLock, CredentialsLock, AdaptersLock}
 
 // LockFiles returns the names of the locks in their order.
 func LockFiles() []string { return slices.Clone(lockOrder) }

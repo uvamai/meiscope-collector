@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/egress"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -119,7 +120,7 @@ pid_filename /var/run/squid.pid
 		if err != nil {
 			t.Fatal(err)
 		}
-		cl, _ := submit.New(coreURL, egress.Client(tr, 20*time.Second), submit.WithRetry(retry.Policy{Attempts: 0}))
+		cl, _ := submit.New(coreURL, egress.Client(tr, 20*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}))
 		r, err := cl.Submit(context.Background(), []submit.Observation{obs()})
 		tr.CloseIdleConnections() // Squid logs a tunnel when it closes
 		return r, err

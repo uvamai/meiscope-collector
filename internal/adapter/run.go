@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
@@ -17,28 +15,84 @@ import (
 // CursorStore persists each adapter instance's cursor in one JSON file.
 // An empty path keeps cursors in memory only.
 type CursorStore struct {
-	path string
-	mu   sync.Mutex
-	m    map[string]Cursor
+	path  string
+	epoch string
+	mu    sync.Mutex
+	m     map[string]Cursor
+	// loaded is the epoch in the file when it was last read or written; empty:
+	// there was no file.
+	loaded string
 }
 
-// LoadCursors opens the cursor file at path (missing: empty store).
-func LoadCursors(path string) (*CursorStore, error) {
-	s := &CursorStore{path: path, m: map[string]Cursor{}}
+// firstEpoch is the epoch of a file that is only the cursors by instance:
+// observations were sent as they are before there was a mode. Such a file is
+// still written in that form.
+const firstEpoch = "full"
+
+// cursorFile is the file in every other epoch.
+type cursorFile struct {
+	Epoch   string            `json:"epoch"`
+	Cursors map[string]Cursor `json:"cursors"`
+}
+
+var (
+	errNoEpoch = errors.New("adapter cursors: no privacy mode is set")
+	// ErrOtherEpoch is returned by Set when another process has saved cursors of
+	// another mode or key meanwhile. The file is not changed.
+	ErrOtherEpoch = errors.New("another process saved cursors in another privacy mode or with another hostname key")
+)
+
+// LoadCursors opens the cursor file at path (missing: empty store). epoch names
+// the privacy mode and key in which observations are sent now
+// (privacy.Policy.Epoch). Cursors of another one are not used, so that every
+// instance is read again from the beginning (Changed): the core knows what was
+// sent before under names that do not fit any more. They stay in the file until
+// the first Set.
+func LoadCursors(path, epoch string) (*CursorStore, error) {
+	if epoch == "" {
+		return nil, errNoEpoch
+	}
+	s := &CursorStore{path: path, epoch: epoch, m: map[string]Cursor{}}
 	if path == "" {
 		return s, nil
 	}
-	b, err := os.ReadFile(filepath.Clean(path))
-	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
-	}
+	m, of, err := readCursors(path)
 	if err != nil {
-		return nil, fmt.Errorf("adapter cursors: %w", err)
+		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.m); err != nil {
-		return nil, fmt.Errorf("adapter cursors %s: %w", path, err)
+	if s.loaded = of; of == epoch && m != nil {
+		s.m = m
 	}
 	return s, nil
+}
+
+// readCursors returns the cursors at path and their epoch, which is empty when
+// there is no file.
+func readCursors(path string) (map[string]Cursor, string, error) {
+	b, err := fsutil.ReadFile(path) // another run can be replacing it
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("adapter cursors: %w", err)
+	}
+	var m map[string]Cursor
+	if err = json.Unmarshal(b, &m); err == nil {
+		return m, firstEpoch, nil // also with instances named "epoch" and "cursors"
+	}
+	var f cursorFile
+	if json.Unmarshal(b, &f) == nil && f.Epoch != "" {
+		return f.Cursors, f.Epoch, nil
+	}
+	return nil, "", fmt.Errorf("adapter cursors %s: %w", path, err)
+}
+
+// Changed reports whether the file held cursors of another epoch when it was
+// opened.
+func (s *CursorStore) Changed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loaded != "" && s.loaded != s.epoch
 }
 
 // Get returns the stored cursor of an instance.
@@ -48,19 +102,38 @@ func (s *CursorStore) Get(name string) Cursor {
 	return s.m[name]
 }
 
-// Set stores an instance's cursor durably.
+// Set stores an instance's cursor durably. It looks at the file first
+// (ErrOtherEpoch), so that a run that began before a change of the mode does not
+// bring its cursors back. That is no lock: on an enrolled host
+// statedir.PrivacyLock keeps such a change away from every run.
 func (s *CursorStore) Set(name string, c Cursor) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.m[name] = c
 	if s.path == "" {
+		s.m[name] = c
 		return nil
 	}
-	b, err := json.MarshalIndent(s.m, "", " ")
+	_, of, err := readCursors(s.path)
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(s.path, b)
+	if of != "" && of != s.epoch && of != s.loaded {
+		return ErrOtherEpoch
+	}
+	s.m[name] = c
+	var file any = s.m
+	if s.epoch != firstEpoch {
+		file = cursorFile{Epoch: s.epoch, Cursors: s.m}
+	}
+	b, err := json.MarshalIndent(file, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(s.path, b); err != nil {
+		return err
+	}
+	s.loaded = s.epoch
+	return nil
 }
 
 // Sink takes observations durably (the buffer) or delivers them (submit).

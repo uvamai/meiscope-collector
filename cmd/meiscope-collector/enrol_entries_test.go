@@ -60,7 +60,7 @@ func TestOwnEntriesNamesOnlyWhatIsInTheStateDirectory(t *testing.T) {
 			}
 			t.Chdir(c.cwd)
 			got := ownEntries(envOf(c.env), c.dir, c.paths...)
-			want := append([]string{"scope-versions.json", "ct-state.json", "vault.json", "privacy.lock", "data.lock", "credentials.lock", "adapters.lock", "renewal.reserve", "main", "main.held", "unreadable", "reserve"}, c.want...)
+			want := append([]string{"scope-versions.json", "ct-state.json", "vault.json", "credentials.age", "credentials-key.txt", "privacy.lock", "data.lock", "identity.lock", "credentials.lock", "adapters.lock", "renewal.reserve", "main", "main.held", "unreadable", "reserve"}, c.want...)
 			slices.Sort(got)
 			slices.Sort(want)
 			if !slices.Equal(got, want) {

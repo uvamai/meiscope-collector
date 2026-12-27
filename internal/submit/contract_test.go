@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -170,7 +171,7 @@ func TestCoreAcceptsAdapterObservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	res, err := cl.Submit(context.Background(), []submit.Observation{storeObservation(), fileObservation()})
 	if err != nil || res.Accepted != 2 {
 		t.Fatalf("%+v %v (errors %v)", res, err, core.Errors())
@@ -190,7 +191,7 @@ func TestFindingAndMetadataInTheProposal(t *testing.T) {
 	mt := t0
 	o.Adapter.File.MTime = &mt
 	o.Adapter.Findings = []submit.Finding{{Code: submit.FindingKeystoreNotParsed}}
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	if res, err := cl.Submit(context.Background(), []submit.Observation{o}); err != nil || res.Accepted != 1 {
 		t.Fatalf("%+v %v %v", res, err, core.Errors())
 	}

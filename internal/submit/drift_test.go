@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
@@ -32,7 +33,7 @@ func contractCore(t *testing.T) *submittest.Core {
 
 func TestContractCurrentObservationShapes(t *testing.T) {
 	core := contractCore(t)
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	var obs []submit.Observation
 	// A CT observation from each source.
 	for i, src := range []string{submit.CTSourceLog, submit.CTSourceCertSpotter, submit.CTSourceCrtSh} {
@@ -68,7 +69,7 @@ func TestContractCurrentObservationShapes(t *testing.T) {
 func TestContractOwnedDomains(t *testing.T) {
 	core := contractCore(t)
 	core.SetDomains("example.test", "owned.example")
-	cl, _ := submit.New(core.URL, core.Client())
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full())
 	got, err := cl.OwnedDomains(context.Background())
 	if err != nil || len(got) != 2 {
 		t.Fatalf("%v %v", got, err)
@@ -77,7 +78,7 @@ func TestContractOwnedDomains(t *testing.T) {
 
 func TestContractBatchLimits(t *testing.T) {
 	core := contractCore(t)
-	cl, _ := submit.New(core.URL, core.Client(), submit.WithBatchSize(submit.MaxBatch))
+	cl, _ := submit.New(core.URL, core.Client(), privacy.Full(), submit.WithBatchSize(submit.MaxBatch))
 	obs := make([]submit.Observation, submit.MaxBatch+1)
 	for i := range obs {
 		obs[i] = ctObservation(i)

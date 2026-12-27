@@ -138,7 +138,9 @@ because only the service's own user can read the identity
 a dry run. Running adapters inside the enrolled service is planned.
 
 Without `MEISCOPE_CORE_URL` the run is a dry run: the observation batch goes to
-stdout and cursors are not saved. With it, observations go through the local
+stdout and cursors are not saved. When there is a state directory
+(`MEISCOPE_STATE_DIR`), a dry run must be able to read it too; on a packaged
+install run it as root. With `MEISCOPE_CORE_URL`, observations go through the local
 buffer when `MEISCOPE_BUFFER_DIR` is set (recommended), else straight to the core.
 
 On an enrolled host (an identity in `MEISCOPE_STATE_DIR`, docs/install.md)
@@ -162,7 +164,7 @@ when the core answers 401 or its own has expired (docs/install.md).
 | `MEISCOPE_CORE_URL` | https URL of the core |
 | `MEISCOPE_FEATURE_LOCAL_STORE_V1` | `true` enables store and file observations; default off. Set it only after the core's own switch for them is on (contract 0.9.0 or later, off by default there too): until then the core rejects each one, and the collector keeps it or reads it again and sends it once that switch is on ([below](#when-the-core-has-store-and-file-observations-switched-off)) |
 | `MEISCOPE_FEATURE_CLOUD_RESOURCE_V1` | `true` enables cloud_resource observations (proposed contract 0.11.0); default off |
-| `MEISCOPE_CREDENTIAL_FILE`, `MEISCOPE_CREDENTIAL_KEY_FILE` | the age-encrypted credential file and the collector's identity file |
+| `MEISCOPE_CREDENTIAL_FILE`, `MEISCOPE_CREDENTIAL_KEY_FILE` | the age-encrypted credential file and its key, when they are not `credentials.age` and `credentials-key.txt` in the state directory |
 | `MEISCOPE_BUFFER_DIR` | directory of the local buffer |
 | `MEISCOPE_BUFFER_KEY_REF` | credential reference of the buffer key (default `buffer_key`; 32 bytes, base64) |
 | `MEISCOPE_ADAPTER_STATE_FILE` | where adapter cursors are kept |

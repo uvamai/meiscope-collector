@@ -367,7 +367,7 @@ func controlHandler(health http.Handler, r *runner.Runner, log *slog.Logger) htt
 
 // newProbeSchedule builds the schedule from the environment, or returns nil
 // when MEISCOPE_SCOPE_FILE is unset (the collector then only serves health).
-func newProbeSchedule(getenv func(string) string, sub *submit.Client, stdout io.Writer, log *slog.Logger) (*probeSchedule, error) {
+func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.Client, stdout io.Writer, log *slog.Logger) (*probeSchedule, error) {
 	path := getenv(envScopeFile)
 	if path == "" {
 		return nil, nil //nolint:nilnil // no scope configured: nothing to schedule
@@ -389,14 +389,14 @@ func newProbeSchedule(getenv func(string) string, sub *submit.Client, stdout io.
 	}
 	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log)
 	if sub != nil {
-		s.submit = submitTo(sub, log)
+		s.submit = submitTo(mode, sub, log)
 	} else {
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to standard output, not submitted")
 		var mu sync.Mutex
-		s.submit = func(_ context.Context, obs []submit.Observation) error {
+		s.submit = func(ctx context.Context, obs []submit.Observation) error {
 			mu.Lock()
 			defer mu.Unlock()
-			return writeDryRun(stdout, obs, "")
+			return writeDryRun(ctx, stdout, mode, obs, "", log)
 		}
 	}
 	return s, nil
@@ -412,9 +412,14 @@ func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *sco
 	}
 }
 
-// submitTo sends observations with sub and logs the core's answer.
-func submitTo(sub *submit.Client, log *slog.Logger) func(context.Context, []submit.Observation) error {
+// submitTo sends observations with sub, in the form of the mode, and logs the
+// core's answer.
+func submitTo(mode modeSource, sub *submit.Client, log *slog.Logger) func(context.Context, []submit.Observation) error {
 	return func(ctx context.Context, obs []submit.Observation) error {
+		obs, err := mode.apply(ctx, obs, log)
+		if err != nil {
+			return err
+		}
 		res, err := sub.Submit(ctx, obs)
 		if err == nil {
 			log.InfoContext(ctx, "observations submitted", "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", len(res.Rejected))
