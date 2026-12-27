@@ -21,25 +21,33 @@ const (
 
 // Fixed error messages. A message never holds the value or an unknown name.
 const (
-	errFileTooLarge = "file is larger than 64 KiB"
-	errLineTooLong  = "line is longer than 4 KiB"
-	errInvalidUTF8  = "invalid UTF-8"
-	errNoSeparator  = "not a setting line"
-	errEmptyName    = "empty name"
-	errNameControl  = "name contains a control character"
-	errUnknownName  = "unknown name"
-	errValueControl = "value contains a control character"
-	errSetTwice     = "set more than once"
-	errTooMany      = "more than 200 settings"
-	errUnclosedQ    = "unclosed quote"
+	errFileTooLarge     = "file is larger than 64 KiB"
+	errLineTooLong      = "line is longer than 4 KiB"
+	errInvalidUTF8      = "invalid UTF-8"
+	errNoSeparator      = "not a setting line"
+	errEmptyName        = "empty name"
+	errNameControl      = "name contains a control character"
+	errUnknownName      = "unknown name"
+	errValueControl     = "value contains a control character"
+	errSetTwice         = "set more than once"
+	errTooMany          = "more than 200 settings"
+	errUnclosedQ        = "unclosed quote"
+	errBackslash        = "backslash outside quotes"
+	errQuoteAgain       = "a quote inside its own quotes"
+	errBadEscape        = "backslash before a quote, backslash, backquote or dollar in double quotes"
+	errCarriageReturn   = "carriage return inside the line"
+	errCommentBackslash = "comment ends in a backslash"
 )
 
 // Parse reads settings from r and returns them as a map. known decides which
 // names are allowed; a name it rejects is an error. Empty lines and lines that
 // start with "#" are skipped. The value is everything after the first "=" with
-// the surrounding spaces and one pair of surrounding quotes removed; the name
-// has its surrounding spaces removed. There are no escapes, variables,
-// continued lines or "export" lines.
+// the surrounding spaces removed; the name has its surrounding spaces removed.
+// A value may be quoted with single or double quotes, which are removed. A
+// backslash outside quotes, a quote that appears again inside its own quotes,
+// and a backslash before a quote, backslash, backquote or dollar in double
+// quotes are refused; write a Windows path in single quotes. A carriage return
+// must be only at the end of a line, and a comment must not end in a backslash.
 func Parse(r io.Reader, known func(name string) bool) (map[string]string, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxFile+1))
 	if err != nil {
@@ -60,7 +68,13 @@ func Parse(r io.Reader, known func(name string) bool) (map[string]string, error)
 		if !utf8.ValidString(line) {
 			return nil, lineError{line: n, msg: errInvalidUTF8}
 		}
+		if strings.IndexByte(line, '\r') >= 0 {
+			return nil, lineError{line: n, msg: errCarriageReturn}
+		}
 		if s := strings.TrimSpace(line); s == "" || strings.HasPrefix(s, "#") {
+			if strings.HasSuffix(s, "\\") {
+				return nil, lineError{line: n, msg: errCommentBackslash}
+			}
 			continue
 		}
 		eq := strings.IndexByte(line, '=')
@@ -87,12 +101,11 @@ func Parse(r io.Reader, known func(name string) bool) (map[string]string, error)
 		if len(out) >= maxSettings {
 			return nil, lineError{line: n, msg: errTooMany}
 		}
-		if v, ok := stripQuotes(value); ok {
-			value = v
-		} else {
-			return nil, lineError{line: n, name: name, msg: errUnclosedQ}
+		v, msg := unquoteValue(value)
+		if msg != "" {
+			return nil, lineError{line: n, name: name, msg: msg}
 		}
-		out[name] = value
+		out[name] = v
 	}
 	return out, nil
 }
@@ -107,22 +120,48 @@ func hasControl(s string) bool {
 	return false
 }
 
-// stripQuotes removes one pair of matching single or double quotes around s.
-// It reports false when a quote is opened but not closed.
-func stripQuotes(s string) (string, bool) {
-	if len(s) < 2 {
-		if len(s) == 1 && (s[0] == '"' || s[0] == '\'') {
-			return "", false
+// unquoteValue returns a value with its surrounding quotes, if any, removed. A
+// backslash outside quotes, a quote that appears again inside its own quotes,
+// and a backslash before a quote, backslash, backquote or dollar in double
+// quotes are refused: the second result is then a fixed error message.
+func unquoteValue(v string) (string, string) {
+	if v == "" {
+		return "", ""
+	}
+	q := v[0]
+	if q != '"' && q != '\'' {
+		if strings.IndexByte(v, '\\') >= 0 {
+			return "", errBackslash
 		}
-		return s, true
+		return v, ""
 	}
-	if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
-		return s[1 : len(s)-1], true
+	if len(v) < 2 || v[len(v)-1] != q {
+		return "", errUnclosedQ
 	}
-	if s[0] == '"' || s[0] == '\'' {
-		return "", false
+	inner := v[1 : len(v)-1]
+	if q == '\'' {
+		if strings.IndexByte(inner, '\'') >= 0 {
+			return "", errQuoteAgain
+		}
+		return inner, ""
 	}
-	return s, true
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '"' {
+			return "", errQuoteAgain
+		}
+		if inner[i] != '\\' {
+			continue
+		}
+		if i+1 >= len(inner) {
+			return "", errBadEscape
+		}
+		switch inner[i+1] {
+		case '"', '\\', '`', '$':
+			return "", errBadEscape
+		}
+		i++
+	}
+	return inner, ""
 }
 
 // lineError is a parse error with the line number and, when the name is known,

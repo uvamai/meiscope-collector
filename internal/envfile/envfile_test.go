@@ -77,7 +77,6 @@ func TestParseValues(t *testing.T) {
 		{`KEY="value"`, "value"},
 		{"KEY='value'", "value"},
 		{"KEY= ' spaced ' ", " spaced "},
-		{`KEY=a\b`, `a\b`},
 		{"KEY=$HOME", "$HOME"},
 		{"KEY=", ""},
 		{`KEY=""`, ""},
@@ -203,5 +202,134 @@ func TestParseTooManySettings(t *testing.T) {
 	_, err := envfile.Parse(strings.NewReader(b.String()), known)
 	if err == nil || !strings.Contains(err.Error(), "200 settings") {
 		t.Fatalf("want a settings-count error, got %v", err)
+	}
+}
+
+// TestBackslashOutsideQuotes: a backslash is kept inside single quotes and
+// refused anywhere outside quotes.
+func TestBackslashOutsideQuotes(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+
+	got, err := envfile.Parse(strings.NewReader(`KEY='C:\x'`), known)
+	if err != nil || got["KEY"] != `C:\x` {
+		t.Fatalf("single quotes: got %v, %v", got, err)
+	}
+	for _, in := range []string{`KEY=a\b`, `KEY=C:\x`, `KEY=http://D\u:p@h`} {
+		_, err := envfile.Parse(strings.NewReader(in), known)
+		if err == nil || !strings.Contains(err.Error(), "backslash outside quotes") {
+			t.Fatalf("%q: want a backslash error, got %v", in, err)
+		}
+	}
+}
+
+// TestQuoteInsideOwnQuotes: the same quote character again inside a quoted
+// value is refused.
+func TestQuoteInsideOwnQuotes(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+	for _, in := range []string{`KEY="a" "b"`, `KEY='it's'`} {
+		_, err := envfile.Parse(strings.NewReader(in), known)
+		if err == nil || !strings.Contains(err.Error(), "a quote inside its own quotes") {
+			t.Fatalf("%q: want a quote error, got %v", in, err)
+		}
+	}
+}
+
+// TestDoubleQuoteBackslash: in double quotes a backslash before an ordinary
+// character is kept, and one before a quote, backslash, backquote or dollar,
+// or at the end, is refused.
+func TestDoubleQuoteBackslash(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+
+	got, err := envfile.Parse(strings.NewReader(`KEY="C:\x"`), known)
+	if err != nil || got["KEY"] != `C:\x` {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, in := range []string{
+		`KEY="a\"b"`,
+		`KEY="a\\b"`,
+		"KEY=\"a\\`b\"",
+		`KEY="a\$b"`,
+		`KEY="abc\"`,
+	} {
+		_, err := envfile.Parse(strings.NewReader(in), known)
+		if err == nil || !strings.Contains(err.Error(), "backslash before a quote") {
+			t.Fatalf("%q: want a backslash error, got %v", in, err)
+		}
+	}
+}
+
+// TestCarriageReturn: a carriage return is only allowed at the end of a line,
+// also in a comment.
+func TestCarriageReturn(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+
+	got, err := envfile.Parse(strings.NewReader("KEY=value\r\n"), known)
+	if err != nil || got["KEY"] != "value" {
+		t.Fatalf("trailing: got %v, %v", got, err)
+	}
+	for _, in := range []string{"KEY=a\rb", "# c\rx\nKEY=value"} {
+		_, err := envfile.Parse(strings.NewReader(in), known)
+		if err == nil || !strings.Contains(err.Error(), "carriage return") {
+			t.Fatalf("%q: want a carriage-return error, got %v", in, err)
+		}
+	}
+}
+
+// TestCommentEndsInBackslash: a comment that ends in a backslash is refused.
+func TestCommentEndsInBackslash(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+
+	_, err := envfile.Parse(strings.NewReader("# a comment\\\nKEY=value"), known)
+	if err == nil || !strings.Contains(err.Error(), "comment ends in a backslash") {
+		t.Fatalf("want a comment error, got %v", err)
+	}
+	got, err := envfile.Parse(strings.NewReader("# a comment\nKEY=value"), known)
+	if err != nil || got["KEY"] != "value" {
+		t.Fatalf("plain comment: got %v, %v", got, err)
+	}
+}
+
+// TestLineLengthBoundary: a line of exactly the longest length is accepted and
+// one byte more is refused.
+func TestLineLengthBoundary(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+
+	long := strings.Repeat("a", 4092) // "KEY=" plus 4092 is 4096 bytes
+	got, err := envfile.Parse(strings.NewReader("KEY="+long), known)
+	if err != nil || got["KEY"] != long {
+		t.Fatalf("longest line: got %d bytes, err %v", len(got["KEY"]), err)
+	}
+	_, err = envfile.Parse(strings.NewReader("KEY="+long+"a"), known)
+	if err == nil || !strings.Contains(err.Error(), "4 KiB") {
+		t.Fatalf("want a line-length error, got %v", err)
+	}
+}
+
+// TestValueWithEquals: the first "=" separates, the rest stays in the value.
+func TestValueWithEquals(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+	got, err := envfile.Parse(strings.NewReader("KEY=a=b"), known)
+	if err != nil || got["KEY"] != "a=b" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+// TestValueOneQuote: a value of one quote character alone is unclosed.
+func TestValueOneQuote(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+	for _, in := range []string{`KEY="`, `KEY='`} {
+		_, err := envfile.Parse(strings.NewReader(in), known)
+		if err == nil || !strings.Contains(err.Error(), "unclosed quote") {
+			t.Fatalf("%q: want an unclosed-quote error, got %v", in, err)
+		}
+	}
+}
+
+// TestCommentAfterSpaces: "#" after spaces starts a comment.
+func TestCommentAfterSpaces(t *testing.T) {
+	known := func(name string) bool { return name == "KEY" }
+	got, err := envfile.Parse(strings.NewReader("   # comment\nKEY=value"), known)
+	if err != nil || got["KEY"] != "value" {
+		t.Fatalf("got %v, %v", got, err)
 	}
 }

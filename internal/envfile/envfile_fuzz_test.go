@@ -55,7 +55,8 @@ func FuzzParse(f *testing.F) {
 var errMessages = []string{
 	errFileTooLarge, errLineTooLong, errInvalidUTF8, errNoSeparator,
 	errEmptyName, errNameControl, errUnknownName, errValueControl,
-	errSetTwice, errTooMany, errUnclosedQ,
+	errSetTwice, errTooMany, errUnclosedQ, errBackslash, errQuoteAgain,
+	errBadEscape, errCarriageReturn, errCommentBackslash,
 }
 
 // validError reports whether msg is one of the parser's own messages: the
