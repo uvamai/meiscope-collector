@@ -33,7 +33,7 @@ cosign verify-blob \
 gh attestation verify meiscope-collector_linux_amd64 --repo uvamai/meiscope-collector
 ```
 
-There is no Windows release yet. When there is one, it will be signed (Authenticode) and the file name will say so.
+There is no Windows release yet. When there is one, it will be signed (Authenticode).
 
 ## Design commitments
 
