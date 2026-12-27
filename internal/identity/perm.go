@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"runtime"
+
+	"github.com/uvamai/meiscope-collector/internal/advice"
 )
 
 // checkPerm refuses path, on systems with POSIX permissions, when it is not
@@ -26,7 +28,7 @@ func checkPerm(path string, deny fs.FileMode) error {
 		return err
 	}
 	if m := st.Mode().Perm(); m&deny != 0 {
-		return fmt.Errorf("%s has mode %v, which lets other users change it; run chmod %s (0700 for the directory, 0600 for its files)", path, m, wantMode(st))
+		return fmt.Errorf("%s has mode %v, which lets other users change it; %s", path, m, advice.FileRights(runtime.GOOS, "run chmod "+wantMode(st)+" (0700 for the directory, 0600 for its files)"))
 	}
 	if uid, ok := fileOwner(st); ok && uid != os.Geteuid() && uid != 0 {
 		return fmt.Errorf("%s is owned by uid %d, not by the collector's user (uid %d) or root; refusing to trust it", path, uid, os.Geteuid())

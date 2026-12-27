@@ -8,10 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
@@ -154,7 +156,7 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 		if len(left) > 0 {
 			fmt.Fprintf(stdout, "these credentials are no longer in the vault setup and have no value now: %s\n", showRefs(left))
 		}
-		fmt.Fprintln(stdout, "restart the collector: systemctl restart meiscope-collector")
+		fmt.Fprintf(stdout, "restart the collector: %s\n", advice.Restart(runtime.GOOS))
 		if len(inFile) > 0 {
 			fmt.Fprintln(stdout, "delete old backups of the credential file: they still hold the values that were removed")
 		}
@@ -178,7 +180,7 @@ func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(strin
 	return file.WithLock(ctx, true, func(l *credential.Locked) error {
 		conf, confErr := vault.Load(stateDir(getenv), vaultEnv(getenv))
 		if errors.Is(confErr, fs.ErrPermission) {
-			return fmt.Errorf("%w; nothing was changed. Run the command with sudo", confErr)
+			return fmt.Errorf("%w; nothing was changed. Run the command %s", confErr, advice.Elevate(runtime.GOOS))
 		}
 		contents, err := fileContents(l)
 		if err != nil {
@@ -206,7 +208,7 @@ func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(strin
 		if err := vault.Remove(state, l, installed, marked); err != nil {
 			return err
 		}
-		fmt.Fprintln(stdout, "the vault is no longer used; restart the collector: systemctl restart meiscope-collector")
+		fmt.Fprintf(stdout, "the vault is no longer used; restart the collector: %s\n", advice.Restart(runtime.GOOS))
 		return nil
 	})
 }

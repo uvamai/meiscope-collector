@@ -17,6 +17,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
@@ -47,7 +48,7 @@ type FileSource struct {
 var ErrNoFile = errors.New("the credential file does not exist")
 
 // ErrIdentityPermissions is returned for an identity file others can read.
-var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (chmod 600)")
+var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (" + advice.FileRights(runtime.GOOS, "chmod 600") + ")")
 
 var errNotDecrypted = errors.New(`credential file cannot be decrypted with the identity file. Put both files back from the same backup, or start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault`)
 
