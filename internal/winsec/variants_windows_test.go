@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -11,44 +12,51 @@ import (
 
 const readWrite = windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE
 
-// TestVariants prints which ways of making a file Windows allows the service.
+// TestVariants prints where Windows allows the service a file with rights of
+// its own choice: it depends on the list of the directory.
 func TestVariants(t *testing.T) {
 	dir := base(t)
 	name := newName("variants")
 	as(t, sidOf(name))
-	state := filepath.Join(dir, "state")
-	check(t, MakeDir(state, ServiceWrites))
+	ours := wanted(ServiceWrites, true, service)
+	with := func(mask uint32, n int) string {
+		list := append([]entry(nil), ours[:n]...)
+		list[2].mask = mask
+		return sddl(administratorsSID, list)
+	}
+	const changeRights, takeOver = windows.WRITE_DAC, windows.WRITE_OWNER
 	full := sddl(service, wanted(ServiceWrites, false, service))
-	list := full[len("O:"+service):]
-	noOwnerEntry := sddl(service, wanted(ServiceWrites, false, service)[:3])
-	group := "O:" + service + "G:SY" + list
-	const plus = readWrite | windows.DELETE
-	var j job
-	j.Service = service
+	j := job{Service: service}
 	var what []string
-	for _, v := range []struct {
-		what, rights string
-		access       uint32
-	}{
-		{"as Create does it", full, readWrite},
-		{"with the right to delete", full, plus},
-		{"with the group SYSTEM", group, readWrite},
-		{"with both", group, plus},
-		{"with its own group", "O:" + service + "G:" + service + list, readWrite},
-		{"no rights given", "", readWrite},
-		{"no rights given, right to delete", "", plus},
-		{"only the list", list, readWrite},
-		{"only the owner", "O:" + service, readWrite},
-		{"list without protection", "O:" + service + "D:" + list[len("D:P"):], readWrite},
-		{"no entry for the owner", noOwnerEntry, readWrite},
-		{"no entry for the owner, right to delete", noOwnerEntry, plus},
-		{"write only", full, windows.FILE_GENERIC_WRITE},
+	for i, d := range []struct{ what, rights string }{
+		{"our list", with(modify, 4)},
+		{"our list without the entry for the owner", with(modify, 3)},
+		{"service may change rights", with(modify|changeRights, 4)},
+		{"service may take over", with(modify|takeOver, 4)},
+		{"service may do both", with(modify|changeRights|takeOver, 4)},
+		{"service has everything", with(fullAccess, 4)},
+		{"service has everything, no entry for the owner", with(fullAccess, 3)},
+		{"everybody has everything", loose},
 	} {
-		what = append(what, v.what)
-		j.Attempts = append(j.Attempts, attempt{Do: "variant " + strconv.Itoa(int(v.access)), Path: filepath.Join(state, strconv.Itoa(len(what))), To: v.rights})
+		at := filepath.Join(dir, strconv.Itoa(i))
+		mkdir(t, at, d.rights)
+		for k, f := range []struct{ what, rights string }{
+			{"owner and list", full},
+			{"only the owner", "O:" + service},
+			{"only the list", full[len("O:"+service):]},
+			{"nothing", ""},
+		} {
+			what = append(what, d.what+" / "+f.what)
+			j.Attempts = append(j.Attempts, attempt{Do: "variant " + strconv.Itoa(readWrite), Path: filepath.Join(at, strconv.Itoa(k)), To: f.rights})
+		}
 	}
 	for i, got := range asService(t, dir, name, j) {
-		t.Logf("VARIANT %s: %q", what[i], got)
+		if got == "" {
+			got = "works"
+		} else {
+			got = got[strings.LastIndex(got, ": ")+2:]
+		}
+		t.Logf("VARIANT %s: %s", what[i], got)
 	}
 }
 
