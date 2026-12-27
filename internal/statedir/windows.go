@@ -10,10 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/winsec"
@@ -69,25 +66,10 @@ func (d *Dir) makeDir(name string, perm fs.FileMode) error {
 }
 
 func (d *Dir) link(from, to string) error {
-	return ours(whileInUse(func() error { return d.place.RenameNew(from, to) }))
+	return ours(fsutil.WhileInUse(func() error { return d.place.RenameNew(from, to) }))
 }
 
 func plainName(name string) bool { return winsec.PlainName(name) }
-
-// maxInUse is how long an operation waits for others to close a file: a virus
-// scanner, or a reader that is about to end.
-const maxInUse = 3 * time.Second
-
-// whileInUse repeats do while somebody has the file open. Windows says
-// "access denied" too when a file that is open cannot be replaced.
-func whileInUse(do func() error) error {
-	for end := time.Now().Add(maxInUse); ; time.Sleep(20 * time.Millisecond) {
-		err := do()
-		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) || time.Now().After(end) {
-			return err
-		}
-	}
-}
 
 // syncRoot does nothing: Windows cannot sync a directory.
 func syncRoot(*os.Root) error { return nil }

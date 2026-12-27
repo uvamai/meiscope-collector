@@ -206,7 +206,7 @@ func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, er
 	for try := 0; try < 10 && (try < 2 || time.Now().Before(end)); try++ {
 		// Not waiting: opening a pipe would block until somebody writes to it.
 		var f *os.File
-		err := whileInUse(func() (err error) { f, err = d.root.OpenFile(name, flag|nonblock, 0); return err })
+		err := fsutil.WhileInUse(func() (err error) { f, err = d.root.OpenFile(name, flag|nonblock, 0); return err })
 		if err != nil {
 			if at, lerr := d.root.Lstat(name); d.strict && lerr == nil && at.Mode()&fs.ModeSymlink != 0 {
 				return nil, d.refuse(name, "it is a link")
@@ -309,7 +309,7 @@ func (d *Dir) Rename(from, to string) error {
 	if err := errors.Join(d.entry(from), d.entry(to)); err != nil {
 		return err
 	}
-	return whileInUse(func() error { return d.root.Rename(from, to) })
+	return fsutil.WhileInUse(func() error { return d.root.Rename(from, to) })
 }
 
 // Link gives the file from the second name to, if to is free. On Windows from
@@ -326,7 +326,7 @@ func (d *Dir) Remove(name string) error {
 	if err := d.entry(name); err != nil {
 		return err
 	}
-	return whileInUse(func() error { return d.root.Remove(name) })
+	return fsutil.WhileInUse(func() error { return d.root.Remove(name) })
 }
 
 // SyncDir implements fsutil.FS.
@@ -394,7 +394,7 @@ func (d *Dir) clean(name string, which func(fs.FileInfo) bool) error {
 		}
 		st, err := d.root.Lstat(e.Name())
 		if err == nil && st.Mode().IsRegular() && which(st) {
-			err = d.root.Remove(e.Name())
+			err = fsutil.WhileInUse(func() error { return d.root.Remove(e.Name()) })
 		}
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
