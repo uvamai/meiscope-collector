@@ -20,6 +20,13 @@ const nonblock = syscall.O_NONBLOCK
 
 type owner struct{ uid, gid int }
 
+// posix is what only a POSIX system knows about a directory.
+type posix struct {
+	owner owner
+	// others: more users than its owner and root can change the directory.
+	others bool
+}
+
 func ownerOf(st fs.FileInfo) owner {
 	s, ok := st.Sys().(*syscall.Stat_t)
 	if !ok {

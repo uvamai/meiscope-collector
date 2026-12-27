@@ -1,0 +1,67 @@
+# Tests that do not run on Windows, with the reason. A line is a package and a
+# test that is skipped, or a package and a test file that is not built there.
+# The windows-unit job fails at any other one, and at a line here that is not
+# needed any more (scripts/skipcheck). Prefer making a test work on Windows to
+# adding a line.
+
+# They look at POSIX modes and owners, which Windows does not have.
+cmd/meiscope-collector TestEnrolTokenFileMode # sets POSIX modes
+internal/credential TestFileSourceRejectsOpenIdentity # sets POSIX modes
+internal/identity TestLoadRefusesIdentityReadableByOthers # sets POSIX modes
+internal/identity TestSaveWritesOwnerOnlyFiles # sets POSIX modes
+internal/identity TestLoadRefusesTrustFilesWritableByOthers # sets POSIX modes
+internal/identity TestLoadRefusesFilesOwnedByAnotherUser # needs chown
+internal/identity TestTheLockIsNotAnotherUsersFile # sets POSIX modes
+internal/buffer TestKeyFile # sets POSIX modes and owners
+
+# The buffer does not keep its own keys on Windows
+# (TestOwnKeysNeedPrivateFiles checks that it refuses to).
+internal/buffer TestCountOfAnUnopenedSegment # needs own keys
+internal/buffer TestDamagedFrameStopsTheKeyChange # needs own keys
+internal/buffer TestDamagedKeyOfAnEmptyBuffer # needs own keys
+internal/buffer TestForeignSegmentDoesNotCostTheKey # needs own keys
+internal/buffer TestEverySyncWithKeysIsNeeded # needs own keys
+internal/buffer TestKeyIsRenewedWhenNothingWaits # needs own keys
+internal/buffer TestKeyOfAnotherProcessIsNotOverwritten # needs own keys
+internal/buffer TestKindsOfKeyDoNotMix # needs own keys
+internal/buffer TestLastKeyNumber # needs own keys
+internal/buffer TestLostKey # needs own keys
+internal/buffer TestLostOldKey # needs own keys
+internal/buffer TestPositionProvesTheKey # needs own keys
+internal/buffer TestPowerLossWithKeys # needs own keys
+internal/buffer TestRekey # needs own keys
+internal/buffer TestRekeyAfterAFailedCall # needs own keys
+internal/buffer TestRekeyFails # needs own keys
+internal/buffer TestRewriteKeepsDamageInItsPlace # needs own keys
+internal/buffer TestSegmentThatNamesTheHighestKeyNumber # needs own keys
+internal/buffer TestUnreadableKeyIsNotLost # needs own keys
+
+# Windows does not allow what they do first.
+internal/identity TestSaveStaysInTheDirectoryItOpened # renames a directory that is open
+cmd/meiscope-collector TestEnrolRemovesTheTokenFile # the open file cannot be removed: it holds zeros
+
+# They need something that this job does not set up.
+internal/adapter/osquery TestFleetIntegration # needs Linux containers
+internal/adapter/osquery TestOsqueryPackLinuxIntegration # needs a Linux container
+internal/adapter/osquery TestWindowsPackRun # needs osquery output: the windows-osquery workflow runs it, on 2025, when packs/ or internal/adapter/ change
+internal/egress TestPinnedOnlyIgnoresSystemRoots # SSL_CERT_FILE sets the system roots on Linux only
+internal/egress TestPinnedChild # the second process of TestPinnedOnlyIgnoresSystemRoots
+internal/egress TestSquidProxy # needs a Linux container
+
+# Test files that a build constraint leaves out. None of their tests runs on
+# Windows; skipcheck prints how many there are.
+cmd/meiscope-collector enrol_handover_unix_test.go # handing files over to another POSIX user
+cmd/meiscope-collector terminal_linux_test.go # a pseudo-terminal of Linux
+cmd/meiscope-collector tokenfile_fifo_test.go # named pipes in the file system
+cmd/meiscope-collector tokenfile_unix_test.go # POSIX owners, symbolic links, removing the open token file
+cmd/meiscope-collector vault_unix_test.go # POSIX modes and owners
+internal/credential shared_unix_test.go # POSIX owners and links, several writers at once
+internal/identity exists_unix_test.go # POSIX modes
+internal/identity export_unix_test.go # helper of the other files, no test
+internal/identity handover_unix_test.go # handing files over to another POSIX user
+internal/identity owner_unix_test.go # POSIX modes and owners, directories that are replaced
+internal/identity reload_unix_test.go # replaces files while they are read
+internal/statedir file_unix_test.go # POSIX owners and links, files that are replaced while they are read
+internal/statedir race_unix_test.go # POSIX users, files that are replaced while they are read
+internal/statedir unix_test.go # POSIX owners, modes and links, locks that are removed
+internal/vault source_unix_test.go # named pipes, POSIX modes and owners
