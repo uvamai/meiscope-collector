@@ -39,7 +39,7 @@ func stateDir(getenv func(string) string) string {
 	if d := strings.TrimSpace(getenv(envStateDir)); d != "" {
 		return filepath.Clean(d)
 	}
-	return identity.DefaultDir
+	return identity.DefaultDir()
 }
 
 // userAgent is the User-Agent of every request to the core.

@@ -289,3 +289,12 @@ func TestReloadDuringARenewal(t *testing.T) {
 		})
 	}
 }
+
+// TestDefaultDir: the place does not follow a variable that a user can set.
+func TestDefaultDir(t *testing.T) {
+	want := identity.DefaultDir()
+	t.Setenv("ProgramData", t.TempDir())
+	if got := identity.DefaultDir(); got != want || !strings.HasSuffix(got, `\ProgramData\Meiscope Collector\state`) {
+		t.Errorf("%s, before %s", got, want)
+	}
+}
