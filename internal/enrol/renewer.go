@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/retry"
 )
@@ -24,6 +26,10 @@ var ErrExpired = errors.New("the collector certificate has expired without renew
 // RenewBackoff is the wait between failed renewals: 30 seconds, doubling,
 // at most one hour, each wait jittered (and never past the expiry).
 var RenewBackoff = retry.Policy{Base: 30 * time.Second, Max: time.Hour}
+
+// RenewalReserveFile is the name of the reserve file the renewer keeps in the
+// state directory, so a renewal can free space on a nearly full disk.
+const RenewalReserveFile = "renewal.reserve"
 
 // Renewer renews the collector certificate at Store.RenewAt (two thirds of
 // its lifetime): a new key generated on this host, a CSR, POST
@@ -71,6 +77,7 @@ func defaultJitter(d time.Duration) time.Duration {
 // Step: until RenewAt while the certificate is young, the back-off after a
 // failed renewal, or ErrExpired once the certificate has expired.
 func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
+	r.ensureReserve(ctx)
 	now := r.Clock.Now()
 	notAfter := r.Store.NotAfter()
 	if !now.Before(notAfter) {
@@ -142,10 +149,37 @@ func (r *Renewer) renew(ctx context.Context) error {
 	if err := checkRenewedValidity(cred, r.Clock.Now(), r.Store.NotAfter()); err != nil {
 		return err
 	}
-	if err := r.Store.Replace(key, cred); err != nil {
+	// The reserve gives a renewal room on a full disk: it is freed before the
+	// identity is replaced and written again after, whether that worked or not.
+	reserve := filepath.Join(r.Store.Dir(), RenewalReserveFile)
+	if err := fsutil.RemoveReserve(fsutil.OS{}, reserve); err != nil {
+		r.log().WarnContext(ctx, "renewal: could not remove the reserve file to free space", "error", err)
+	}
+	err = r.Store.Replace(key, cred)
+	if werr := fsutil.WriteReserve(fsutil.OS{}, reserve); werr != nil {
+		r.log().WarnContext(ctx, "renewal: could not write the reserve file again", "error", werr)
+	}
+	if err != nil {
 		return fmt.Errorf("keep the renewed certificate: %w", err)
 	}
 	return nil
+}
+
+// ensureReserve writes the renewal reserve file when it is missing or has the
+// wrong size. A failure is not a reason to stop.
+func (r *Renewer) ensureReserve(ctx context.Context) {
+	path := filepath.Join(r.Store.Dir(), RenewalReserveFile)
+	present, err := fsutil.ReservePresent(fsutil.OS{}, path)
+	if err != nil {
+		r.log().WarnContext(ctx, "renewal: could not check the reserve file", "error", err)
+		return
+	}
+	if present {
+		return
+	}
+	if err := fsutil.WriteReserve(fsutil.OS{}, path); err != nil {
+		r.log().WarnContext(ctx, "renewal: could not write the reserve file", "error", err)
+	}
 }
 
 // ErrRenewedValidity refuses a renewed certificate that is not valid now or

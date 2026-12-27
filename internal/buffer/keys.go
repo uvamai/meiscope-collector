@@ -211,14 +211,24 @@ func (b *Buffer) Rekey() error {
 	if !b.opts.OwnKeys {
 		return errors.New("the buffer does not make its keys itself")
 	}
+	// An unfinished key change is finished first, so that a full disk does not
+	// collect keys.
+	if err := b.finishRekey(); err != nil {
+		return err
+	}
 	if err := b.newKey(); err != nil {
 		return fmt.Errorf("buffer key: %w", err)
 	}
-	if err := b.rewrite(); err != nil {
-		b.closed = true // what is on disk may be further than what is in memory
-		return fmt.Errorf("buffer key change not finished, close the buffer and open it again: %w", err)
+	return b.finishRekey()
+}
+
+func (b *Buffer) finishRekey() error {
+	err := b.rewrite()
+	if err == nil || errors.Is(err, ErrNoRoom) {
+		return err
 	}
-	return nil
+	b.closed = true // what is on disk may be further than what is in memory
+	return fmt.Errorf("buffer key change not finished, close the buffer and open it again: %w", err)
 }
 
 // rewrite does steps 2 to 4 for everything that is not under the current key.
@@ -297,6 +307,9 @@ func (s *Stream) rewriteSegment(seg *segment) error {
 		if _, ok := places[e.seq]; e.seg == seg && !ok {
 			return fmt.Errorf("%s: %w: record %d cannot be reached any more; the file was not changed", s.path(seg), fsutil.ErrDamaged, e.seq)
 		}
+	}
+	if err := s.b.roomFor(int64(len(out))); err != nil {
+		return err
 	}
 	if err := fsutil.Replace(s.fs(), s.path(seg), out); err != nil {
 		return err

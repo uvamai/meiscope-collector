@@ -173,7 +173,7 @@ func TestEnqueueRefusesPrivateKeyMaterial(t *testing.T) {
 	if b.Depth() != 0 {
 		t.Fatalf("depth %d after refused calls", b.Depth())
 	}
-	if n := len(content(snapshot(t, dir))); n != 0 {
+	if n := len(contentWithoutReserve(t, dir)); n != 0 {
 		t.Fatalf("%d bytes written", n)
 	}
 }
@@ -194,7 +194,7 @@ func TestEnqueueRefusesPrivateKeyMaterialInServedChain(t *testing.T) {
 	if b.Depth() != 0 {
 		t.Fatalf("depth %d after refused call", b.Depth())
 	}
-	if n := len(content(snapshot(t, dir))); n != 0 {
+	if n := len(contentWithoutReserve(t, dir)); n != 0 {
 		t.Fatalf("%d bytes written", n)
 	}
 }

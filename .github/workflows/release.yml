@@ -52,7 +52,6 @@ jobs:
           mkdir -p release
           cp bin/linux_amd64/meiscope-collector       release/meiscope-collector_linux_amd64
           cp bin/linux_arm64/meiscope-collector       release/meiscope-collector_linux_arm64
-          cp bin/windows_amd64/meiscope-collector.exe release/meiscope-collector_windows_amd64.exe
           cp dist/*.deb dist/*.rpm release/
           # The CA bundle built into this release, for the operator's checks.
           cp internal/cabundle/meiscope-collector-ca.pem release/
@@ -68,6 +67,13 @@ jobs:
           name: release-unsigned
           path: release/
           if-no-files-found: error
+      # The Windows program goes to the signing job only, never to "publish".
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: vars.AUTHENTICODE_ENABLED == 'true'
+        with:
+          name: windows-unsigned
+          path: bin/windows_amd64/meiscope-collector.exe
+          if-no-files-found: error
 
   authenticode:
     name: Windows Authenticode
@@ -78,19 +84,20 @@ jobs:
         if: vars.AUTHENTICODE_ENABLED != 'true'
         shell: bash
         run: |
-          echo "::warning title=Authenticode skipped::The Windows binary is NOT Authenticode-signed. The code-signing certificate does not exist yet. Set repository variable AUTHENTICODE_ENABLED=true once it does."
-          echo "### Authenticode skipped" >> "$GITHUB_STEP_SUMMARY"
-          echo "The Windows binary in this release is not Authenticode-signed (no certificate yet)." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=No Windows file::This release has no Windows file: only a signed one is published, and signing is not set up yet. Set repository variable AUTHENTICODE_ENABLED=true once it is."
+          echo "### No Windows file" >> "$GITHUB_STEP_SUMMARY"
+          echo "Only a signed Windows program is published, and signing is not set up yet." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: vars.AUTHENTICODE_ENABLED == 'true'
         with:
-          name: release-unsigned
+          name: windows-unsigned
           path: release/
       - name: Sign with Authenticode (RFC 3161 timestamp)
         if: vars.AUTHENTICODE_ENABLED == 'true'
         shell: bash
         run: |
-          # To be implemented with the certificate: signtool sign
+          # To be implemented with the certificate: rename the file to
+          # meiscope-collector_windows_amd64.exe, then signtool sign
           # /fd sha256 /tr <RFC 3161 TSA> /td sha256 release/meiscope-collector_windows_amd64.exe
           echo "::error::Authenticode signing is enabled but not implemented yet."
           exit 1
@@ -114,6 +121,14 @@ jobs:
         with:
           name: release-unsigned
           path: release/
+      # Windows files come from the signing job only, which is downloaded after this.
+      - name: No Windows file from the build job
+        run: |
+          found="$(find release -type f \( -iname '*windows*' -o -iname '*.exe' -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.zip' -o -iname '*.cab' \))"
+          if [ -n "$found" ]; then
+            echo "::error::unsigned Windows files in the release: $found"
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: vars.AUTHENTICODE_ENABLED == 'true'
         with:

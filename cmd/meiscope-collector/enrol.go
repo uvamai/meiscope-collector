@@ -233,7 +233,7 @@ func ownEntries(getenv func(string) string, dir string, paths ...string) []strin
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName}, statedir.LockFiles()...)
+	names := append([]string{scopeVersionsFile, ctStateFile, vault.FileName, enrol.RenewalReserveFile}, statedir.LockFiles()...)
 	names = append(names, buffer.Files()...)
 	for _, v := range []string{
 		envScopeState, envScopeFile, "MEISCOPE_CT_STATE_FILE", "MEISCOPE_BUFFER_DIR", "MEISCOPE_ADAPTER_STATE_FILE",

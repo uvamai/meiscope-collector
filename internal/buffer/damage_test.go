@@ -25,7 +25,7 @@ func TestDamagedHeldRecordDoesNotStopTheBuffer(t *testing.T) {
 	flush(t, b, noRetry(core, clk), 0)
 	var held string
 	size := 0
-	for p, c := range snapshot(t, dir) {
+	for p, c := range snapshot(t, dir, "main.held") {
 		if len(c) > size {
 			held, size = p, len(c)
 		}

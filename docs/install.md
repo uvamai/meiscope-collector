@@ -629,8 +629,9 @@ or a sidecar, and call `http://127.0.0.1:8090/...` from there. Set
 
 ## Windows
 
-A signed MSI is planned; until the code-signing certificate exists, Windows
-builds are for pilots only.
+There is no Windows package yet. A release has a Windows file only when it is
+signed, and signing is not set up yet; until then use Linux or the container
+image.
 
 ## Network
 
