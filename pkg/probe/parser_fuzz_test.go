@@ -34,15 +34,15 @@ func berElement(tag byte, length int) []byte {
 	b := []byte{tag}
 	switch {
 	case length < 0x80:
-		b = append(b, byte(length))
+		b = append(b, byte(length)) // #nosec G115 -- the seeds pass small fixed sizes
 	case length < 0x100:
 		b = append(b, 0x81, byte(length))
 	case length < 0x10000:
-		b = append(b, 0x82, byte(length>>8), byte(length))
+		b = append(b, 0x82, byte(length>>8), byte(length)) // #nosec G115 -- the seeds pass small fixed sizes
 	case length < 0x1000000:
-		b = append(b, 0x83, byte(length>>16), byte(length>>8), byte(length))
+		b = append(b, 0x83, byte(length>>16), byte(length>>8), byte(length)) // #nosec G115 -- the seeds pass small fixed sizes
 	default:
-		b = append(b, 0x84, byte(length>>24), byte(length>>16), byte(length>>8), byte(length))
+		b = append(b, 0x84, byte(length>>24), byte(length>>16), byte(length>>8), byte(length)) // #nosec G115 -- the seeds pass small fixed sizes
 	}
 	return append(b, make([]byte, length)...)
 }
@@ -55,7 +55,7 @@ func tdsRaw(n int) []byte {
 	b := make([]byte, max(n, tdsHeaderLen))
 	b[0] = tdsTabularResult
 	b[1] = tdsStatusEOM
-	binary.BigEndian.PutUint16(b[2:], uint16(n))
+	binary.BigEndian.PutUint16(b[2:], uint16(n)) // #nosec G115 -- the seeds pass small fixed sizes
 	return b
 }
 
@@ -63,9 +63,9 @@ func tdsRaw(n int) []byte {
 // claims n payload bytes, followed by n bytes of payload.
 func mysqlRaw(n int) []byte {
 	b := make([]byte, 4+n)
-	b[0] = byte(n)
-	b[1] = byte(n >> 8)
-	b[2] = byte(n >> 16)
+	b[0] = byte(n)       // #nosec G115 -- the seeds pass small fixed sizes
+	b[1] = byte(n >> 8)  // #nosec G115 -- the seeds pass small fixed sizes
+	b[2] = byte(n >> 16) // #nosec G115 -- the seeds pass small fixed sizes
 	return b
 }
 
