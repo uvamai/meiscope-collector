@@ -163,3 +163,51 @@ func TestErase(t *testing.T) {
 		})
 	}
 }
+
+// TestEraseBelowAJunction: the directory of the file becomes a junction to one
+// that has a file of the same name, after the file was opened and while it is.
+func TestEraseBelowAJunction(t *testing.T) {
+	dir := base(t)
+	const ours = "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	above, elsewhere := filepath.Join(dir, "above"), filepath.Join(dir, "elsewhere")
+	mkdir(t, above, loose)
+	mkdir(t, elsewhere, ours)
+	at, same, moved := filepath.Join(above, "token"), filepath.Join(elsewhere, "token"), filepath.Join(dir, "moved")
+	file(t, at, "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	file(t, same, adminOwned)
+	t.Cleanup(func() { _ = unmount(above) })
+	kept := func() {
+		t.Helper()
+		if b, err := os.ReadFile(same); err != nil || string(b) != "content" { //nolint:gosec // a path of the test
+			t.Fatalf("the other file: %q, %v", b, err)
+		}
+	}
+
+	f, err := OpenPrivate(at)
+	check(t, err)
+	check(t, os.Rename(at, moved)) // only an empty directory can become a junction
+	check(t, mount(above, elsewhere))
+	if b, err := os.ReadFile(at); err != nil || string(b) != "content" { //nolint:gosec // as above
+		t.Errorf("the path does not lead to the other file, so the test shows nothing: %q, %v", b, err)
+	}
+	check(t, errors.Join(Erase(f), f.Close()))
+	kept()
+	if _, err := os.Lstat(moved); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the opened file is still there: %v", err)
+	}
+	check(t, unmount(above))
+
+	opened := 0
+	whileMounting(t, above, elsewhere, func() {
+		for _, open := range []opener{OpenPrivate, OpenTrusted} {
+			if f, err := open(at); err == nil {
+				opened++
+				_ = f.Close()
+			}
+		}
+	})
+	if opened != 0 {
+		t.Errorf("the other file was opened %d times", opened)
+	}
+	kept()
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -165,7 +166,7 @@ func TestMakeAndReadBack(t *testing.T) {
 		g, err = Open(d, "inherits", r)
 		check(t, err) // what is made in our directory in another way is ours too
 		check(t, g.Close())
-		for _, bad := range []string{"", ".", "..", `a\b`, "a/b", "key.pem:stream", "NUL", `C:\x`} {
+		for _, bad := range []string{"", ".", "..", `a\b`, "a/b", "key.pem:stream", "NUL", `C:\x`, "key.", "key ", "k\x01y"} {
 			if f, err := Create(d, bad, r); !errors.Is(err, ErrRefused) {
 				t.Errorf("the name %q: %v, %v", bad, f, err)
 			}
@@ -448,6 +449,18 @@ func (a attempt) try() error {
 			return err
 		}
 		return windows.SetNamedSecurityInfo(a.Path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, u.User.Sid, nil, nil, nil)
+	case "mount":
+		return mount(a.Path, a.To)
+	case "link":
+		return os.Link(a.Path, a.To)
+	case "link through a handle":
+		return linkByHandle(a.Path, a.To)
+	case "hold alone":
+		h, err := openShared(a.Path, windows.FILE_LIST_DIRECTORY, 0)
+		if err != nil {
+			return err
+		}
+		return windows.CloseHandle(h)
 	case "MakeDir":
 		return MakeDir(a.Path, ServiceWrites)
 	case "Create", "Create for reading":
@@ -664,7 +677,7 @@ func TestFilesThatTheServiceMakes(t *testing.T) {
 	state := filepath.Join(dir, "state")
 	check(t, MakeDir(state, ServiceWrites))
 	without := filepath.Join(dir, "without")
-	file(t, without, sddl(service, wanted(ServiceWrites, false, service)[:3]))
+	file(t, without, sddl(service, slices.Delete(wanted(ServiceWrites, false, service), 2, 3)))
 	key, below := filepath.Join(state, "key"), filepath.Join(state, "below")
 	attempts := []attempt{
 		{Do: "Create", Path: key},
@@ -700,7 +713,7 @@ func TestNothingOrTooLittleToInherit(t *testing.T) {
 	name := newName("inherits")
 	as(t, sidOf(name))
 	list := wanted(ServiceWrites, true, service)
-	some := sddl(administratorsSID, list[:3]) + fmt.Sprintf("(A;;%#x;;;%s)", readControl, ownerRightsSID)
+	some := sddl(administratorsSID, slices.Delete(slices.Clone(list), 2, 3)) + fmt.Sprintf("(A;;%#x;;;%s)", readControl, ownerRightsSID)
 	for i := range list {
 		list[i].flags = 0
 	}
