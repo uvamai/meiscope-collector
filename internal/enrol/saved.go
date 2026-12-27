@@ -82,11 +82,14 @@ func (r *Renewer) followSaved(ctx context.Context) (wait time.Duration, busy boo
 		case errors.Is(err, identity.ErrRenewalDeleted), errors.Is(err, identity.ErrRenewalDamaged):
 			r.log().ErrorContext(ctx, "saved renewal not used", "collector_id", r.Store.CollectorID(), "error", err)
 		case err != nil:
-			r.savedFailed(ctx, "saved renewal: cannot tell whether it belongs to this collector; trying again", err)
+			if r.savedFailed(err) {
+				r.log().WarnContext(ctx, "saved renewal: cannot tell whether it belongs to this collector; trying again", "error", err)
+			}
 			return UseAfter, true
 		}
 		r.saved = savedRenewal{stage: stageNone}
 		switch state {
+		case identity.NoRenewal:
 		case identity.RenewalSaved:
 			r.saved = savedRenewal{stage: stageSaved, since: now, notAfter: notAfter}
 			r.log().InfoContext(ctx, "a renewed collector certificate was saved before the last stop", "collector_id", r.Store.CollectorID())
@@ -102,6 +105,7 @@ func (r *Renewer) followSaved(ctx context.Context) (wait time.Duration, busy boo
 		}
 	}
 	switch r.saved.stage {
+	case stageUnknown, stageNone:
 	case stageSaved:
 		if !now.Before(r.saved.notAfter) {
 			return 0, false // it ended too
@@ -125,7 +129,9 @@ func (r *Renewer) waitToUse(ctx context.Context, now time.Time) (time.Duration, 
 	case err == nil:
 	case errors.Is(err, fs.ErrNotExist): // UseRenewal finds that too
 	case !late:
-		r.savedFailed(ctx, "the renewed collector certificate is not surely on the disk yet and is not used; trying again", err)
+		if r.savedFailed(err) {
+			r.log().WarnContext(ctx, "the renewed collector certificate is not surely on the disk yet and is not used; trying again", "error", err)
+		}
 		return UseAfter, true
 	default:
 		r.log().ErrorContext(ctx, "the renewed collector certificate is used although the system did not confirm that it is on the disk: after a power loss now this collector may have to be enrolled again",
@@ -143,7 +149,9 @@ func (r *Renewer) use(ctx context.Context) (time.Duration, bool) {
 		r.saved = savedRenewal{stage: stageNone}
 		return 0, false
 	case err != nil:
-		r.savedFailed(ctx, "the saved renewal could not be put in place; trying again", err)
+		if r.savedFailed(err) {
+			r.log().WarnContext(ctx, "the saved renewal could not be put in place; trying again", "error", err)
+		}
 		return UseAfter, true
 	}
 	now := r.Clock.Now()
@@ -167,8 +175,7 @@ func (r *Renewer) waitToDrop(ctx context.Context, now time.Time) (time.Duration,
 		err = r.Store.DropRenewal()
 	}
 	if err != nil {
-		if text := err.Error(); text != r.saved.said {
-			r.saved.said = text
+		if r.isNew(err) {
 			r.log().WarnContext(ctx, "the file of the last renewal stays for now; trying again", "error", err)
 		}
 		return UseAfter, now.Before(r.Store.RenewAt())
@@ -185,14 +192,19 @@ func restOf(now, at time.Time) time.Duration {
 	return UseAfter - now.Sub(at)
 }
 
-func (r *Renewer) savedFailed(ctx context.Context, what string, err error) {
-	text := err.Error()
+// savedFailed counts a failure for the status and says whether to log it.
+func (r *Renewer) savedFailed(err error) bool {
 	r.mu.Lock()
 	r.failures++
-	r.lastErr = text
+	r.lastErr = err.Error()
 	r.mu.Unlock()
-	if text != r.saved.said {
-		r.saved.said = text
-		r.log().WarnContext(ctx, what, "error", err)
-	}
+	return r.isNew(err)
+}
+
+// isNew says whether err is another one than the last, so that each is logged
+// once and not every UseAfter.
+func (r *Renewer) isNew(err error) bool {
+	last := r.saved.said
+	r.saved.said = err.Error()
+	return r.saved.said != last
 }
