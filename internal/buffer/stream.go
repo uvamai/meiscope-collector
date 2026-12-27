@@ -673,14 +673,17 @@ func (s *Stream) ack(seq uint64) error {
 }
 
 // dropDelivered deletes the segments before the position. One that cannot be
-// deleted counts against the bound and is tried again.
+// deleted ends it, because each may wait for others to close the file. What is
+// left counts against the bound and is tried again.
 func (s *Stream) dropDelivered() {
+	failed := false
 	s.segs = slices.DeleteFunc(s.segs, func(seg *segment) bool {
-		if seg.end > s.acked+1 {
+		if failed || seg.end > s.acked+1 {
 			return false
 		}
 		if err := s.fs().Remove(s.path(seg)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			s.b.opts.Log.Warn("buffer: could not delete a delivered segment", "stream", s.name, "error", err)
+			failed = true
 			return false
 		}
 		*s.used() -= seg.size
