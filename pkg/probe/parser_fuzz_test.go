@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -43,7 +44,9 @@ func (discardAddr) String() string  { return "discard" }
 type probeSeed struct {
 	name   string
 	data   []byte
-	refuse bool
+	refuse bool  // refuse: the seed must be rejected with any error
+	accept bool  // accept: the seed must be accepted (nil error)
+	want   error // want: the seed must be rejected with this error
 }
 
 // addSeeds registers each seed's bytes in the fuzz corpus.
@@ -62,6 +65,36 @@ func refuseSeed(seeds []probeSeed, b []byte) *probeSeed {
 		}
 	}
 	return nil
+}
+
+// matchSeed returns the seed whose bytes equal b, or nil.
+func matchSeed(seeds []probeSeed, b []byte) *probeSeed {
+	for i := range seeds {
+		if bytes.Equal(seeds[i].data, b) {
+			return &seeds[i]
+		}
+	}
+	return nil
+}
+
+// checkSeed asserts that err is the outcome s expects: accept means nil, want
+// means the error must wrap want, and refuse means any non-nil error.
+func checkSeed(t *testing.T, s *probeSeed, err error, what string) {
+	t.Helper()
+	switch {
+	case s.accept:
+		if err != nil {
+			t.Fatalf("%s refused %s: %v", what, s.name, err)
+		}
+	case s.want != nil:
+		if !errors.Is(err, s.want) {
+			t.Fatalf("%s %s: %v, want %v", what, s.name, err, s.want)
+		}
+	case s.refuse:
+		if err == nil {
+			t.Fatalf("%s accepted %s", what, s.name)
+		}
+	}
 }
 
 // smtpReplyLines builds an n-line SMTP reply: n-1 continuation lines "220-"
@@ -386,12 +419,60 @@ func rdpRaw(n int) []byte {
 	return b
 }
 
+// rdpReply builds a 19-byte TPKT-framed X.224 data unit carrying a complete
+// 8-byte RDP negotiation response. ver is the TPKT version byte, x224 the
+// X.224 type byte (0xD0 Connection Confirm, 0xE0 Connection Request), typ the
+// negotiation type byte and sel the selected protocol, so each field the
+// reader switches on can be set to a valid or invalid value.
+func rdpReply(ver, x224, typ byte, sel uint32) []byte {
+	b := make([]byte, 19)
+	b[0] = ver
+	binary.BigEndian.PutUint16(b[2:], 19) // #nosec G115 -- fixed size
+	b[5] = x224
+	neg := b[11:]
+	neg[0] = typ
+	neg[2] = 8
+	binary.LittleEndian.PutUint32(neg[4:8], sel)
+	return b
+}
+
+// rdpShortNeg builds a TPKT-framed Connection Confirm whose RDP negotiation
+// response is cut to n bytes (3 <= n < 8): the type and length fields are
+// intact but the selected-protocol field is truncated, so only the 8-byte
+// length check refuses it.
+func rdpShortNeg(n int) []byte {
+	b := make([]byte, 11+n)
+	b[0] = 0x03
+	binary.BigEndian.PutUint16(b[2:], uint16(11+n)) // #nosec G115 -- the seeds pass small fixed sizes
+	b[5] = 0xd0
+	neg := b[11:]
+	neg[0] = rdpNegRsp
+	neg[2] = 8
+	return b
+}
+
 // FuzzRDPReply feeds arbitrary bytes to the RDP answer reader (rdpStartTLS).
 // It must not panic, must reject a refuse seed, and on success the claimed
 // TPKT length is within the reader's bounds.
 func FuzzRDPReply(f *testing.F) {
 	seeds := []probeSeed{
-		{name: "valid short", data: rdpRaw(19)},
+		// A complete answer is accepted: TPKT version 3, a Connection Confirm,
+		// RDP_NEG_RSP selecting SSL.
+		{name: "accept", data: rdpReply(0x03, 0xd0, rdpNegRsp, 1), accept: true},
+		// TPKT version byte: only 3 is a TPKT header; any other version must
+		// be refused.
+		{name: "wrong version", data: rdpReply(0x00, 0xd0, rdpNegRsp, 1), refuse: true},
+		// X.224 type: only a Connection Confirm (0xD0) is a negotiation reply;
+		// a Connection Request (0xE0) with a valid negotiation must be refused.
+		{name: "not a connection confirm", data: rdpReply(0x03, 0xe0, rdpNegRsp, 1), refuse: true},
+		// Negotiation type: RDP_NEG_RSP is accepted above; RDP_NEG_FAILURE is
+		// refused, and any other type byte is refused as malformed.
+		{name: "negotiation failure", data: rdpReply(0x03, 0xd0, rdpNegFailure, 5), want: ErrSTARTTLSRefused},
+		{name: "negotiation unknown type", data: rdpReply(0x03, 0xd0, 0x00, 1), refuse: true},
+		// Negotiation length: the RDP_NEG structure is 8 bytes ("accept" above
+		// is exactly 8); a 7-byte one must be refused.
+		{name: "negotiation one under limit", data: rdpShortNeg(7), refuse: true},
+		// TPKT length bounds.
 		{name: "at lower bound", data: rdpRaw(11)},
 		{name: "one over lower bound", data: rdpRaw(12)},
 		// Lower bound: a TPKT length under 11 must be refused.
@@ -410,10 +491,8 @@ func FuzzRDPReply(f *testing.F) {
 			t.Skip()
 		}
 		err := rdpStartTLS(discardConn{}, fuzzReader(b))
-		if s := refuseSeed(seeds, b); s != nil {
-			if err == nil {
-				t.Fatalf("rdpStartTLS accepted %s", s.name)
-			}
+		if s := matchSeed(seeds, b); s != nil {
+			checkSeed(t, s, err, "rdpStartTLS")
 			return
 		}
 		if err != nil {
@@ -430,17 +509,28 @@ func FuzzRDPReply(f *testing.F) {
 
 // FuzzPostgresReply feeds arbitrary bytes to the PostgreSQL answer reader
 // (postgresStartTLS). It reads a single reply byte, so it has no length limit;
-// it must simply not panic, and answer or fail for every byte.
+// each seed has a fixed expected outcome and any other input must simply not
+// panic.
 func FuzzPostgresReply(f *testing.F) {
-	f.Add([]byte("S"))
-	f.Add([]byte("N"))
-	f.Add([]byte("E"))
-	f.Add([]byte("X"))
-	f.Add([]byte(""))
+	seeds := []probeSeed{
+		// 'S' means the server will speak TLS: the reply must be accepted.
+		{name: "ssl", data: []byte("S"), accept: true},
+		// Every other byte is refused, with its own outcome: 'N' (no TLS) and
+		// 'E' (error) are distinct refusals, any other byte is malformed, and
+		// an empty answer cannot be a reply.
+		{name: "no ssl", data: []byte("N"), want: ErrSTARTTLSNotOffered},
+		{name: "error", data: []byte("E"), want: ErrSTARTTLSRefused},
+		{name: "unknown byte", data: []byte("X"), refuse: true},
+		{name: "empty", data: []byte(""), refuse: true},
+	}
+	addSeeds(f, seeds)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) > 1<<20 {
 			t.Skip()
 		}
-		_ = postgresStartTLS(discardConn{}, fuzzReader(b))
+		err := postgresStartTLS(discardConn{}, fuzzReader(b))
+		if s := matchSeed(seeds, b); s != nil {
+			checkSeed(t, s, err, "postgresStartTLS")
+		}
 	})
 }
