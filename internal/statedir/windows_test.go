@@ -128,6 +128,9 @@ func TestFilesInTheStateDirectory(t *testing.T) {
 	l, err := d.Lock(context.Background(), "a.lock", Exclusive, 0)
 	must(t, err)
 	must(t, l.Unlock())
+	if err := d.Mkdir("sub", 0o700); !errors.Is(err, ErrRefused) {
+		t.Errorf("a directory: %v", err)
+	}
 	in := func(name string) string { return filepath.Join(state, name) }
 	calls := []winsectest.Call{
 		{Do: "read", Args: []string{state, "a"}},
