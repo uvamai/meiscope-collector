@@ -11,9 +11,10 @@
 //
 // What the owner of a file may be, and how a new file gets its owner and
 // rights, differs between the systems. Each has its own inspect, mayUse,
-// links, exchanged, makeFile and makeDir; everything else here is common. They look at
-// the open file, never at a name. On Windows there is no owner to hand files
-// to yet and none of these checks.
+// links, exchanged, link, makeFile and makeDir; everything else here is common. They look at
+// the open file, never at a name. On Windows package winsec checks owner and
+// access list; the administrator and the service have both their rights from
+// the making of a file on, and nothing is handed over.
 package statedir
 
 import (
@@ -53,6 +54,24 @@ type Dir struct {
 	// strict: somebody else than the caller can change the directory, and
 	// the caller is root.
 	strict bool
+	// setup: see ForSetup.
+	setup bool
+}
+
+// Limits for files that commands read.
+const (
+	MaxSetup = 1 << 20  // credentials and settings
+	MaxFile  = 16 << 20 // everything else
+)
+
+// ForSetup returns the same directory for files that an administrator sets up
+// and the service only reads. On Windows the service can then never change
+// them, and one that it could change is refused. On other systems nothing
+// differs: root replaces such a file, and the service owns it.
+func (d *Dir) ForSetup() *Dir {
+	s := *d
+	s.setup = true
+	return &s
 }
 
 // Open opens the directory path.
@@ -103,7 +122,7 @@ func (d *Dir) refuse(name, why string) error {
 
 // entry checks that name is the name of an entry and not a way to elsewhere.
 func (d *Dir) entry(name string) error {
-	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || !plainName(name) {
 		return d.refuse(name, "not the name of an entry of this directory")
 	}
 	return nil
@@ -186,7 +205,8 @@ func (d *Dir) open(name string, flag int, perm fs.FileMode, u use) (*os.File, er
 	end := time.Now().Add(maxLook)
 	for try := 0; try < 10 && (try < 2 || time.Now().Before(end)); try++ {
 		// Not waiting: opening a pipe would block until somebody writes to it.
-		f, err := d.root.OpenFile(name, flag|nonblock, 0)
+		var f *os.File
+		err := whileInUse(func() (err error) { f, err = d.root.OpenFile(name, flag|nonblock, 0); return err })
 		if err != nil {
 			if at, lerr := d.root.Lstat(name); d.strict && lerr == nil && at.Mode()&fs.ModeSymlink != 0 {
 				return nil, d.refuse(name, "it is a link")
@@ -289,15 +309,16 @@ func (d *Dir) Rename(from, to string) error {
 	if err := errors.Join(d.entry(from), d.entry(to)); err != nil {
 		return err
 	}
-	return d.root.Rename(from, to)
+	return whileInUse(func() error { return d.root.Rename(from, to) })
 }
 
-// Link gives the file from the second name to, if to is free.
+// Link gives the file from the second name to, if to is free. On Windows from
+// goes, so that the file never has two names.
 func (d *Dir) Link(from, to string) error {
 	if err := errors.Join(d.entry(from), d.entry(to)); err != nil {
 		return err
 	}
-	return d.root.Link(from, to)
+	return d.link(from, to)
 }
 
 // Remove implements fsutil.FS.
@@ -305,7 +326,7 @@ func (d *Dir) Remove(name string) error {
 	if err := d.entry(name); err != nil {
 		return err
 	}
-	return d.root.Remove(name)
+	return whileInUse(func() error { return d.root.Remove(name) })
 }
 
 // SyncDir implements fsutil.FS.

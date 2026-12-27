@@ -150,7 +150,10 @@ func openBeside(path string, create bool) (*statedir.Dir, string, error) {
 		open = statedir.Create
 	}
 	d, err := open(filepath.Dir(path))
-	return d, filepath.Base(path), err
+	if err != nil {
+		return nil, "", err
+	}
+	return d.ForSetup(), filepath.Base(path), nil
 }
 
 func readFile(path string) ([]byte, fs.FileMode, error) {
@@ -167,6 +170,7 @@ func (f FileSource) identities() ([]age.Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
 	}
+	// On Windows statedir has judged the access list, and the mode says nothing.
 	if runtime.GOOS != "windows" && mode.Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("credential identity %s: %w", f.IdentityPath, ErrIdentityPermissions)
 	}

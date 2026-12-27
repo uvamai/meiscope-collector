@@ -1,3 +1,5 @@
+//go:build !windows
+
 package statedir
 
 import (
@@ -5,12 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
-)
-
-// Limits for files that commands read.
-const (
-	MaxSetup = 1 << 20  // credentials and settings
-	MaxFile  = 16 << 20 // everything else
 )
 
 // ReadFile returns the content of the file path, which a person or a setting

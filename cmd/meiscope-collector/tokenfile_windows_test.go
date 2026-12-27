@@ -31,11 +31,11 @@ func TestEnrolTokenFileRights(t *testing.T) {
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused := func(path, want string) {
+	refused := func(path, want, advice string) {
 		t.Helper()
 		before := core.Requests("/collector/v1/enrol")
 		_, _, err := runEnrol(t, getenv, "", "--token-file", path)
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ask for a new one") || strings.Contains(err.Error(), strings.TrimSpace(content)) {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), advice) || strings.Contains(err.Error(), strings.TrimSpace(content)) {
 			t.Errorf("%s: %v, want %q, what to do, and no token", path, err, want)
 		}
 		if core.Requests("/collector/v1/enrol") != before {
@@ -47,28 +47,28 @@ func TestEnrolTokenFileRights(t *testing.T) {
 	}
 	for _, right := range []string{"R", "W", "F"} {
 		icacls(t, p, "/grant", everyone+":("+right+")")
-		refused(p, "S-1-1-0")
+		refused(p, "S-1-1-0", "ask for a new one")
 		icacls(t, p, "/remove", everyone)
 	}
 	if err := os.Link(p, second); err != nil {
 		t.Fatal(err)
 	}
-	refused(p, "2 names")
+	refused(p, "2 names", "ask for a new one")
 	if err := os.Remove(second); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(p, link); err != nil {
 		t.Fatal(err)
 	}
-	refused(link, "a link")
+	refused(link, "a link", "copy it to")
 	if out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", junction, dir).CombinedOutput(); err != nil { //nolint:gosec // paths of the test
 		t.Fatalf("mklink: %v: %s", err, out)
 	}
-	refused(filepath.Join(junction, "token"), "a link")
+	refused(filepath.Join(junction, "token"), "a link", "copy it to")
 	if err := os.Remove(junction); err != nil {
 		t.Fatal(err)
 	}
-	refused(`\\.\pipe\meiscope-test`, "not a full path")
+	refused(`\\.\pipe\meiscope-test`, "not a full path", "copy it to")
 
 	if _, errOut, err := runEnrol(t, getenv, "", "--token-file", p); err != nil {
 		t.Fatalf("with the right rights: %v (%s)", err, errOut)

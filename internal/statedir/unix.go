@@ -35,6 +35,14 @@ func ownerOf(st fs.FileInfo) owner {
 	return owner{int(s.Uid), int(s.Gid)}
 }
 
+func plainName(string) bool { return true }
+
+// whileInUse is for Windows, where a file that somebody has open cannot always
+// be opened, replaced or removed.
+func whileInUse(do func() error) error { return do() }
+
+func (d *Dir) link(from, to string) error { return d.root.Link(from, to) }
+
 // links returns how many names the open file has.
 func links(f *os.File) (uint64, error) {
 	st, err := f.Stat()
