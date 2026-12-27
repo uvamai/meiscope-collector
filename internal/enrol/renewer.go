@@ -182,7 +182,7 @@ func (r *Renewer) renew(ctx context.Context) error {
 	}
 	if r.SaveFirst {
 		now := r.Clock.Now()
-		r.saved = savedRenewal{stage: stageSaved, since: now, notAfter: notAfterOf(cred)}
+		r.saved = savedRenewal{stage: stageSaved, since: now, leaf: leafOf(cred)}
 		r.log().InfoContext(ctx, "renewed collector certificate saved; it is used when it is surely on the disk", "use_in", UseAfter.String())
 	}
 	return nil

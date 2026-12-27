@@ -18,7 +18,9 @@ const UseAfter = 30 * time.Second
 
 // useAnyway is when a saved renewal is used although the system never said that
 // it was written out: the core ends the old certificate 24 hours after the
-// renewal in any case.
+// renewal in any case. It counts from when the certificate was issued, so a
+// restart does not make it longer, and from when it was saved, in case the clock
+// is wrong.
 const useAnyway = 12 * time.Hour
 
 type stage int
@@ -32,11 +34,11 @@ const (
 
 // savedRenewal is what the renewer knows about identity.PendingFile.
 type savedRenewal struct {
-	stage    stage
-	since    time.Time // the stage began, as far as this process knows
-	flushed  time.Time // it was first written out; zero: never
-	notAfter time.Time // of its certificate
-	said     string    // the last warning, to log each only once
+	stage   stage
+	since   time.Time         // the stage began, as far as this process knows
+	flushed time.Time         // the system first said that it is written out; zero: never
+	leaf    *x509.Certificate // while it is not used
+	said    string            // the last warning, to log each only once
 }
 
 // A test replaces these.
@@ -45,26 +47,40 @@ var (
 	flushIdentity = (*identity.Store).FlushIdentity
 )
 
-func notAfterOf(cred identity.Credentials) time.Time {
-	b, _ := pem.Decode([]byte(cred.CertificateChain))
-	if b == nil {
-		return time.Time{}
+// leafOf returns the certificate in cred, which SaveRenewal has checked.
+func leafOf(cred identity.Credentials) *x509.Certificate {
+	if b, _ := pem.Decode([]byte(cred.CertificateChain)); b != nil {
+		if leaf, err := x509.ParseCertificate(b.Bytes); err == nil {
+			return leaf
+		}
 	}
-	leaf, err := x509.ParseCertificate(b.Bytes)
-	if err != nil {
-		return time.Time{}
-	}
-	return leaf.NotAfter
+	return &x509.Certificate{}
 }
+
+// lookAgain is how long Settle waits before it tries again to read the saved
+// file.
+const lookAgain = 5 * time.Second
 
 // Settle is called at the start, before anything else calls the core. When a
 // renewal is saved, nobody can know whether it was used before the last stop. So
-// it waits UseAfter and then uses it, instead of calling the core with a
-// certificate that has perhaps ended. It never waits longer.
+// it waits until the renewal is used, instead of calling the core with a
+// certificate that has perhaps ended; also while the file cannot be read. It
+// waits UseAfter at most: when the renewal cannot be used by then, the core is
+// called with the old certificate, which it accepts or refuses, and Step goes on.
 func (r *Renewer) Settle(ctx context.Context) {
-	wait, busy := r.followSaved(ctx)
-	if busy && r.saved.stage == stageSaved && r.Clock.Sleep(ctx, min(wait, UseAfter)) == nil {
-		_, _ = r.followSaved(ctx)
+	end := r.Clock.Now().Add(UseAfter)
+	for {
+		wait, busy := r.followSaved(ctx)
+		rest := end.Sub(r.Clock.Now())
+		if !busy || r.saved.stage == stageUsed || rest <= 0 {
+			return
+		}
+		if r.saved.stage == stageUnknown {
+			wait = lookAgain
+		}
+		if r.Clock.Sleep(ctx, min(wait, rest)) != nil {
+			return
+		}
 	}
 }
 
@@ -77,7 +93,7 @@ func (r *Renewer) followSaved(ctx context.Context) (wait time.Duration, busy boo
 	}
 	now := r.Clock.Now()
 	if r.saved.stage == stageUnknown {
-		state, notAfter, err := r.Store.SavedRenewal()
+		state, leaf, err := r.Store.SavedRenewal()
 		switch {
 		case errors.Is(err, identity.ErrRenewalDeleted), errors.Is(err, identity.ErrRenewalDamaged):
 			r.log().ErrorContext(ctx, "saved renewal not used", "collector_id", r.Store.CollectorID(), "error", err)
@@ -91,7 +107,7 @@ func (r *Renewer) followSaved(ctx context.Context) (wait time.Duration, busy boo
 		switch state {
 		case identity.NoRenewal:
 		case identity.RenewalSaved:
-			r.saved = savedRenewal{stage: stageSaved, since: now, notAfter: notAfter}
+			r.saved = savedRenewal{stage: stageSaved, since: now, leaf: leaf}
 			r.log().InfoContext(ctx, "a renewed collector certificate was saved before the last stop", "collector_id", r.Store.CollectorID())
 		case identity.RenewalUsed:
 			return r.use(ctx)
@@ -107,7 +123,7 @@ func (r *Renewer) followSaved(ctx context.Context) (wait time.Duration, busy boo
 	switch r.saved.stage {
 	case stageUnknown, stageNone:
 	case stageSaved:
-		if !now.Before(r.saved.notAfter) {
+		if !now.Before(r.saved.leaf.NotAfter) {
 			return 0, false // it ended too
 		}
 		return r.waitToUse(ctx, now)
@@ -122,9 +138,9 @@ func (r *Renewer) waitToUse(ctx context.Context, now time.Time) (time.Duration, 
 		return rest, true
 	}
 	err := flushRenewal(r.Store)
-	switch late := now.Sub(r.saved.since) >= useAnyway || !now.Before(r.Store.NotAfter()); {
+	switch late := now.Sub(r.saved.since) >= useAnyway || now.Sub(r.saved.leaf.NotBefore) >= useAnyway || !now.Before(r.Store.NotAfter()); {
 	case err == nil && r.saved.flushed.IsZero():
-		r.saved.flushed = now
+		r.saved.flushed = r.Clock.Now() // a flush can take long, and only its end counts
 		return UseAfter, true
 	case err == nil:
 	case errors.Is(err, fs.ErrNotExist): // UseRenewal finds that too
@@ -161,16 +177,21 @@ func (r *Renewer) use(ctx context.Context) (time.Duration, bool) {
 	r.mu.Unlock()
 	r.log().InfoContext(ctx, "collector certificate renewed",
 		"collector_id", r.Store.CollectorID(), "not_after", r.Store.NotAfter(), "renew_at", r.Store.RenewAt())
-	return UseAfter, true
+	return r.waitToDrop(ctx, now)
 }
 
 // waitToDrop removes the saved file when the identity itself is surely on the
-// disk. Until then it stays, which costs nothing; the next renewal replaces it.
+// disk, which takes the same two flushes. Until then it stays, which costs
+// nothing; the next renewal replaces it.
 func (r *Renewer) waitToDrop(ctx context.Context, now time.Time) (time.Duration, bool) {
-	if rest := restOf(now, r.saved.since); rest > 0 {
+	if rest := restOf(now, r.saved.flushed); rest > 0 {
 		return rest, true
 	}
 	err := flushIdentity(r.Store)
+	if err == nil && r.saved.flushed.IsZero() {
+		r.saved.flushed = r.Clock.Now()
+		return UseAfter, true
+	}
 	if err == nil {
 		err = r.Store.DropRenewal()
 	}

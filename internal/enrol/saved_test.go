@@ -420,3 +420,127 @@ func TestSavedRenewalThatCannotBeUsed(t *testing.T) {
 		s.accepted()
 	})
 }
+
+// TestTimesOfASavedRenewal: other tests use the constant, so only this one
+// notices another value.
+func TestTimesOfASavedRenewal(t *testing.T) {
+	if enrol.UseAfter != 30*time.Second {
+		t.Errorf("a saved renewal is used after %v", enrol.UseAfter)
+	}
+}
+
+// TestSlowFlush: UseAfter counts from the word of the system that the file is on
+// the disk, not from the question.
+func TestSlowFlush(t *testing.T) {
+	const slow = 20 * time.Second
+	s := newSavedRun(t)
+	var said time.Time
+	t.Cleanup(enrol.OnFlush(
+		func(st *identity.Store) error { s.clk.Advance(slow); said = s.clk.Now(); return st.FlushRenewal() },
+		func(st *identity.Store) error { s.clk.Advance(slow); said = s.clk.Now(); return st.FlushIdentity() }))
+	s.due()
+	first := said
+	s.clk.Advance(enrol.UseAfter - time.Second)
+	s.step(time.Second)
+	s.isNew(false)
+	s.clk.Advance(time.Second)
+	s.step(enrol.UseAfter)
+	s.isNew(true)
+	if got := s.r.Status().LastRenewed.Sub(first); got < enrol.UseAfter {
+		t.Fatalf("used %v after the first flush had ended", got)
+	}
+	s.clk.Advance(enrol.UseAfter - time.Second)
+	s.step(time.Second)
+	s.saved(true)
+	s.clk.Advance(time.Second)
+	if _, err := s.r.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.saved(false)
+}
+
+// TestRestartsDoNotKeepARenewalWaiting: the core ends the old certificate a day
+// after the renewal. A service that starts again every 11 hours, on a system that
+// never confirms a flush, uses the new one before.
+func TestRestartsDoNotKeepARenewalWaiting(t *testing.T) {
+	fails := errNotFlushed
+	flushFails(t, &fails, &fails)
+	s := newSavedRun(t)
+	s.due()
+	start, renewals := s.clk.Now(), s.core.Requests(enrol.CertificatePath)
+	for s.store.Generation() == 1 {
+		s.clk.Advance(11 * time.Hour)
+		if s.clk.Now().Sub(start) > 23*time.Hour {
+			t.Fatal("not used after 23 hours")
+		}
+		s.restart()
+		s.r.Settle(context.Background())
+	}
+	if s.clk.Now().Sub(start) < 12*time.Hour {
+		t.Fatal("used too early")
+	}
+	s.accepted()
+	s.requests(renewals)
+}
+
+// TestClockSetBackWithoutAFlush: the 12 hours do not get longer either.
+func TestClockSetBackWithoutAFlush(t *testing.T) {
+	fails := errNotFlushed
+	flushFails(t, &fails, &fails)
+	s := newSavedRun(t)
+	s.due()
+	s.clk.Advance(-24 * time.Hour)
+	start := s.clk.Now()
+	for s.store.Generation() == 1 {
+		if s.clk.Now().Sub(start) > 13*time.Hour {
+			t.Fatal("not used after 13 hours")
+		}
+		s.step(enrol.UseAfter)
+		s.clk.Advance(enrol.UseAfter)
+	}
+}
+
+// TestStartWhileTheSavedFileCannotBeRead: the core is not called meanwhile, for
+// UseAfter at most. When the file can be read in time, the renewal is looked at.
+func TestStartWhileTheSavedFileCannotBeRead(t *testing.T) {
+	for _, readable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("readable later %t", readable), func(t *testing.T) {
+			s := newSavedRun(t)
+			s.due()
+			s.restart()
+			at := filepath.Join(s.store.Dir(), "identity.pem")
+			if err := os.Rename(at, at+".aside"); err != nil {
+				t.Fatal(err)
+			}
+			start, calls := s.clk.Now(), s.core.TotalRequests()
+			s.r.Clock = afterSleeps{s.clk, func() {
+				if readable && len(s.clk.Sleeps()) == 2 {
+					if err := os.Rename(at+".aside", at); err != nil {
+						t.Error(err)
+					}
+				}
+			}}
+			s.r.Settle(context.Background())
+			if got := s.clk.Now().Sub(start); got != enrol.UseAfter || s.core.TotalRequests() != calls {
+				t.Fatalf("waited %v, %d calls", got, s.core.TotalRequests()-calls)
+			}
+			if readable != strings.Contains(s.log.String(), "was saved before the last stop") {
+				t.Fatal(s.log.String())
+			}
+			s.saved(true)
+			s.requests(1)
+		})
+	}
+}
+
+// afterSleeps calls do after each sleep.
+type afterSleeps struct {
+	*clock.Fake
+	do func()
+}
+
+func (a afterSleeps) Sleep(ctx context.Context, d time.Duration) error {
+	err := a.Fake.Sleep(ctx, d)
+	a.do()
+	return err
+}
