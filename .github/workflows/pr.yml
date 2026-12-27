@@ -34,6 +34,13 @@ jobs:
           version: v2.15.0
       - name: golangci-lint with the development tag
         run: golangci-lint run --build-tags devcredentials ./...
+      # The runs above leave out the files that are built only for Windows.
+      - name: golangci-lint for Windows
+        env:
+          GOOS: windows
+        run: |
+          golangci-lint run ./...
+          golangci-lint run --build-tags devcredentials ./...
       - name: gofumpt
         run: |
           go install mvdan.cc/gofumpt@v0.12.0
@@ -151,6 +158,12 @@ jobs:
           sh scripts/licence-check.sh
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      # Built for the runner first; GOOS then names only what it checks.
+      - name: govulncheck for Windows
+        run: |
+          GOBIN="$RUNNER_TEMP/vuln" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          GOOS=windows "$RUNNER_TEMP/vuln/govulncheck" ./...
+          GOOS=windows "$RUNNER_TEMP/vuln/govulncheck" -tags devcredentials ./...
       - uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         with:
           languages: go
