@@ -30,12 +30,15 @@ var testKey = func() (k [32]byte) {
 	return k
 }()
 
-// publicID belongs to the public example of testdata/vectors.json.
-const publicID = "6nmhj6dztakktlgr"
+// publicExample is the key of testdata/vectors.json, which ParseKey refuses.
+func publicExample() Key {
+	b := testKey
+	return holdKey(&b)
+}
 
 func masked(t testing.TB) Policy {
 	t.Helper()
-	p, err := newMetadataOnly(&testKey, publicID)
+	p, err := MetadataOnly(publicExample())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,11 +483,8 @@ func TestPolicy(t *testing.T) {
 	if none.Valid() || none.Epoch() != "" || !errors.Is(err, ErrNoPolicy) || !errors.Is(none.Check(obs), ErrNoPolicy) || !errors.Is(none.Check(nil), ErrNoPolicy) {
 		t.Errorf("the zero policy: %v", err)
 	}
-	if p, err := newMetadataOnly(nil, "a"); err == nil || p.Valid() {
+	if p, err := MetadataOnly(Key{}); !errors.Is(err, ErrNoKey) || p.Valid() {
 		t.Error("no key")
-	}
-	if p, err := newMetadataOnly(&testKey, ""); err == nil || p.Valid() {
-		t.Error("no key id")
 	}
 	p := masked(t)
 	if !p.Valid() || p.Epoch() != "h1:"+vectors(t).KeyID || Full().Epoch() != "full" || p.String() == Full().String() {
@@ -493,13 +493,7 @@ func TestPolicy(t *testing.T) {
 	if err := p.Check(obs); err == nil {
 		t.Error("Check accepts a clear host")
 	}
-	// The policy keeps its own key, and no print shows it.
-	k := testKey
-	q, _ := newMetadataOnly(&k, "a")
-	k = [32]byte{}
-	if a, _ := apply(t, q, obs...); a[0].Target.Host != hashed {
-		t.Error("the key changed from outside")
-	}
+	// No print shows the key.
 	var log bytes.Buffer
 	slog.New(slog.NewJSONHandler(&log, nil)).Info("x", "policy", p, "in", struct{ P Policy }{p})
 	text := log.String()

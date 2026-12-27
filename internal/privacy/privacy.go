@@ -38,21 +38,19 @@ const (
 // use of it is an error.
 type Policy struct {
 	mode  mode
-	key   func() []byte // a function, because fmt shows what a pointer leads to for some verbs
+	key   func() []byte // as in Key
 	epoch string
 }
 
 // Full returns the mode that sends observations as they are.
 func Full() Policy { return Policy{mode: full, epoch: "full"} }
 
-// newMetadataOnly returns the mode that sends hashes. keyID is the short name
-// of the key.
-func newMetadataOnly(key *[32]byte, keyID string) (Policy, error) {
-	if key == nil || keyID == "" {
-		return Policy{}, errors.New("privacy: metadata-only mode needs a key and its id")
+// MetadataOnly returns the mode that sends hashes made with k.
+func MetadataOnly(k Key) (Policy, error) {
+	if !k.Valid() {
+		return Policy{}, ErrNoKey
 	}
-	k := *key
-	return Policy{mode: metadataOnly, key: func() []byte { return k[:] }, epoch: "h1:" + keyID}, nil
+	return Policy{mode: metadataOnly, key: k.bytes, epoch: "h1:" + k.ID()}, nil
 }
 
 // Valid reports whether the policy is one of the modes.
