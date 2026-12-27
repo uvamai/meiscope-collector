@@ -132,6 +132,9 @@ func (c Counts) LogValue() slog.Value {
 	return slog.GroupValue(a...)
 }
 
+// LeftOutMessage is logged with the Counts of an Apply that are not empty.
+const LeftOutMessage = "metadata-only mode: not everything collected has a form without names"
+
 // Apply returns obs in the form of the mode, in the same order, without the
 // observations that have none; dropped counts those. It never fails because
 // of an observation. The result shares no memory with obs. Applying a policy

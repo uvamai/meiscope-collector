@@ -47,7 +47,7 @@ func obs(i int) submit.Observation {
 
 func open(t *testing.T, dir string, k credential.Secret, clk clock.Clock, mod func(*buffer.Options)) *buffer.Buffer {
 	t.Helper()
-	o := buffer.Options{Dir: dir, Key: k, Clock: clk}
+	o := buffer.Options{Dir: dir, Policy: privacy.Full(), Key: k, Clock: clk}
 	if mod != nil {
 		mod(&o)
 	}
@@ -323,10 +323,10 @@ func TestTornTailAndWrongKey(t *testing.T) {
 		t.Fatalf("enqueue after recovery: %v depth %d", err, b.Depth())
 	}
 	_ = b.Close()
-	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
+	if _, err := buffer.Open(buffer.Options{Dir: dir, Policy: privacy.Full(), Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
 		t.Fatalf("wrong key: %v", err)
 	}
-	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret("short")}); err == nil {
+	if _, err := buffer.Open(buffer.Options{Dir: dir, Policy: privacy.Full(), Key: credential.NewSecret("short")}); err == nil {
 		t.Fatal("short key accepted")
 	}
 }

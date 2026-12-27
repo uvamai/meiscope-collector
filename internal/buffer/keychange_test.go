@@ -12,6 +12,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 )
 
 // TestDamagedFrameStopsTheKeyChange: when the length of a record is damaged
@@ -269,7 +270,7 @@ func TestOwnKeysNeedPrivateFiles(t *testing.T) {
 	if checksPrivate {
 		t.Skip("this system shows it")
 	}
-	if _, err := Open(Options{Dir: t.TempDir(), OwnKeys: true}); !errors.Is(err, errNoOwnKeys) {
+	if _, err := Open(Options{Dir: t.TempDir(), Policy: privacy.Full(), OwnKeys: true}); !errors.Is(err, errNoOwnKeys) {
 		t.Fatal(err)
 	}
 }

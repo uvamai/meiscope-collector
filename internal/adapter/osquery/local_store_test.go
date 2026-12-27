@@ -394,7 +394,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 	// Through the encrypted on-disk buffer to the fake core.
 	bufDir := t.TempDir()
 	key := credential.NewSecret(strings.Repeat("\x09", buffer.KeySize))
-	buf, err := buffer.Open(buffer.Options{Dir: bufDir, Key: key, Clock: env.Clock, Log: env.Log})
+	buf, err := buffer.Open(buffer.Options{Dir: bufDir, Policy: privacy.Full(), Key: key, Clock: env.Clock, Log: env.Log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestNoKeyMaterialFromARealPKCS12(t *testing.T) {
 		b, _ := os.ReadFile(f) //nolint:gosec // test buffer directory
 		disk = append(disk, b...)
 	}
-	buf, err = buffer.Open(buffer.Options{Dir: bufDir, Key: key, Clock: env.Clock, Log: env.Log})
+	buf, err = buffer.Open(buffer.Options{Dir: bufDir, Policy: privacy.Full(), Key: key, Clock: env.Clock, Log: env.Log})
 	if err != nil {
 		t.Fatal(err)
 	}

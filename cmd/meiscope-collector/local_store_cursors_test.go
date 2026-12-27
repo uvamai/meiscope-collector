@@ -75,7 +75,7 @@ func TestCoreSwitchForEveryLocalStoreCursor(t *testing.T) {
 			}
 			var buf *buffer.Buffer
 			if buffered {
-				if buf, err = buffer.Open(buffer.Options{Dir: t.TempDir(), Key: credential.NewSecret(strings.Repeat("\x07", buffer.KeySize)), Clock: clk}); err != nil {
+				if buf, err = buffer.Open(buffer.Options{Dir: t.TempDir(), Policy: privacy.Full(), Key: credential.NewSecret(strings.Repeat("\x07", buffer.KeySize)), Clock: clk}); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = buf.Close() })

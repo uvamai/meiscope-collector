@@ -49,6 +49,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -65,7 +66,6 @@ const (
 	heldSuffix      = ".held"
 	unreadableDir   = "unreadable"
 	reserveName     = "reserve" // see writePosition
-	epochFull       = "full"    // host names as they are
 )
 
 var (
@@ -76,6 +76,10 @@ var (
 	// ErrOtherOwner is returned by Open when the directory holds observations
 	// of another Owner. They are not sent or changed.
 	ErrOtherOwner = errors.New("the buffer holds observations of another collector identity; nothing was sent or changed. Use the identity that collected them, or move the buffer directory away: then they are not sent")
+	// ErrOtherMode is returned by Open when the directory holds observations of
+	// another Policy, or of the same mode with another key. They are not sent or
+	// changed.
+	ErrOtherMode = errors.New("the buffer holds observations collected in another privacy mode or with another hostname key; nothing was sent or changed. Set the mode and the key back until they are sent, or move the buffer directory away: then they are not sent")
 	// ErrDiskLow is returned by Enqueue when the disk has too little free
 	// space (DiskLow). As with ErrFull nothing was taken: the caller keeps its
 	// data (an adapter does not advance its cursor) and tries again later. Going
@@ -101,6 +105,10 @@ type Options struct {
 	// OwnKeys, instead of Key, lets the buffer make its keys itself and keep
 	// them in Dir.
 	OwnKeys bool
+	// Policy is the mode the observations are collected in. Enqueue brings them
+	// into its form before they are written, and its epoch is in every segment:
+	// segments of another one are refused. There is no buffer without it.
+	Policy privacy.Policy
 	// Owner says whose observations these are. It is written into every
 	// segment, and segments of another one are refused.
 	Owner    string
@@ -164,6 +172,9 @@ type Buffer struct {
 // touches the buffer has to go through internal/statedir first: in a
 // directory another user can change, a path is not safe for root.
 func Open(opts Options) (*Buffer, error) {
+	if !opts.Policy.Valid() {
+		return nil, fmt.Errorf("buffer: %w", privacy.ErrNoPolicy)
+	}
 	if opts.OwnKeys && !opts.Key.Empty() {
 		return nil, errors.New("a buffer that makes its own keys takes none")
 	}
@@ -203,7 +214,7 @@ func Open(opts Options) (*Buffer, error) {
 	}
 	b := &Buffer{
 		opts: opts, fs: opts.fs, keys: keys, key: keys[0], named: map[uint32]bool{},
-		epoch: sha256.Sum256([]byte(epochFull)), owner: sha256.Sum256([]byte(opts.Owner)),
+		epoch: sha256.Sum256([]byte(opts.Policy.Epoch())), owner: sha256.Sum256([]byte(opts.Owner)),
 		// A quarter, so that a small buffer gets space back before it is empty.
 		segmentBytes: min(maxSegment, opts.MaxBytes/4),
 		// Held ones have room for twice the bound: a whole buffer moved there
@@ -368,13 +379,22 @@ func Files() []string {
 // Enqueue appends observations durably (written and synced) in order. It
 // refuses the whole call, writing nothing, when any observation carries
 // private-key armour (submit.ErrPrivateKeyMaterial): a key must not reach
-// the disk either.
+// the disk either. What goes to the disk is in the form of Options.Policy; the
+// observations that have none are left out and counted in the log.
 //
 // While observations are held, it takes the others in obs and returns
 // submit.ErrWithheld for the local-store ones: the caller keeps its data.
-func (s *Stream) Enqueue(_ context.Context, obs []submit.Observation) error {
+func (s *Stream) Enqueue(ctx context.Context, obs []submit.Observation) error {
 	if err := submit.CheckObservations(obs); err != nil {
 		return fmt.Errorf("buffer: %w", err)
+	}
+	collected := len(obs)
+	obs, counts, err := s.b.opts.Policy.Apply(obs)
+	if err != nil {
+		return fmt.Errorf("buffer: %w", err)
+	}
+	if !counts.Empty() {
+		s.b.opts.Log.InfoContext(ctx, privacy.LeftOutMessage, "observations", collected, "not_sent", counts)
 	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

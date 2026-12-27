@@ -17,6 +17,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
@@ -375,7 +376,7 @@ func TestHeldRecordsAreNotBufferRecords(t *testing.T) {
 	if err != nil || bytes.Contains(held, []byte("app01")) {
 		t.Fatalf("%v, or readable", err)
 	}
-	if _, err := buffer.Open(buffer.Options{Dir: dir, Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
+	if _, err := buffer.Open(buffer.Options{Dir: dir, Policy: privacy.Full(), Key: key(t), Clock: clk}); err == nil || !strings.Contains(err.Error(), "wrong buffer key") {
 		t.Fatalf("open with another key: %v", err)
 	}
 	other := t.TempDir()

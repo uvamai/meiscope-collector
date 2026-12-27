@@ -153,8 +153,11 @@ func (b *Buffer) survey() ([]found, error) {
 					// not lost. For the buffer's own keys see settleKeys.
 					return nil, fmt.Errorf("%s: %w (wrong buffer key?). Nothing was changed; use the key it was written with, or move the file away: then its observations are not sent", path, errWrongKey)
 				case seg.err == nil:
-					if h.epoch != b.epoch || h.owner != b.owner {
+					if h.owner != b.owner {
 						return nil, fmt.Errorf("%s: %w", path, ErrOtherOwner)
+					}
+					if h.epoch != b.epoch {
+						return nil, fmt.Errorf("%s: %w", path, ErrOtherMode)
 					}
 					if h.stream != f.name || h.number != number {
 						seg.err = errors.New("belongs to another place")

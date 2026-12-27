@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
+	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/ct"
 	"github.com/uvamai/meiscope-collector/internal/platform"
@@ -129,6 +131,23 @@ func TestSendersKeepNamesIn(t *testing.T) {
 			core, sub := client(t, mode)
 			d := directSink{mode: mode, sub: sub, sw: &coreSwitch{log: log}, log: log}
 			return core, markedName, func() error { return d.Enqueue(context.Background(), markedObservations()) }
+		},
+		"adapter with a buffer": func(t *testing.T, mode modeSource, log *slog.Logger) (*submittest.Core, string, func() error) {
+			core, sub := client(t, mode)
+			ctx := context.Background()
+			key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, buffer.KeySize))
+			return core, markedName, func() error {
+				buf, err := openBuffer(ctx, t.TempDir(), envOf(nil), staticCreds{DefaultBufferKeyRef: key}, mode(), clock.System{}, log)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = buf.Close() }()
+				if err := buf.Enqueue(ctx, markedObservations()); err != nil {
+					return err
+				}
+				_, err = buf.Flush(ctx, sub, submit.MaxBatch)
+				return err
+			}
 		},
 	}
 	for name, s := range senders {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 )
 
 func ownKeys(d *powerloss.Disk, clk clock.Clock, log *bytes.Buffer) Options {
@@ -746,7 +747,7 @@ func TestKeyFile(t *testing.T) {
 		t.Skip("no modes and owners")
 	}
 	dir := t.TempDir()
-	o := Options{Dir: dir, OwnKeys: true}
+	o := Options{Dir: dir, Policy: privacy.Full(), OwnKeys: true}
 	b, err := Open(o)
 	if err != nil {
 		t.Fatal(err)

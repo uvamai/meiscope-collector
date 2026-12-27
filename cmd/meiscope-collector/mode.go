@@ -31,7 +31,7 @@ func (m modeSource) apply(ctx context.Context, obs []submit.Observation, log *sl
 		return obs, nil // a dry run writes nil and an empty batch differently
 	}
 	if !counts.Empty() {
-		log.InfoContext(ctx, "metadata-only mode: not everything collected has a form without names", "observations", len(obs), "not_sent", counts)
+		log.InfoContext(ctx, privacy.LeftOutMessage, "observations", len(obs), "not_sent", counts)
 	}
 	return out, nil
 }

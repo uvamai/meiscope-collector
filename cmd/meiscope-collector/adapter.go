@@ -25,6 +25,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -342,7 +343,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			return err
 		}
 		if dir := getenv("MEISCOPE_BUFFER_DIR"); dir != "" {
-			if buf, err = openBuffer(ctx, dir, getenv, creds, deps.clk, log); err != nil {
+			if buf, err = openBuffer(ctx, dir, getenv, creds, policy, deps.clk, log); err != nil {
 				return err
 			}
 			defer func() { _ = buf.Close() }()
@@ -430,7 +431,7 @@ func notTheBufferKey(getenv func(string) string, name string, v credential.Secre
 	return fmt.Errorf("the value of %s has the form of the key for the local buffer, and without that key data that waits on this host is lost; nothing was changed. Run the command with %s set as in the settings of the service, or to %s if the service does not set it", name, envBufferKeyRef, DefaultBufferKeyRef)
 }
 
-func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
+func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, policy privacy.Policy, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
 	ref := bufferKeyRef(getenv)
 	s, err := credential.Own(ctx, creds, ref)
 	if err != nil {
@@ -440,7 +441,7 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 	if !ok {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
-	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Clock: clk, Log: log})
+	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Policy: policy, Clock: clk, Log: log})
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One

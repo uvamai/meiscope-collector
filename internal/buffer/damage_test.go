@@ -10,6 +10,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
@@ -54,7 +55,7 @@ func TestFilesOfOldVersionsAreRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := snapshot(t, dir)
-		_, err := buffer.Open(buffer.Options{Dir: dir, Key: key(t)})
+		_, err := buffer.Open(buffer.Options{Dir: dir, Policy: privacy.Full(), Key: key(t)})
 		if err == nil || !strings.Contains(err.Error(), "another version") || !strings.Contains(err.Error(), p) {
 			t.Errorf("%s: %v", name, err)
 		}

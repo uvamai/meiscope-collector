@@ -245,7 +245,7 @@ func TestHeldObservationsDoNotBlockTheBuffer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, creds, s.deps.clk, quietLog())
+			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, creds, privacy.Full(), s.deps.clk, quietLog())
 			if err != nil {
 				t.Fatal(err)
 			}
