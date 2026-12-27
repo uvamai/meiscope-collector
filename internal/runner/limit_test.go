@@ -41,8 +41,18 @@ func TestOpenConnectionsNeverExceedWorkers(t *testing.T) {
 		}
 		return n
 	}
-	open := func() int32 { return sum(func(l *listener) int32 { return l.open.Load() }) }
 	conns := func() int32 { return sum(func(l *listener) int32 { return l.conns.Load() }) }
+	open := func() int32 {
+		for {
+			before := conns()
+			o := sum(func(l *listener) int32 { return l.open.Load() })
+			if conns() == before {
+				return o
+			}
+			// A connection was accepted while the counters were summed, so
+			// the sample mixes two moments and may overcount: take it again.
+		}
+	}
 
 	sc := testScope(tgts...)
 	sc.Policy.Burst = targets // let every worker dial at once; the worker count is the only limit
