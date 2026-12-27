@@ -25,6 +25,7 @@ var mutations = []struct {
 	{"Erase removes by name", false, ws, tw, "errors.Join(overwrite(f), remove(f))", "errors.Join(overwrite(f), os.Remove(f.Name()))"},
 	{"Erase keeps what it cannot overwrite", false, ws, tw, "func Erase(f *os.File) error { return errors.Join(overwrite(f), remove(f)) }", "func Erase(f *os.File) error {\n	if err := overwrite(f); err != nil {\n		return err\n	}\n	return remove(f)\n}"},
 	{"OpenRoot does not check", false, ws, tw, "	if err := check(f); err != nil {\n		return nil, err\n	}\n", ""},
+	{"a link as state directory gets another reason", false, ws, "-run=TestEnrolKeepsTheCodeForAWrongDirectory ./cmd/meiscope-collector", "return openRoot(path, noLink)", "return openRoot(path, func(*os.File) error { return nil })"},
 	{"any name", false, ws, tw, "return filepath.IsLocal(name) && ", "return "},
 	{"a name with a separator or stream", false, ws, tw, "!strings.ContainsAny(name, `\\/:`) && ", ""},
 	{"a name that ends in a dot or space", false, ws, tw, "strings.TrimRight(name, \". \") == name && ", ""},
