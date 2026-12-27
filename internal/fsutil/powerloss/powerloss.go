@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"math/rand/v2"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -47,7 +48,9 @@ func (n *node) set(name string, to *node) {
 	}
 }
 
-// Disk implements fsutil.FS. Its root exists and is durable.
+// Disk implements fsutil.FS. Its root exists and is durable. It takes names
+// with the separator of the system and gives them, in Files and to Hook, with
+// slashes.
 type Disk struct {
 	// Hook, when set, is asked before each operation: mkdir, create, write,
 	// truncate, sync, rename, link, remove and syncdir, which change something, and
@@ -139,12 +142,12 @@ func (d *Disk) Files() map[string][]byte {
 	return m
 }
 
-func (n *node) walk(path string, m map[string][]byte) {
+func (n *node) walk(at string, m map[string][]byte) {
 	if !n.dir {
-		m[path] = slices.Clone(n.data)
+		m[at] = slices.Clone(n.data)
 	}
 	for name, e := range n.entries {
-		e.walk(filepath.Join(path, name), m)
+		e.walk(path.Join(at, name), m)
 	}
 }
 
@@ -177,7 +180,7 @@ func (d *Disk) look(op, name string) error {
 		return bad(op, name, ErrPower)
 	}
 	if d.Hook != nil {
-		if err := d.Hook(op, name); err != nil {
+		if err := d.Hook(op, filepath.ToSlash(name)); err != nil {
 			return bad(op, name, err)
 		}
 	}
@@ -195,7 +198,7 @@ func (d *Disk) change(op, name string, f func() error) error {
 		return bad(op, name, ErrPower)
 	}
 	if d.Hook != nil {
-		if err := d.Hook(op, name); errors.Is(err, ErrLie) {
+		if err := d.Hook(op, filepath.ToSlash(name)); errors.Is(err, ErrLie) {
 			return nil
 		} else if err != nil {
 			return bad(op, name, err)

@@ -158,7 +158,8 @@ func TestVaultUseChangesNothingBeforeEveryReadWorks(t *testing.T) {
 	}
 	h := newVaultHost(t, fullVault)
 	h.wantErr("value for api_token; nothing was changed. Run the command again with --remove-file-values", "vault", "use", h.setup)
-	h.wantErr("no such file", "vault", "use", h.setup+"x", "--remove-file-values")
+	_, missing := os.Stat(h.setup + "x")
+	h.wantErr(errors.Unwrap(missing).Error(), "vault", "use", h.setup+"x", "--remove-file-values")
 	h.write(strings.Replace(testSetup, "https:", "http:", 1))
 	h.wantErr("address", "vault", "use", h.setup, "--remove-file-values")
 	h.unchanged()

@@ -95,8 +95,18 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if ok, err := identity.Exists(dir); !ok || err != nil {
 		t.Fatalf("Exists after Save: %v, %v", ok, err)
 	}
+	// No temporary files are left behind.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			t.Fatalf("leftover temporary file %s", e.Name())
+		}
+	}
 	if runtime.GOOS == "windows" {
-		return
+		return // the rest is about POSIX modes
 	}
 	st, err := os.Stat(filepath.Join(dir, "identity.pem"))
 	if err != nil {
@@ -111,13 +121,6 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	if ds.Mode().Perm() != 0o700 {
 		t.Fatalf("state dir mode %v, want 0700", ds.Mode().Perm())
-	}
-	// No temporary files are left behind.
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".") {
-			t.Fatalf("leftover temporary file %s", e.Name())
-		}
 	}
 }
 

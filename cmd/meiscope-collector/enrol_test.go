@@ -111,8 +111,8 @@ func TestEnrolCommandErrors(t *testing.T) {
 }
 
 // A token file that group or others can read is refused before any
-// request; a 0600 file works and is gone after a successful enrolment.
-func TestEnrolTokenFileModeAndWipe(t *testing.T) {
+// request; the same file at 0600 enrols.
+func TestEnrolTokenFileMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX modes")
 	}
@@ -142,16 +142,39 @@ func TestEnrolTokenFileModeAndWipe(t *testing.T) {
 			t.Fatalf("a refused file was removed: %v", serr)
 		}
 	}
-	// Positive control: the same file at 0600 enrols, and is gone.
+	// Positive control: the same file at 0600 enrols.
 	if err := os.Chmod(tokPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, errOut, err := runEnrol(t, getenv, "", "--token-file", tokPath); err != nil {
 		t.Fatalf("0600: %v (%s)", err, errOut)
 	}
-	if _, err := os.Stat(tokPath); !os.IsNotExist(err) {
+}
+
+// The token file is gone after a successful enrolment.
+func TestEnrolRemovesTheTokenFile(t *testing.T) {
+	core := enroltest.NewCore(t)
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "token")
+	const token = "mse1_gone\n"
+	if err := os.WriteFile(tokPath, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, err := runEnrol(t, enrolEnv(core, dir), "", "--token-file", tokPath)
+	if err != nil {
+		t.Fatalf("%v (%s)", err, errOut)
+	}
+	b, err := os.ReadFile(tokPath) //nolint:gosec // a path of the test
+	if os.IsNotExist(err) {
+		return
+	}
+	if runtime.GOOS != "windows" {
 		t.Fatalf("token file still there: %v", err)
 	}
+	if err != nil || !bytes.Equal(b, make([]byte, len(token))) || !strings.Contains(errOut, "could not wipe the token file") {
+		t.Fatalf("%v: %d bytes that are not all zero, or no warning: %s", err, len(b), errOut)
+	}
+	t.Skip("the open file cannot be removed: it holds zeros, and enrol says so")
 }
 
 func TestEnrolKeepsTokenFileWhenRefused(t *testing.T) {
