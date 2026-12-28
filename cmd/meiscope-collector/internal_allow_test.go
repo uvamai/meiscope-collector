@@ -15,6 +15,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
+	"github.com/uvamai/meiscope-collector/internal/privateranges"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -161,8 +162,8 @@ func TestEnrolledInternalAllowMissing(t *testing.T) {
 // end of the test.
 func useLoopbackPrivateRanges(t *testing.T) {
 	t.Helper()
-	probe.SetInternalAllowPrivateRanges([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
-	t.Cleanup(func() { probe.SetInternalAllowPrivateRanges(nil) })
+	privateranges.SetForTest([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	t.Cleanup(func() { privateranges.SetForTest(nil) })
 }
 
 // The allow setting must reach the runner through each path that wires it in.

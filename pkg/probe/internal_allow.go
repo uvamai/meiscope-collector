@@ -4,8 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 	"strings"
+
+	"github.com/uvamai/meiscope-collector/internal/privateranges"
 )
 
 // ErrNotInternalAllowed is returned when a private address is not on the
@@ -35,35 +36,11 @@ func (e *NotInternalAllowedError) Unwrap() error { return ErrNotInternalAllowed 
 // metadata-only mode.
 func (e *NotInternalAllowedError) NoName() string { return ErrNotInternalAllowed.Error() }
 
-// defaultPrivateRanges are the private ranges the internal allow list covers:
-// 10/8, 172.16/12, 192.168/16 and fc00::/7. A private address outside these
-// ranges does not exist; everything else is not gated by the list.
-var defaultPrivateRanges = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("fc00::/7"),
-}
-
-// privateRanges are the ranges in force. A test points them at loopback
-// (SetInternalAllowPrivateRanges) so it can use loopback addresses as private
-// ones without dialling a real private network.
-var privateRanges = slices.Clone(defaultPrivateRanges)
-
+// privatePrefixes returns the private ranges in force. A test points them at
+// loopback (internal/privateranges.SetForTest) so it can use loopback
+// addresses as private ones without dialling a real private network.
 func privatePrefixes() []netip.Prefix {
-	return privateRanges
-}
-
-// SetInternalAllowPrivateRanges replaces the private ranges for the rest of
-// the process; nil restores the default ranges. It exists only for tests: a
-// test cannot dial a real private network, so it points the ranges at loopback
-// and uses loopback addresses as private ones.
-func SetInternalAllowPrivateRanges(r []netip.Prefix) {
-	if r == nil {
-		privateRanges = slices.Clone(defaultPrivateRanges)
-		return
-	}
-	privateRanges = slices.Clone(r)
+	return privateranges.InForce()
 }
 
 // InternalAllow is the collector's internal allow list: the private addresses
@@ -77,8 +54,8 @@ type InternalAllow struct {
 // ParseInternalAllow parses a comma-separated list of single private addresses
 // (IPv4 or IPv6) and private CIDR blocks. An empty or blank string means no
 // private address is scanned (nil, nil). An entry outside the private ranges,
-// a block wider than /8, or something that is not an address or block is an
-// error: the collector then refuses the entry rather than silently drop it.
+// an IPv4 block wider than /8, or something that is not an address or block is
+// an error: the collector then refuses the entry rather than silently drop it.
 // IPv4-mapped addresses are normalised to the IPv4 address they carry.
 func ParseInternalAllow(s string) (*InternalAllow, error) {
 	if strings.TrimSpace(s) == "" {
