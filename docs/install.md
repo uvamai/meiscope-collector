@@ -493,7 +493,9 @@ of this host. `state_directory_locked` means that the service does not have the
 lock of the state directory ("Locks in the state directory" below).
 `privacy_mode` means that `MEISCOPE_PRIVACY_MODE` or a mark in `identity.pem`
 asks for metadata-only mode. This version has no such mode, so it collects
-nothing rather than send host names; the log says what it found. The certificate
+nothing rather than send host names; the log says what it found. The same
+happens when the credential file holds a `hostname_key` without that mark, or is
+there and cannot be read, because it may hold one. The certificate
 is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
 `ct-baseline` and `receiver run` then stop with the same message. The service
 looks once, at its start: restart it after a change.

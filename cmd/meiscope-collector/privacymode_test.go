@@ -46,6 +46,12 @@ func setMark(t *testing.T, dir, id string) {
 // dir, where the collector looks without settings.
 func storeHostnameKey(t *testing.T, dir, text string) {
 	t.Helper()
+	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, text))
+}
+
+// storeCredentials writes a credential file with this JSON into dir.
+func storeCredentials(t *testing.T, dir, content string) {
+	t.Helper()
 	id, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +61,7 @@ func storeHostnameKey(t *testing.T, dir, text string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = fmt.Fprintf(w, `{"hostname_key":%q}`, text)
+	_, err = w.Write([]byte(content))
 	if err := errors.Join(err, w.Close(),
 		os.WriteFile(filepath.Join(dir, credential.DefaultFile), []byte(enc.String()), 0o600),
 		os.WriteFile(filepath.Join(dir, credential.DefaultKeyFile), []byte(id.String()+"\n"), 0o600)); err != nil {
@@ -70,14 +76,23 @@ func TestLoadPrivacy(t *testing.T) {
 	key, other := privacy.NewKey(), privacy.NewKey()
 	const full, none = "full", ""
 	hashed := "h1:" + key.ID()
-	cred := filepath.Join(dir, credential.DefaultFile)
+	cred, credKey := filepath.Join(dir, credential.DefaultFile), filepath.Join(dir, credential.DefaultKeyFile)
+	noKey := func() { _, _ = os.Remove(cred), os.Remove(credKey) }
 	for name, c := range map[string]struct {
 		mark, setting string
 		prepare       func()
 		epoch, err    string
 	}{
-		"no sign":                     {"", "", nil, full, ""},
-		"full":                        {"", "full", nil, full, ""},
+		"no sign":                     {"", "", noKey, full, ""},
+		"full":                        {"", "full", noKey, full, ""},
+		"other credentials only":      {"", "", func() { storeHostnameKey(t, dir, "") }, full, ""},
+		"key only":                    {"", "", nil, none, "begun and not finished"},
+		"key only, full":              {"", "full", nil, none, "begun and not finished"},
+		"key only, setting":           {"", "metadata_only", nil, none, "not set up for metadata-only mode"},
+		"key only, damaged list":      {"", "", func() { storeCredentials(t, dir, `{"hostname_key":"x","#vault-names":"x"}`) }, none, "begun and not finished"},
+		"a damaged list only":         {"", "", func() { storeCredentials(t, dir, `{"api_token":"x","#vault-names":"x"}`) }, full, ""},
+		"nobody can tell":             {"", "", func() { _ = os.Remove(credKey) }, none, "nobody can tell"},
+		"a key file only":             {"", "", func() { _ = os.Remove(cred) }, full, ""},
 		"both":                        {key.ID(), "metadata_only", nil, hashed, ""},
 		"both, with a space":          {key.ID(), " metadata_only ", nil, hashed, ""},
 		"mark only":                   {key.ID(), "", nil, none, "MEISCOPE_PRIVACY_MODE=metadata_only is missing"},
@@ -253,6 +268,7 @@ func TestTheServiceInAnotherMode(t *testing.T) {
 	for name, prepare := range map[string]func(f *enrolledFixture){
 		"no sign":      func(*enrolledFixture) {},
 		"mark only":    func(f *enrolledFixture) { setMark(t, f.dir, key.ID()) },
+		"key only":     func(f *enrolledFixture) { storeHostnameKey(t, f.dir, key.Text()) },
 		"setting only": func(f *enrolledFixture) { f.env[envPrivacyMode] = "metadata_only" },
 		"the credential file is lost": func(f *enrolledFixture) {
 			f.env[envPrivacyMode] = "metadata_only"
