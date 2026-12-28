@@ -313,8 +313,8 @@ func TestClassifyAddrSharedAddressSpaceEdges(t *testing.T) {
 }
 
 // TestClassifyAddrReservedRangeEdges proves the exact boundary of every
-// always-refused range that is new in this change, plus the IPv6 multicast and
-// unspecified ranges the reviewers named: the first and last address inside a
+// always-refused range that was added with the local deny list, plus the IPv6
+// multicast and unspecified ranges: the first and last address inside a
 // range are refused, and an address just outside each edge is not, unless
 // another range covers it. Each range is its own subtest, so widening or
 // narrowing any one of them fails a test.
