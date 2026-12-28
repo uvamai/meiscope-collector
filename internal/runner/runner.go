@@ -36,6 +36,10 @@ type Options struct {
 	Workers       int                  // default DefaultWorkers
 	Deny          *probe.Deny          // internal deny list (MEISCOPE_INTERNAL_DENY)
 	InternalAllow *probe.InternalAllow // internal allow list (MEISCOPE_INTERNAL_ALLOW)
+	// InternalAllowUnreadable reports that MEISCOPE_INTERNAL_ALLOW was set but
+	// could not be read. The runner then refuses private addresses and offers no
+	// corrected line, because a corrected line would replace the operator's own.
+	InternalAllowUnreadable bool
 }
 
 // Runner probes the targets of verified scopes. Pause stops every scope's
@@ -48,6 +52,7 @@ type Runner struct {
 	cancels map[int]context.CancelFunc
 	nextID  int
 	canary  map[string]int64 // scope ID -> version whose canary passed
+	logged  map[string]int64 // scope ID -> version whose allow summary was logged
 }
 
 // New returns a Runner.
@@ -61,7 +66,7 @@ func New(o Options) *Runner {
 	if o.Workers < 1 {
 		o.Workers = DefaultWorkers
 	}
-	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}}
+	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, logged: map[string]int64{}}
 }
 
 // Pause stops all scanning until Resume: it cancels every run in progress
@@ -274,7 +279,9 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) || errors.Is(err, probe.ErrNotInternalAllowed) {
 				var nae *probe.NotInternalAllowedError
 				if errors.As(err, &nae) {
-					refused(nae.Addr)
+					for _, a := range nae.Addrs {
+						refused(a)
+					}
 				}
 				r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "count", len(j.SNIs)-i, "error", err)
 				notRun(len(j.SNIs) - i)
@@ -345,7 +352,8 @@ func (r *Runner) markCanary(sc *scope.Scope) {
 }
 
 // maxAllowLineAddresses is how many distinct refused private addresses the log
-// still lists; above it the log only counts them and points at the portal.
+// still lists; above it the log only counts them and says the owner changes the
+// line on the collector.
 const maxAllowLineAddresses = 100
 
 // allowLineAdvice is the plain warning that goes before the line the operator
@@ -353,66 +361,77 @@ const maxAllowLineAddresses = 100
 const allowLineAdvice = "these addresses come from an order by Meiscope; allow only those you know, and this line replaces the one you have"
 
 // logInternalAllow writes one line about the private addresses the internal
-// allow list refused during a run: the count, and a line the operator can
-// paste to extend the list. It is one line per run, never one per target.
+// allow list refused during a run: the count, and a line the operator can paste
+// to extend the list. It is one line per order and version: a later scan of the
+// same order and version does not repeat it.
 func (r *Runner) logInternalAllow(ctx context.Context, sc *scope.Scope, refused map[netip.Addr]struct{}) {
 	n := len(refused)
 	if n == 0 {
 		return
 	}
+	r.mu.Lock()
+	if r.logged[sc.ID] == sc.Version {
+		r.mu.Unlock()
+		return
+	}
+	r.logged[sc.ID] = sc.Version
+	r.mu.Unlock()
 	addrs := make([]netip.Addr, 0, n)
 	for a := range refused {
 		addrs = append(addrs, a)
 	}
 	slices.SortFunc(addrs, func(x, y netip.Addr) int { return x.Compare(y) })
-	if n > maxAllowLineAddresses {
-		r.o.Logger.WarnContext(ctx, "private targets not contacted: not on MEISCOPE_INTERNAL_ALLOW",
+	switch {
+	case r.o.InternalAllowUnreadable:
+		// The present line could not be read, so a corrected line would replace
+		// entries the operator may still want: offer none, and say why.
+		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
 			"scope", sc.ID, "version", sc.Version, "count", n,
-			"advice", "add the missing addresses in the portal")
-		return
+			"advice", "the internal allow line is not valid, so no corrected line is offered; fix it and restart the service")
+	case n > maxAllowLineAddresses:
+		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
+			"scope", sc.ID, "version", sc.Version, "count", n,
+			"advice", "the owner changes MEISCOPE_INTERNAL_ALLOW on the collector")
+	default:
+		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
+			"scope", sc.ID, "version", sc.Version, "count", n,
+			"advice", allowLineAdvice,
+			"line", r.allowLine(addrs))
 	}
-	r.o.Logger.WarnContext(ctx, "private targets not contacted: not on MEISCOPE_INTERNAL_ALLOW",
-		"scope", sc.ID, "version", sc.Version, "count", n,
-		"line", allowLineAdvice+" "+r.allowLine(addrs))
 }
 
 // allowLine is the ready assignment the operator may paste: the entries already
-// in the allow list plus the refused private addresses, never an address the
-// deny list or the always-refused block covers.
+// in the allow list, kept exactly as they are, plus the refused private
+// addresses that are not on the deny list or in the always-refused block.
 func (r *Runner) allowLine(refused []netip.Addr) string {
-	var entries []string
+	entries := make([]string, 0, len(refused))
 	seen := map[string]bool{}
 	add := func(s string) {
 		if s == "" || seen[s] {
 			return
 		}
-		a, err := netip.ParseAddr(s)
-		if err != nil {
-			p, perr := netip.ParsePrefix(s)
-			if perr != nil {
-				return // cannot happen: every entry was parsed before
-			}
-			a = p.Addr()
-		}
-		if r.deniedOrForbidden(a) {
-			return
-		}
 		seen[s] = true
 		entries = append(entries, s)
 	}
+	// The present entries are kept as they are, even when one of their
+	// addresses is denied or always refused: the offered line must never take a
+	// permission the operator already has away.
 	if r.o.InternalAllow != nil {
 		for _, e := range strings.Split(r.o.InternalAllow.String(), ",") {
 			add(e)
 		}
 	}
 	for _, a := range refused {
+		if r.deniedOrForbidden(a) {
+			continue
+		}
 		add(a.String())
 	}
 	return "MEISCOPE_INTERNAL_ALLOW='" + strings.Join(entries, ",") + "'"
 }
 
 // deniedOrForbidden reports whether a is on the internal deny list or in the
-// always-refused block, so it must never appear in the offered allow line.
+// always-refused block, so it must never be added to the offered allow line.
 func (r *Runner) deniedOrForbidden(a netip.Addr) bool {
 	if _, forbidden := probe.ClassifyAddr(a); forbidden {
 		return true

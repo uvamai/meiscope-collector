@@ -58,7 +58,7 @@ func TestInternalAllowLogsOneLinePerRun(t *testing.T) {
 	if rep.NotRun != 3 {
 		t.Fatalf("NotRun %d, want 3", rep.NotRun)
 	}
-	if n := strings.Count(buf.String(), "private targets not contacted: not on MEISCOPE_INTERNAL_ALLOW"); n != 1 {
+	if n := strings.Count(buf.String(), "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 1 {
 		t.Fatalf("%d summary lines, want 1:\n%s", n, buf.String())
 	}
 	if !strings.Contains(buf.String(), "count=3") {
@@ -67,11 +67,15 @@ func TestInternalAllowLogsOneLinePerRun(t *testing.T) {
 	if !strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='") {
 		t.Fatalf("the summary does not give a line to copy: %s", buf.String())
 	}
+	if !strings.Contains(buf.String(), allowLineAdvice) {
+		t.Fatalf("the summary does not give the advice before the line: %s", buf.String())
+	}
 }
 
 // TestInternalAllowLineLimit: up to 100 distinct refused private addresses are
-// listed in the line; above that the log only gives the count and points at the
-// portal.
+// listed in the line; above that the log only gives the count and says the
+// owner changes the line on the collector, never a pointer to the portal (the
+// portal cannot change the line).
 func TestInternalAllowLineLimit(t *testing.T) {
 	targets := func(n int) ([]scope.Target, denyResolver) {
 		var ts []scope.Target
@@ -97,8 +101,11 @@ func TestInternalAllowLineLimit(t *testing.T) {
 	if strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='") {
 		t.Fatalf("a line to copy for 101 addresses: %s", buf.String())
 	}
-	if !strings.Contains(buf.String(), "portal") {
-		t.Fatalf("no pointer to the portal: %s", buf.String())
+	if !strings.Contains(buf.String(), "the owner changes MEISCOPE_INTERNAL_ALLOW on the collector") {
+		t.Fatalf("no advice that the owner changes the line: %s", buf.String())
+	}
+	if strings.Contains(buf.String(), "portal") {
+		t.Fatalf("a pointer to the portal, which cannot change the line: %s", buf.String())
 	}
 
 	ts, resolver = targets(100)
@@ -113,7 +120,8 @@ func TestInternalAllowLineLimit(t *testing.T) {
 }
 
 // TestInternalAllowLogMaskedInMetadataOnlyMode: under the privacy log handler
-// the summary carries the count and never the addresses.
+// the summary carries the count and the one-line hint, never the addresses or
+// the line to paste.
 func TestInternalAllowLogMaskedInMetadataOnlyMode(t *testing.T) {
 	sc := testScope(scope.Target{Host: "a.test", Port: 443})
 	resolver := denyResolver{"a.test": {netip.MustParseAddr("10.1.2.3")}}
@@ -132,15 +140,21 @@ func TestInternalAllowLogMaskedInMetadataOnlyMode(t *testing.T) {
 	if !strings.Contains(text, "count=1") {
 		t.Fatalf("the summary does not carry the count: %s", text)
 	}
+	if !strings.Contains(text, allowLineAdvice) {
+		t.Fatalf("the one-line hint is hidden in metadata-only mode: %s", text)
+	}
 	if strings.Contains(text, "10.1.2.3") {
 		t.Fatalf("the summary shows an address: %s", text)
 	}
+	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("the summary shows a line to paste: %s", text)
+	}
 }
 
-// TestInternalAllowLineExcludesDeniedAndForbidden: the line to copy never holds
-// an address that is on the deny list or in the always-refused block, whatever
-// the current allow line or the refused addresses say.
-func TestInternalAllowLineExcludesDeniedAndForbidden(t *testing.T) {
+// TestInternalAllowLineKeepsPresentEntries: the line to copy keeps the entries
+// already in the allow list exactly as they are, even when one of them is on
+// the deny list or always refused, so the line never takes a permission away.
+func TestInternalAllowLineKeepsPresentEntries(t *testing.T) {
 	deny, err := probe.ParseDeny("10.1.2.3")
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +165,122 @@ func TestInternalAllowLineExcludesDeniedAndForbidden(t *testing.T) {
 	}
 	r := New(Options{Deny: deny, InternalAllow: allow})
 	line := r.allowLine([]netip.Addr{netip.MustParseAddr("10.1.2.5")})
-	if want := "MEISCOPE_INTERNAL_ALLOW='10.1.2.4/32,10.1.2.5'"; line != want {
+	if want := "MEISCOPE_INTERNAL_ALLOW='10.1.2.3/32,10.1.2.4/32,fd00:ec2::254/128,10.1.2.5'"; line != want {
 		t.Fatalf("line = %q, want %q", line, want)
+	}
+}
+
+// TestInternalAllowLineKeepsAnAllowedBlockWhoseBaseIsDenied: a block whose
+// first address happens to be on the deny list stays in the offered line whole,
+// instead of the whole block disappearing with its denied base address.
+func TestInternalAllowLineKeepsAnAllowedBlockWhoseBaseIsDenied(t *testing.T) {
+	deny, err := probe.ParseDeny("10.20.0.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := probe.ParseInternalAllow("10.20.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(Options{Deny: deny, InternalAllow: allow})
+	line := r.allowLine([]netip.Addr{netip.MustParseAddr("192.168.1.5")})
+	if want := "MEISCOPE_INTERNAL_ALLOW='10.20.0.0/16,192.168.1.5'"; line != want {
+		t.Fatalf("line = %q, want %q", line, want)
+	}
+}
+
+// TestInternalAllowLineRefusedExcludesDeniedAndForbidden: a refused address on
+// the deny list or in the always-refused block is never added to the line.
+func TestInternalAllowLineRefusedExcludesDeniedAndForbidden(t *testing.T) {
+	deny, err := probe.ParseDeny("10.1.2.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := probe.ParseInternalAllow("10.1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(Options{Deny: deny, InternalAllow: allow})
+	line := r.allowLine([]netip.Addr{netip.MustParseAddr("10.1.2.5"), netip.MustParseAddr("fd00:ec2::254")})
+	if want := "MEISCOPE_INTERNAL_ALLOW='10.1.2.3/32'"; line != want {
+		t.Fatalf("line = %q, want %q", line, want)
+	}
+}
+
+// TestInternalAllowUnreadableOffersNoLine: when the present allow line cannot
+// be read, the runner still counts the refused private addresses but offers no
+// corrected line, because a corrected line would replace the operator's own.
+func TestInternalAllowUnreadableOffersNoLine(t *testing.T) {
+	sc := testScope(scope.Target{Host: "a.test", Port: 443})
+	resolver := denyResolver{"a.test": {netip.MustParseAddr("10.1.2.3")}}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var s sink
+	if _, err := New(Options{Resolver: resolver, Logger: log, InternalAllowUnreadable: true}).Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "count=1") {
+		t.Fatalf("the summary does not carry the count: %s", text)
+	}
+	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("a line to copy although the present line is unreadable: %s", text)
+	}
+	if !strings.Contains(text, "no corrected line is offered") {
+		t.Fatalf("the summary does not say why no line is offered: %s", text)
+	}
+}
+
+// TestInternalAllowLogsOncePerVersion: the summary is one line per order and
+// version, not one per scan. Three runs of the same order and version write
+// one line; a new version writes one more.
+func TestInternalAllowLogsOncePerVersion(t *testing.T) {
+	sc := testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+	)
+	resolver := denyResolver{
+		"a.test": {netip.MustParseAddr("10.1.2.1")},
+		"b.test": {netip.MustParseAddr("10.1.2.2")},
+	}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	r := New(Options{Resolver: resolver, Logger: log})
+	var s sink
+	for range 3 {
+		if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(buf.String(), "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 1 {
+		t.Fatalf("%d summary lines after three runs of one version, want 1:\n%s", n, buf.String())
+	}
+	sc.Version = 2
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 2 {
+		t.Fatalf("%d summary lines after a new version, want 2:\n%s", n, buf.String())
+	}
+}
+
+// TestInternalAllowCollectsAllAddressesOfAName: a name that resolves to several
+// private addresses not on the allow list puts all of them in the offered line,
+// not only the first.
+func TestInternalAllowCollectsAllAddressesOfAName(t *testing.T) {
+	sc := testScope(scope.Target{Host: "multi.test", Port: 443})
+	resolver := denyResolver{"multi.test": {
+		netip.MustParseAddr("10.1.2.1"),
+		netip.MustParseAddr("10.1.2.2"),
+	}}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var s sink
+	if _, err := New(Options{Resolver: resolver, Logger: log}).Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='10.1.2.1,10.1.2.2'") {
+		t.Fatalf("the line does not hold both addresses of the name: %s", text)
 	}
 }

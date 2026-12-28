@@ -6,7 +6,8 @@
 //   - one host only: no CIDRs, ranges or lists; no port scanning;
 //   - link-local and cloud metadata addresses are refused, both after DNS
 //     resolution and again at dial time, as is any address on the collector's
-//     internal deny list (MEISCOPE_INTERNAL_DENY);
+//     internal deny list (MEISCOPE_INTERNAL_DENY) and any private address not
+//     on the internal allow list (MEISCOPE_INTERNAL_ALLOW);
 //   - the handshake is abandoned straight after the server's Certificate
 //     message (crypto/tls calls VerifyConnection there, before
 //     CertificateVerify), so no client certificate, Finished message,
@@ -106,7 +107,7 @@ type Options struct {
 	// at dial time, and wins over Allow.
 	Deny *Deny
 	// InternalAllow is the collector's internal allow list
-	// (MEISCOPE_INTERNAL_ALLOW); nil means no private address is contacted. A
+	// (MEISCOPE_INTERNAL_ALLOW); nil means no private address is scanned. A
 	// private address not listed here is refused, after name resolution and
 	// again at dial time; a public address is not gated by it.
 	InternalAllow *InternalAllow
@@ -402,12 +403,31 @@ func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, string, 
 	if len(addrs) == 0 {
 		return netip.Addr{}, "", errors.New("resolve host: no addresses")
 	}
-	// Refuse if any address is forbidden or denied, so a name cannot smuggle
-	// a refused address in among allowed ones.
+	// Refuse if any address is forbidden or denied, so a name cannot smuggle a
+	// refused address in among allowed ones. Every private address not on the
+	// allow list is gathered, so the runner can offer a line that lists all of
+	// them, not only the first.
+	var notAllowed []netip.Addr
 	for _, a := range addrs {
 		if err := p.refused(a); err != nil {
+			var nae *NotInternalAllowedError
+			if errors.As(err, &nae) {
+				notAllowed = append(notAllowed, nae.Addrs...)
+				continue
+			}
 			return netip.Addr{}, "", fmt.Errorf("%w (host resolves to %s)", err, a.Unmap())
 		}
+	}
+	if len(notAllowed) > 0 {
+		seen := map[netip.Addr]bool{}
+		distinct := notAllowed[:0]
+		for _, a := range notAllowed {
+			if !seen[a] {
+				seen[a] = true
+				distinct = append(distinct, a)
+			}
+		}
+		return netip.Addr{}, "", &NotInternalAllowedError{Addrs: distinct}
 	}
 	a := addrs[0].WithZone("").Unmap()
 	class, _ := ClassifyAddr(a)
@@ -427,7 +447,7 @@ func (p *Prober) refused(a netip.Addr) error {
 		return ErrDenied
 	}
 	if !p.internalAllow.allows(a) {
-		return &NotInternalAllowedError{Addr: carriedAddr(a)}
+		return &NotInternalAllowedError{Addrs: []netip.Addr{carriedAddr(a)}}
 	}
 	return nil
 }

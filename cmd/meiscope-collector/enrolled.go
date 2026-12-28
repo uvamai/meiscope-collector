@@ -220,7 +220,8 @@ type enrolledRuntime struct {
 	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
 	policyErr error          // why there is none
 	denyErr   error          // why the internal deny line cannot be read: every scan is refused
-	allowErr  error          // why the internal allow line cannot be read: no private address is contacted
+	allowErr  error          // why the internal allow line cannot be read: no private address is scanned
+	allowMissing bool        // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
 	expired   bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
@@ -331,21 +332,29 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
 	}
 	allow, allowErr := loadInternalAllow(getenv)
-	if allowErr != nil {
+	var allowUnreadable bool
+	switch {
+	case allowErr != nil:
 		// An unreadable allow line does not stop the service or block scanning:
-		// it only means no private address is contacted, exactly as with no
-		// line, and public targets still run. The log names the setting and the
-		// bad entry; /status says internal_allow is unreadable.
+		// it only means no private address is scanned, exactly as with no line,
+		// and public targets still run. The log names the setting and the bad
+		// entry; /status says internal_allow is unreadable.
 		rt.allowErr = allowErr
 		allow = nil
+		allowUnreadable = true
 		rt.log.ErrorContext(context.Background(), allowUnreadableMessage, "error", allowErr)
+	case allow == nil:
+		// The setting is not there: no private address is scanned, and one
+		// message at the start says so. /status says internal_allow is missing.
+		rt.allowMissing = true
+		rt.log.WarnContext(context.Background(), allowMissingMessage)
 	}
 	rt.sched = newSchedule(func() ([]scope.Signed, error) {
 		if !rt.mayCollect() || rt.denyErr != nil {
 			return nil, nil
 		}
 		return rt.scopes.Signed(), nil
-	}, keys, schedTracker, log, deny, allow)
+	}, keys, schedTracker, log, deny, allow, allowUnreadable)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
 	send := submitTo(mode, sub, log)
@@ -573,8 +582,9 @@ type enrolledStatus struct {
 	// blockedByMode, blockedByDeny, or empty.
 	Blocked string `json:"blocked,omitempty"`
 	// InternalAllow is the state of the internal allow line: internalAllowOK,
-	// or internalAllowUnreadable when the line cannot be read (no private
-	// address is contacted then; public targets still run).
+	// internalAllowMissing when the setting is not there, or
+	// internalAllowUnreadable when the line cannot be read (no private address
+	// is scanned then; public targets still run).
 	InternalAllow string           `json:"internal_allow"`
 	Privacy       privacyStatus    `json:"privacy"`
 	CollectorID   string           `json:"collector_id"`
@@ -620,14 +630,20 @@ const blockedByDeny = "deny_line"
 const blockedByDenyMessage = "nothing is scanned: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
 
 // allowUnreadableMessage is logged when the internal allow line cannot be read:
-// the service keeps running, but no private address is contacted until the line
+// the service keeps running, but no private address is scanned until the line
 // is fixed. Public targets still run.
-const allowUnreadableMessage = "private addresses are not contacted: the internal allow line is not valid; fix the line and restart the service"
+const allowUnreadableMessage = "private addresses are not scanned: the internal allow line is not valid; fix the line and restart the service"
 
-// internalAllowOK and internalAllowUnreadable are the values of the
-// internal_allow field of GET /status.
+// allowMissingMessage is logged once at the start when MEISCOPE_INTERNAL_ALLOW
+// is not set: no private address is scanned until the setting names the private
+// addresses and blocks this collector may scan.
+const allowMissingMessage = "MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned; set it to list the private addresses and blocks this collector may scan (docs/install.md)"
+
+// internalAllowOK, internalAllowMissing and internalAllowUnreadable are the
+// values of the internal_allow field of GET /status.
 const (
 	internalAllowOK         = "ok"
+	internalAllowMissing    = "missing"
 	internalAllowUnreadable = "unreadable"
 )
 
@@ -690,10 +706,13 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	case rt.denyErr != nil:
 		st.Blocked = blockedByDeny
 	}
-	if rt.allowErr != nil {
+	switch {
+	case rt.allowErr != nil:
 		// An unreadable allow line is not a reason to block: public targets
 		// still run, only private ones are refused.
 		st.InternalAllow = internalAllowUnreadable
+	case rt.allowMissing:
+		st.InternalAllow = internalAllowMissing
 	}
 	st.Privacy = statusOf(rt.policy)
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}

@@ -395,14 +395,19 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 		return nil, err
 	}
 	allow, allowErr := loadInternalAllow(getenv)
-	if allowErr != nil {
+	var allowUnreadable bool
+	switch {
+	case allowErr != nil:
 		// An unreadable allow line does not stop the schedule: it only means no
-		// private address is contacted, exactly as with no line, and public
+		// private address is scanned, exactly as with no line, and public
 		// targets still run. The log names the setting and the bad entry.
 		log.Error(allowUnreadableMessage, "error", allowErr)
 		allow = nil
+		allowUnreadable = true
+	case allow == nil:
+		log.Warn(allowMissingMessage)
 	}
-	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log, deny, allow)
+	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log, deny, allow, allowUnreadable)
 	if sub != nil {
 		s.submit = submitTo(mode, sub, log)
 	} else {
@@ -430,8 +435,8 @@ func loadInternalDeny(getenv func(string) string) (*probe.Deny, error) {
 }
 
 // loadInternalAllow reads MEISCOPE_INTERNAL_ALLOW: the private addresses and
-// blocks the collector may contact. An unreadable line is an error the caller
-// decides how to handle: it only means no private address is contacted, so the
+// blocks the collector may scan. An unreadable line is an error the caller
+// decides how to handle: it only means no private address is scanned, so the
 // service keeps running, unlike an unreadable deny line.
 func loadInternalAllow(getenv func(string) string) (*probe.InternalAllow, error) {
 	a, err := probe.ParseInternalAllow(getenv(envInternalAllow))
@@ -442,8 +447,8 @@ func loadInternalAllow(getenv func(string) string) (*probe.InternalAllow, error)
 }
 
 // newSchedule is a schedule over source with the default runner.
-func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *scope.Tracker, log *slog.Logger, deny *probe.Deny, allow *probe.InternalAllow) *probeSchedule {
-	r := runner.New(runner.Options{Logger: log, Deny: deny, InternalAllow: allow})
+func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *scope.Tracker, log *slog.Logger, deny *probe.Deny, allow *probe.InternalAllow, allowUnreadable bool) *probeSchedule {
+	r := runner.New(runner.Options{Logger: log, Deny: deny, InternalAllow: allow, InternalAllowUnreadable: allowUnreadable})
 	return &probeSchedule{
 		source: source, keys: keys, tracker: tr, clk: clock.System{}, log: log,
 		run: r, runFn: r.Run,

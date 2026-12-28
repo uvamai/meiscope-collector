@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -12,34 +13,49 @@ import (
 // made before any packet is sent, so it never becomes an observation.
 var ErrNotInternalAllowed = errors.New("target refused: private address not on the collector's internal allow list")
 
-// NotInternalAllowedError is the refusal of one private address: it carries
-// the address so the runner can collect the refused addresses for the line it
-// offers the operator. Its Error names the address, its NoName does not, so a
-// metadata-only log never shows it.
+// NotInternalAllowedError is the refusal of one or more private addresses: it
+// carries the addresses so the runner can collect every refused address of a
+// name for the line it offers the operator. Its Error names a single address,
+// or the count of several; its NoName does not, so a metadata-only log never
+// shows one.
 type NotInternalAllowedError struct {
-	Addr netip.Addr
+	Addrs []netip.Addr
 }
 
 func (e *NotInternalAllowedError) Error() string {
-	return fmt.Sprintf("target refused: private address %s is not on the collector's internal allow list", e.Addr)
+	if len(e.Addrs) == 1 {
+		return fmt.Sprintf("target refused: private address %s is not on the collector's internal allow list", e.Addrs[0])
+	}
+	return fmt.Sprintf("target refused: %d private addresses are not on the collector's internal allow list", len(e.Addrs))
 }
 
 func (e *NotInternalAllowedError) Unwrap() error { return ErrNotInternalAllowed }
 
-// NoName is the text of the error without the entry, for the log in
+// NoName is the text of the error without the addresses, for the log in
 // metadata-only mode.
 func (e *NotInternalAllowedError) NoName() string { return ErrNotInternalAllowed.Error() }
 
-// privatePrefixes are the private ranges the internal allow list covers:
+// privateRanges are the private ranges the internal allow list covers:
 // 10/8, 172.16/12, 192.168/16 and fc00::/7. A private address outside these
-// ranges does not exist; everything else is not gated by the list.
+// ranges does not exist; everything else is not gated by the list. It is a
+// variable so a test can point it at loopback (SetInternalAllowPrivateRanges).
+var privateRanges = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
 func privatePrefixes() []netip.Prefix {
-	return []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),
-		netip.MustParsePrefix("172.16.0.0/12"),
-		netip.MustParsePrefix("192.168.0.0/16"),
-		netip.MustParsePrefix("fc00::/7"),
-	}
+	return privateRanges
+}
+
+// SetInternalAllowPrivateRanges replaces the private ranges for the rest of
+// the process. It exists only for tests: a test cannot dial a real private
+// network, so it points the ranges at loopback and uses loopback addresses as
+// private ones.
+func SetInternalAllowPrivateRanges(r []netip.Prefix) {
+	privateRanges = slices.Clone(r)
 }
 
 // InternalAllow is the collector's internal allow list: the private addresses
@@ -52,7 +68,7 @@ type InternalAllow struct {
 
 // ParseInternalAllow parses a comma-separated list of single private addresses
 // (IPv4 or IPv6) and private CIDR blocks. An empty or blank string means no
-// private address is contacted (nil, nil). An entry outside the private ranges,
+// private address is scanned (nil, nil). An entry outside the private ranges,
 // a block wider than /8, or something that is not an address or block is an
 // error: the collector then refuses the entry rather than silently drop it.
 // IPv4-mapped addresses are normalised to the IPv4 address they carry.
@@ -136,7 +152,7 @@ func (al *InternalAllow) String() string {
 	return strings.Join(parts, ",")
 }
 
-// allows reports whether a may be contacted under this list. A public address
+// allows reports whether a may be scanned under this list. A public address
 // (or loopback, link-local and the rest) is not gated: only a private address
 // must be listed. IPv4-mapped and NAT64 forms are judged by the IPv4 address
 // they carry, as the deny list does.
@@ -145,7 +161,7 @@ func (al *InternalAllow) allows(a netip.Addr) bool {
 		return true
 	}
 	if al == nil {
-		return false // no list: no private address is contacted
+		return false // no list: no private address is scanned
 	}
 	return al.inPrefixes(carriedAddr(a))
 }

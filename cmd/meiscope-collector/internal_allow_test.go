@@ -176,7 +176,7 @@ func TestInternalAllowWiredThroughTheSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := &logBuffer{}
-	s := newSchedule(scopeFileSource(f.scopeFile), func() (scope.Keyring, error) { return loadKeyring(f.keysFile) }, tr, slog.New(slog.NewJSONHandler(log, nil)), nil, allow)
+	s := newSchedule(scopeFileSource(f.scopeFile), func() (scope.Keyring, error) { return loadKeyring(f.keysFile) }, tr, slog.New(slog.NewJSONHandler(log, nil)), nil, allow, false)
 	s.submit = func(context.Context, []submit.Observation) error { return nil }
 	s.tick(context.Background())
 	s.wg.Wait()

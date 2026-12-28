@@ -303,9 +303,58 @@ func TestInternalAllowOrderOfRules(t *testing.T) {
 }
 
 // TestInternalAllowRefusalIsNotAnObservation: a refused private address never
-// becomes an observation.
+// becomes an observation, whether it is refused before the dial or at the dial
+// itself (wrapped in a connect PhaseError), and never a timeout observation.
 func TestInternalAllowRefusalIsNotAnObservation(t *testing.T) {
-	if got := Outcome(ErrNotInternalAllowed); got != "" {
-		t.Fatalf("Outcome(ErrNotInternalAllowed) = %q, want no outcome", got)
+	for _, err := range []error{
+		ErrNotInternalAllowed,
+		&PhaseError{Phase: PhaseConnect, Err: ErrNotInternalAllowed},
+	} {
+		if got := Outcome(err); got != "" {
+			t.Fatalf("Outcome(%v) = %q, want no outcome", err, got)
+		}
+		if got := Outcome(err); got == OutcomeTimeout {
+			t.Fatalf("Outcome(%v) = %q, a refusal became a timeout observation", err, got)
+		}
+	}
+}
+
+// TestInternalAllowCollectsEveryRefusedAddress: a name with several private
+// addresses not on the allow list carries all of them in the refusal, so the
+// runner can offer a line that lists every one, not only the first.
+func TestInternalAllowCollectsEveryRefusedAddress(t *testing.T) {
+	now := time.Now()
+	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
+	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
+	pr := New(Options{
+		Roots:    p.roots,
+		Now:      func() time.Time { return now },
+		Resolver: fakeResolver{"multi.test": {netip.MustParseAddr("10.1.2.1"), netip.MustParseAddr("10.1.2.2")}},
+	})
+	_, err := pr.Probe(context.Background(), Target{Host: "multi.test", Port: srv.port()})
+	var nae *NotInternalAllowedError
+	if !errors.As(err, &nae) {
+		t.Fatalf("err = %v, want NotInternalAllowedError", err)
+	}
+	if len(nae.Addrs) != 2 {
+		t.Fatalf("carried %d addresses, want 2: %v", len(nae.Addrs), nae.Addrs)
+	}
+	_ = srv.ln.Close()
+	srv.wg.Wait()
+	if srv.conns.Load() != 0 {
+		t.Fatalf("%d connections to a name with private addresses", srv.conns.Load())
+	}
+}
+
+// TestInternalAllowRejectsZonedEntry: a private address written with an IPv6
+// zone on the allow line is refused as a parse error (the zone is not
+// supported), never judged by the address inside.
+func TestInternalAllowRejectsZonedEntry(t *testing.T) {
+	_, err := ParseInternalAllow("fd00::1%eth0")
+	if err == nil {
+		t.Fatal("accepted a zoned entry")
+	}
+	if !strings.Contains(err.Error(), "has an IPv6 zone") {
+		t.Fatalf("error %q does not say the zone is not supported", err)
 	}
 }
