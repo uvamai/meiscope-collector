@@ -180,6 +180,11 @@ over mTLS with that identity, at the core URL stored at enrolment:
 | Certificate Transparency | Reads the owned domains from the core (`GET /collector/v1/owned-domains`), polls public CT sources for them and submits what it finds (`POST /collector/v1/observations`), as `ct-poll` does ([ct.md](ct.md)). | `MEISCOPE_CT_INTERVAL` (1 h) |
 | Probing | Runs exactly the scopes the set holds now, each verified again against the pinned keys, with the same runner and ScanPolicy as a scope file ([probe.md](probe.md)): plan and deny list, rate per /24, one connection per target:port, windows, dry run, canary, pause (`POST /pause`). One scope runs at a time, so the per-/24 rate and one connection per target:port hold for the whole collector even when scopes overlap. The pinned keys are re-read every tick (a renewal may rotate them); if the scopes or keys cannot be read, nothing runs (fail closed). A scope the core stops listing, or that is replaced by a new version, has its run in progress cancelled at the next tick; a run also ends by itself at the scope's `not_after` or the end of the collector certificate, whichever is first, and nothing starts after the certificate has ended. Results go to `POST /collector/v1/observations` over the same mTLS client. | every 5 s the schedule checks what is due; each scope at its own rescan interval |
 
+The service looks at the clock at least once an hour, so a renewal is not late
+when the clock is corrected or the host stood still. If the clock goes past the
+end of the certificate all at once, the service logs a warning and looks again an
+hour later before it takes the certificate as expired.
+
 If the certificate expires without being renewed (the core was unreachable
 for the last third of its lifetime, or refused every renewal), the collector
 logs an error saying so, stops calling the core (every request would be
@@ -271,7 +276,7 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_SCOPE_STATE_FILE` | `<state dir>/scope-versions.json` | the highest scope version accepted per id, so an older signed scope is refused after a restart too |
 | `MEISCOPE_CT_INTERVAL` | `1h` | how often CT is polled; `15m` to `24h`, or `off` |
 | `MEISCOPE_CT_STATE_FILE` | `<state dir>/ct-state.json` | CT progress (public data only); the other `MEISCOPE_CT_*` settings are in [ct.md](ct.md). `MEISCOPE_CT_DOMAINS` is ignored: the owned domains come from the core |
-| `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
+| `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core and to the Certificate Transparency services ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
 | `MEISCOPE_HEALTH_ADDR` | `127.0.0.1:8090` | the local listener of `/healthz` and `/status` ("Local listener" below) |
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer callers that are not on loopback |
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
@@ -1066,11 +1071,18 @@ written, the service logs that once and tries again within an hour.
 
 ## Proxy
 
-`HTTPS_PROXY`/`NO_PROXY` are honoured; `MEISCOPE_PROXY_URL` (an http or https
-proxy URL without user information) overrides them, and
+`HTTPS_PROXY`/`NO_PROXY` are honoured for calls to the core, to the Certificate
+Transparency services and by the adapters; `MEISCOPE_PROXY_URL` (an http or https
+proxy URL without user information) overrides them, `MEISCOPE_NO_PROXY` lists the
+hosts that are called directly, and
 `MEISCOPE_PROXY_CREDENTIAL` names the credential holding `user:password` for
 proxy authentication. `MEISCOPE_CA_BUNDLE` adds trusted roots for those
-calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment").
+calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment"),
+but not for an enrolled collector's calls to the core, nor for Certificate
+Transparency. If your proxy replaces the certificates of the sites behind it,
+exempt the Certificate Transparency services there, or list them in
+`MEISCOPE_NO_PROXY` and let the collector reach them directly
+([ct.md](ct.md) names them).
 
 ## Log-push receiver (optional, off by default)
 

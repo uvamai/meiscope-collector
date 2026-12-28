@@ -381,6 +381,9 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		}
 		ctd := deps.ct
 		ctd.clk = deps.clk
+		if ctd.rt, err = ctTransport(getenv, ctd, creds); err != nil {
+			return nil, err
+		}
 		poller, st, err := ctSetup(ctCfg, ctd, creds, log)
 		if err != nil {
 			return nil, err
