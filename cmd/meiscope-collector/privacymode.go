@@ -40,7 +40,11 @@ func modeBeforeCollecting(getenv func(string) string) privacy.Policy {
 	if v := strings.TrimSpace(getenv(envPrivacyMode)); v != "" && v != modeFull {
 		return privacy.Policy{}
 	}
-	if _, marked, err := identity.ReadMark(stateDir(getenv)); marked || err != nil && !errors.Is(err, fs.ErrNotExist) {
+	_, marked, err := identity.ReadMark(stateDir(getenv))
+	if errors.Is(err, fs.ErrNotExist) {
+		return privacy.Full() // not enrolled
+	}
+	if marked || err != nil || keyWithoutMark(getenv) != nil {
 		return privacy.Policy{}
 	}
 	return privacy.Full()
@@ -84,6 +88,11 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 	}
 	switch {
 	case !marked && !set:
+		if enrolled {
+			if err := keyWithoutMark(getenv); err != nil {
+				return privacy.Policy{}, err
+			}
+		}
 		return privacy.Full(), nil
 	case !set:
 		return privacy.Policy{}, plain("this collector is set up for metadata-only mode, but " + envPrivacyMode + "=" + modeMetadataOnly + " is missing in its settings: add it; nothing is collected or sent")
@@ -99,6 +108,54 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 			fmt.Errorf("the hostname key is not the one this collector was set up with (expected id %s, found %s): put the right key back from your backup; nothing is collected or sent", mark.KeyID, id))
 	}
 	return privacy.MetadataOnly(key)
+}
+
+// errSetupNotFinished names the state in which the hostname key is there and the
+// mark is not.
+var errSetupNotFinished = plain("the setup of metadata-only mode was begun and not finished: this collector has a hostname key, but no mark in identity.pem. Run \"meiscope-collector privacy init\" again; nothing is collected or sent")
+
+// keyWithoutMark is asked when there is no mark. It returns errSetupNotFinished
+// when the hostname key is there all the same: "privacy init" ended between its
+// two steps, or the host was enrolled again. Somebody has asked for the mode
+// then, so host names are not sent. A credential file that is there and cannot be
+// read may hold the key, and is an error too.
+//
+// The state directory is always looked at, also when settings name another place:
+// a command that a person runs does not see the settings of the service, and
+// stores the key there.
+func keyWithoutMark(getenv func(string) string) error {
+	src, elsewhere, err := credentialFiles(getenv)
+	places := []credential.FileSource{src}
+	if elsewhere {
+		places = append(places, defaultFiles(getenv))
+	}
+	for _, place := range places {
+		var key credential.Secret
+		if err == nil {
+			key, _, err = keyIn(place)
+		}
+		if err != nil && !errors.Is(err, credential.ErrVaultNames) { // the values are there all the same
+			return tell("nobody can tell whether host names may be sent, so nothing is collected or sent: a credential file cannot be read. Put it and its key file back from your backup, or move both away if no credential is needed, but only if metadata-only mode was never asked for on this collector",
+				fmt.Errorf("nobody can tell whether host names may be sent, so nothing is collected or sent: %w", err))
+		}
+		err = nil
+		if !key.Empty() {
+			return errSetupNotFinished
+		}
+	}
+	return nil
+}
+
+// keyIn returns the hostname key as it is in the credential file src, or an empty
+// Secret. none means that there is no such file. With credential.ErrVaultNames the
+// answer is right.
+func keyIn(src credential.FileSource) (key credential.Secret, none bool, err error) {
+	c, err := src.Contents()
+	if errors.Is(err, credential.ErrNoFile) {
+		return credential.Secret{}, true, nil
+	}
+	key, _ = c.Get(credential.RefHostnameKey)
+	return key, false, err
 }
 
 // hostnameKey reads the key from the credential file. No other source is

@@ -20,6 +20,14 @@ This file is renamed to the version at its release.
 - **Stop every collector process before you enrol again**, also other containers
   that use the same volume. `enrol` now refuses to work beside a running one;
   its code is not used then.
+- **Check that the service can read its credential file.** An enrolled collector
+  whose credential file is there but cannot be read, for example because its key
+  file is lost, now collects and sends nothing: the file may hold a key that asks
+  for metadata-only mode. The certificate is still renewed. Put both files back,
+  or, only if metadata-only mode was never asked for on this collector, move both
+  away and store the credentials again. Without a credential file nothing
+  changes. The collector also looks at `credentials.age` in the state directory
+  when the settings name another file.
 
 ## Changes
 
@@ -52,6 +60,8 @@ This file is renamed to the version at its release.
   this version does not have, collects and sends nothing. `GET /status` then has
   `"blocked": "privacy_mode"` (docs/install.md). A renewal keeps the mark of this
   mode in `identity.pem`.
+- The new command `privacy init` prepares metadata-only mode. In this version it
+  only says that the mode is not available, and changes nothing.
 - The files with the progress of CT polls and adapters belong to one privacy mode
   and key; a file of an earlier version is used on. After a change of either, the
   sources are read again from the beginning, and the log says so. The logs in

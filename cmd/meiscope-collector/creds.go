@@ -59,12 +59,17 @@ func credentialFiles(getenv func(string) string) (src credential.FileSource, set
 	f, k := getenv(envCredentialFile), getenv(envCredentialKey)
 	switch {
 	case f == "" && k == "":
-		dir := stateDir(getenv)
-		return credential.FileSource{Path: filepath.Join(dir, credential.DefaultFile), IdentityPath: filepath.Join(dir, credential.DefaultKeyFile)}, false, nil
+		return defaultFiles(getenv), false, nil
 	case f == "" || k == "":
 		return credential.FileSource{}, false, fmt.Errorf("set both %s and %s, or neither", envCredentialFile, envCredentialKey)
 	}
 	return credential.FileSource{Path: f, IdentityPath: k}, true, nil
+}
+
+// defaultFiles are the two files in the state directory.
+func defaultFiles(getenv func(string) string) credential.FileSource {
+	dir := stateDir(getenv)
+	return credential.FileSource{Path: filepath.Join(dir, credential.DefaultFile), IdentityPath: filepath.Join(dir, credential.DefaultKeyFile)}
 }
 
 // fileSource returns the encrypted-file source, or false when there is none:
