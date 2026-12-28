@@ -27,11 +27,15 @@ func enrolEnv(core *enroltest.Core, dir string) func(string) string {
 func runEnrol(t *testing.T, getenv func(string) string, stdin string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	var out, errb bytes.Buffer
+	err = enrolCmd(context.Background(), args, &out, &errb, getenv, testEnrolDeps(stdin))
+	return out.String(), errb.String(), err
+}
+
+func testEnrolDeps(stdin string) enrolDeps {
 	deps := defaultEnrolDeps()
 	deps.stdin = strings.NewReader(stdin)
 	deps.platform = func() enrol.Platform { return enroltest.Platform }
-	err = enrolCmd(context.Background(), args, &out, &errb, getenv, deps)
-	return out.String(), errb.String(), err
+	return deps
 }
 
 func TestEnrolCommandEndToEnd(t *testing.T) {

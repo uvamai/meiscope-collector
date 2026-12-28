@@ -19,8 +19,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -61,8 +59,8 @@ var ErrProxyUserinfo = errors.New("the proxy URL must not contain user informati
 
 // Options are injectable parts (tests).
 type Options struct {
-	// Getenv reads HTTPS_PROXY / NO_PROXY when no explicit proxy is set;
-	// nil uses http.ProxyFromEnvironment.
+	// EnvProxy reads HTTPS_PROXY / NO_PROXY when no explicit proxy is set;
+	// nil uses http.ProxyFromEnvironment, or nothing after IgnoreEnvironment.
 	EnvProxy func(*http.Request) (*url.URL, error)
 	// PinnedOnly trusts the CA bundle and nothing else: the system roots are
 	// not added, and no bundle is an error. The bundle is the
@@ -97,7 +95,7 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 		if !builtIn {
 			what = "CA bundle " + cfg.CABundle
 			var err error
-			if pem, err = os.ReadFile(filepath.Clean(cfg.CABundle)); err != nil {
+			if pem, err = readBundle(cfg.CABundle); err != nil {
 				return nil, fmt.Errorf("CA bundle: %w", err)
 			}
 		}
@@ -139,11 +137,30 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 	return t, nil
 }
 
+// environment is the proxy when no setting names one.
+var environment = http.ProxyFromEnvironment
+
+// errNoSettings is the error of a client that was not built by Transport.
+var errNoSettings = errors.New("this call does not use the proxy settings of the collector, which is a mistake in the program: nothing was sent")
+
+// IgnoreEnvironment is called once, before any client is built, by a program whose
+// settings are not in the environment: Transport then does not ask HTTPS_PROXY.
+// Go's default transport fails from then on, so that a client that somebody
+// forgot is seen and calls nothing, neither directly nor through a proxy of the
+// machine. A test calls restore.
+func IgnoreEnvironment() (restore func()) {
+	std := http.DefaultTransport.(*http.Transport)
+	oldEnvironment, oldProxy := environment, std.Proxy
+	environment = func(*http.Request) (*url.URL, error) { return nil, nil }
+	std.Proxy = func(*http.Request) (*url.URL, error) { return nil, errNoSettings }
+	return func() { environment, std.Proxy = oldEnvironment, oldProxy }
+}
+
 func proxyFunc(cfg Config, opts Options) (func(*http.Request) (*url.URL, error), error) {
 	if cfg.ProxyURL == "" {
 		env := opts.EnvProxy
 		if env == nil {
-			env = http.ProxyFromEnvironment
+			env = environment
 		}
 		return func(r *http.Request) (*url.URL, error) {
 			u, err := env(r)

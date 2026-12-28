@@ -1,0 +1,159 @@
+package settings_test
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/uvamai/meiscope-collector/internal/settings"
+)
+
+func parse(t *testing.T, text string) (func(string) string, error) {
+	t.Helper()
+	return settings.Parse(strings.NewReader(text))
+}
+
+func TestParse(t *testing.T) {
+	get, err := parse(t, "# a comment\r\nMEISCOPE_CORE_URL=https://core.example\r\n"+
+		`MEISCOPE_CREDENTIAL_FILE='D:\Secrets\credentials.age'`+"\r\nMEISCOPE_LOG_LEVEL=\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{ //nolint:gosec // paths
+		"MEISCOPE_CORE_URL": "https://core.example", "MEISCOPE_CREDENTIAL_FILE": `D:\Secrets\credentials.age`,
+		"MEISCOPE_LOG_LEVEL": "", "MEISCOPE_HEALTH_ADDR": "", "PATH": "",
+	} {
+		if got := get(name); got != want {
+			t.Errorf("%s is %q, want %q", name, got, want)
+		}
+	}
+}
+
+// Each of these names moves something out of the fixed folders, or gives the
+// collector a file that nobody checks. The usual place is refused too.
+func TestRefusedSettings(t *testing.T) {
+	const state = `C:\ProgramData\Meiscope Collector\state`
+	for name, want := range map[string]string{
+		"MEISCOPE_STATE_DIR":                state,
+		"MEISCOPE_BUFFER_DIR":               state + `\buffer`,
+		"MEISCOPE_SCOPE_STATE_FILE":         state + `\scope-versions.json`,
+		"MEISCOPE_CT_STATE_FILE":            state + `\ct-state.json`,
+		"MEISCOPE_ADAPTER_STATE_FILE":       state + `\adapter.json`,
+		"MEISCOPE_SCOPE_FILE":               `C:\scope.json`,
+		"MEISCOPE_SCOPE_KEYS":               `C:\keys.json`,
+		"MEISCOPE_RECEIVER_DIR":             `C:\spool`,
+		"MEISCOPE_RECEIVER_ENABLED":         "true",
+		"MEISCOPE_RECEIVER_ADDR":            "127.0.0.1:9000",
+		"MEISCOPE_RECEIVER_TOKEN_REF":       "synthetic_ref",
+		"MEISCOPE_RECEIVER_RATE":            "7",
+		"MEISCOPE_RECEIVER_MAX_SPOOL_BYTES": "7000",
+		"HTTPS_PROXY":                       "http://proxy.example:3128",
+		"HTTP_PROXY":                        "http://proxy.example:3128",
+		"NO_PROXY":                          "host.example",
+		"https_proxy":                       "http://proxy.example:3128",
+		"http_proxy":                        "http://proxy.example:3128",
+		"no_proxy":                          "host.example",
+	} {
+		_, err := parse(t, name+"='"+want+"'\n")
+		if err == nil || !strings.HasPrefix(err.Error(), name+": ") || strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if strings.HasSuffix(strings.ToUpper(name), "_PROXY") && !strings.Contains(err.Error(), "MEISCOPE_PROXY_URL") {
+			t.Errorf("%s: the text does not name the setting to use: %v", name, err)
+		}
+		if _, err := parse(t, name+"=\n"); err == nil {
+			t.Errorf("%s without a value is accepted", name)
+		}
+	}
+}
+
+func TestUnknownSettings(t *testing.T) {
+	for _, name := range []string{"MEISCOPE_STATEDIR", "GODEBUG", "MEISCOPE_DEV_CREDENTIAL_X", "PATH", "meiscope_core_url"} {
+		if _, err := parse(t, "\n"+name+"=synthetic\n"); err == nil || !strings.Contains(err.Error(), "line 2") || strings.Contains(err.Error(), "synthetic") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPathsOnThisMachineOnly(t *testing.T) {
+	for _, name := range []string{"MEISCOPE_CREDENTIAL_FILE", "MEISCOPE_CREDENTIAL_KEY_FILE", "MEISCOPE_CA_BUNDLE"} {
+		for value, ok := range map[string]bool{
+			`C:\Secrets\a.age`: true, `d:\a`: true, "": true,
+			`\\server\share\a`: false, `//server/share/a`: false, `\\?\C:\a`: false, `\\.\pipe\a`: false, `\??\C:\a`: false,
+			`C:a`: false, `C:folder\a`: false, `folder\a`: false, `a`: false, `..\a`: false, `\a`: false, `/a`: false, `C:/a`: false, `C:\a:stream`: false,
+			`C:\x\..\a`: false, `C:\.\a`: false, `C:\x\\a`: false, `C:\a\`: false, `C:\`: false, `1:\a`: false,
+		} {
+			_, err := parse(t, name+"='"+value+"'\n")
+			if (err == nil) != ok {
+				t.Errorf("%s=%s: %v", name, value, err)
+			}
+			if err != nil && (!strings.HasPrefix(err.Error(), name) || len(value) > 3 && strings.Contains(err.Error(), value)) {
+				t.Errorf("%s=%s: %v", name, value, err)
+			}
+		}
+	}
+}
+
+func TestInEnvironment(t *testing.T) {
+	got := settings.InEnvironment([]string{
+		"PATH=x", "MEISCOPE_INTERNAL_DENY=192.0.2.1", "Meiscope_Core_Url=y", "HTTPS_PROXY=z", "MEISCOPE_UNKNOWN=1", "MEISCOPE_LOG_LEVEL=", "=C:=C:\\",
+	})
+	if want := []string{"MEISCOPE_CORE_URL", "MEISCOPE_INTERNAL_DENY"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A new setting has to be put in the list of this package, where somebody
+// decides what it may do in an installed collector on Windows.
+func TestEverySettingIsInTheList(t *testing.T) {
+	inQuotes := regexp.MustCompile("[\"`](MEISCOPE_[A-Z0-9_]+)[\"`]")
+	used := map[string]string{}
+	for _, dir := range []string{"cmd", "internal", "pkg"} {
+		err := filepath.WalkDir(filepath.Join("..", "..", dir), func(path string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel := filepath.ToSlash(path)
+			if e.IsDir() && (e.Name() == "testdata" || strings.HasSuffix(rel, "internal/settings") || strings.HasSuffix(rel, "/submittest")) {
+				return filepath.SkipDir
+			}
+			if e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			b, err := os.ReadFile(path) //nolint:gosec // the source of this program
+			for _, m := range inQuotes.FindAllStringSubmatch(string(b), -1) {
+				used[m[1]] = rel
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Credentials of a development build, with which a release build stops, and
+	// switches of the core that a text names.
+	for name := range used {
+		if strings.HasPrefix(name, "MEISCOPE_DEV_CREDENTIAL_") || strings.HasPrefix(name, "MEISCOPE_FEATURE_") || strings.HasPrefix(name, "MEISCOPE_TEST_") {
+			delete(used, name)
+		}
+	}
+	listed := slices.DeleteFunc(settings.Names(), func(n string) bool { return !strings.HasPrefix(n, "MEISCOPE_") })
+	for name, file := range used {
+		if !slices.Contains(listed, name) {
+			t.Errorf("%s (%s) is not in the list of package settings: say there what it may do", name, file)
+		}
+	}
+	for _, name := range listed {
+		if used[name] == "" {
+			t.Errorf("%s is in the list, but nothing reads it", name)
+		}
+	}
+	if len(used) < 30 {
+		t.Errorf("only %d settings found in the source", len(used))
+	}
+}

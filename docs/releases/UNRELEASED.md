@@ -46,6 +46,9 @@ This file is renamed to the version at its release.
   A corrected clock or a host that stood still no longer makes a renewal late. A
   clock that is past the end of the certificate for less than an hour no longer
   stops the collector.
+- `enrol` has the new option `--core-url`, which can take the place of the setting
+  `MEISCOPE_CORE_URL`. When both name different cores, `enrol` stops before the
+  code is used.
 - `enrol` and the renewal of the certificate write the identity under a lock,
   the file `identity.lock` in the state directory. It is empty and stays
   there. `enrol` holds it from its last check until the identity is written;
