@@ -1,10 +1,13 @@
 package scope
 
 import (
+	"encoding/binary"
 	"errors"
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
 // Search is the address-range form of a scope: private IPv4 ranges and a port
@@ -30,6 +33,8 @@ const (
 	MaxSearchAttempts       = 262144
 	MaxSearchesPerCollector = 1
 	MinSearchInterval       = 24 * 3600
+	MinSearchPerSecond      = 1
+	MaxSearchPerSecond      = 10
 )
 
 // ErrSearchNotSupported is returned for a search order whose checks all pass:
@@ -66,8 +71,9 @@ func isBlockedSearchPort(p int) bool {
 }
 
 // hashing is false until host-name hashing is released; the smallest-size rule
-// below is checked only when it is true.
-const hashing = false
+// below is checked only when it is true. Tests set it to true to exercise the
+// rule.
+var hashing = false
 
 // minHashedRemainderPerBlock is how many addresses must stay in a /24 block
 // after exclusions when host-name hashing is on (a /28 has 16).
@@ -84,8 +90,17 @@ func validateSearch(sc *Scope) error {
 	if len(sc.NamesByIP) > 0 {
 		return bad("names_by_ip cannot be set on a search")
 	}
+	if len(sc.Domains) > 0 {
+		return bad("domains cannot be set on a search")
+	}
 	if sc.Policy.DryRun {
 		return bad("a search cannot be a dry run")
+	}
+	if sc.Search.MaxPerSecond < MinSearchPerSecond || sc.Search.MaxPerSecond > MaxSearchPerSecond {
+		return bad("max_per_second must be %d..%d", MinSearchPerSecond, MaxSearchPerSecond)
+	}
+	if sc.RescanIntervalSeconds < MinSearchInterval {
+		return bad("rescan_interval_seconds must be at least %d for a search", MinSearchInterval)
 	}
 	prefixes, addresses, err := searchRanges(sc.Search.Ranges)
 	if err != nil {
@@ -101,18 +116,61 @@ func validateSearch(sc *Scope) error {
 	if err != nil {
 		return err
 	}
-	if err := sc.validateScanPolicy(); err != nil {
+	if err := sc.validateSearchPolicy(); err != nil {
 		return err
 	}
-	if err := checkHashedRemainder(prefixes, exclusions, hashing); err != nil {
-		return bad("%v", err)
+	if checkHashedRemainder(prefixes, exclusions, hashing) {
+		return bad("a block would keep fewer than %d addresses to hash; leave it out, or search more of it", minHashedRemainderPerBlock)
 	}
 	return ErrSearchNotSupported
 }
 
+// validateSearchPolicy holds a search to the same rate, burst, timeout and
+// canary limits as any scan, but lowers what is above them instead of refusing
+// it: a search is paced by max_per_second, so an order that asks for more is
+// simply run at the limit. A value that cannot be lowered (a non-positive
+// rate, a zero burst, a timeout below 1 second, a negative canary) and a
+// window that cannot be read still refuse the whole search. The lowered
+// values are kept on the scope, so the run uses them.
+func (sc *Scope) validateSearchPolicy() error {
+	p := &sc.Policy
+	if p.RatePer24 <= 0 {
+		return bad("rate_per_24 must be in (0, %v]", MaxRatePer24)
+	}
+	p.RatePer24 = min(p.RatePer24, MaxRatePer24)
+	if p.Burst < 1 {
+		return bad("burst must be 1..%d", MaxBurst)
+	}
+	p.Burst = min(p.Burst, MaxBurst)
+	switch {
+	case p.ConnectTimeoutSeconds == 0:
+		p.ConnectTimeoutSeconds = DefaultConnectTimeout
+	case p.ConnectTimeoutSeconds < 1:
+		return bad("connect_timeout_seconds must be 1..%d", MaxConnectTimeout)
+	}
+	p.ConnectTimeoutSeconds = min(p.ConnectTimeoutSeconds, MaxConnectTimeout)
+	if p.CanaryPercent == 0 {
+		p.CanaryPercent = DefaultCanaryPercent
+	}
+	if p.CanaryPercent < 0 {
+		return bad("canary_percent must be 0..100")
+	}
+	p.CanaryPercent = min(p.CanaryPercent, 100)
+	for i, w := range p.Windows {
+		if _, err := parseHHMM(w.Start); err != nil {
+			return bad("window %d: start is not HH:MM", i)
+		}
+		if _, err := parseHHMM(w.End); err != nil {
+			return bad("window %d: end is not HH:MM", i)
+		}
+	}
+	return nil
+}
+
 // searchRanges parses the ranges and returns them with the number of addresses
-// they cover. A range must be a private IPv4 block of /16 to /32; ranges may
-// not overlap, and at most MaxSearchRanges are allowed.
+// they cover. A range must be a private IPv4 block of /16 to /32, written with
+// its first address; ranges may not overlap, and at most MaxSearchRanges are
+// allowed.
 func searchRanges(ranges []string) ([]netip.Prefix, uint64, error) {
 	if len(ranges) == 0 {
 		return nil, 0, bad("a search has no ranges")
@@ -129,6 +187,9 @@ func searchRanges(ranges []string) ([]netip.Prefix, uint64, error) {
 		}
 		if p.Addr().Is6() {
 			return nil, 0, bad("search range %d: IPv6 ranges cannot be searched", i)
+		}
+		if p != p.Masked() {
+			return nil, 0, bad("search range %d is not written with its first address", i)
 		}
 		if !inPrivateSearchPrefix(p) {
 			return nil, 0, bad("search range %d is not a private IPv4 range", i)
@@ -213,7 +274,10 @@ func isAddrOrBlock(s string) bool {
 }
 
 // addrOrPrefix turns an address or block the search already accepted into a
-// prefix. IPv4-mapped addresses are judged by the IPv4 address they carry.
+// prefix. IPv4-mapped addresses are judged by the IPv4 address they carry,
+// exactly as the probe's deny and allow lists do (probe.UnmapPrefix), so an
+// exclusion written as ::ffff:10.20.0.0/125 names the IPv4 block it carries
+// and cannot be slipped past.
 func addrOrPrefix(s string) netip.Prefix {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if a, err := netip.ParseAddr(s); err == nil {
@@ -221,63 +285,100 @@ func addrOrPrefix(s string) netip.Prefix {
 		return netip.PrefixFrom(a, a.BitLen())
 	}
 	p, _ := netip.ParsePrefix(s)
-	return p
+	return probe.UnmapPrefix(p)
 }
 
-// CheckSearchLines reports why a search cannot run against the collector's
-// local lines: every range must lie inside the allow list, and a range
-// entirely on the deny list is refused. The deny and allow lists are the
-// parsed collector settings, each as the blocks they hold.
-func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) error {
+// CheckSearchLines judges a search against the collector's local lines. Every
+// range must lie inside the allow list (a range split over two allow blocks is
+// still allowed). A range that the deny list covers entirely is left out and
+// counted, not refused: the runtime leaves it out and counts it in
+// blocks_left_out. An unreadable or empty range is refused, because it says
+// nothing reliable about which addresses to leave out. The deny and allow
+// lists are the parsed collector settings, each as the blocks they hold.
+func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) (blocksLeftOut int, err error) {
 	if sc.Search == nil {
-		return nil
+		return 0, nil
 	}
 	for i, r := range sc.Search.Ranges {
-		p, err := netip.ParsePrefix(strings.TrimSpace(r))
-		if err != nil {
-			continue // already refused by the range checks
+		p, perr := netip.ParsePrefix(strings.TrimSpace(r))
+		if perr != nil || !p.IsValid() {
+			return blocksLeftOut, bad("search range %d cannot be read", i)
 		}
-		if !coveredBy(p, allow) {
-			return bad("search range %d is not on the collector's allow list", i)
+		if !coveredByAny(p, allow) {
+			return blocksLeftOut, bad("search range %d is not on the collector's allow list", i)
 		}
-		if coveredBy(p, deny) {
-			return bad("search range %d is entirely on the collector's deny list", i)
+		if coveredByAny(p, deny) {
+			blocksLeftOut++
 		}
 	}
-	return nil
+	return blocksLeftOut, nil
 }
 
-// coveredBy reports whether p lies wholly inside one of the prefixes.
-func coveredBy(p netip.Prefix, prefixes []netip.Prefix) bool {
-	for _, q := range prefixes {
-		if q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+// coveredByAny reports whether every address of p lies inside at least one of
+// the prefixes. A search range is at most /16 (65536 addresses), so the walk
+// is bounded.
+func coveredByAny(p netip.Prefix, prefixes []netip.Prefix) bool {
+	if len(prefixes) == 0 {
+		return false
+	}
+	n := 1 << (p.Addr().BitLen() - p.Bits())
+	for a, i := p.Addr(), 0; i < n; i++ {
+		if !inAny(a, prefixes) {
+			return false
+		}
+		a = a.Next()
+	}
+	return true
+}
+
+// checkHashedRemainder reports, only when hashing is on, that a /24 block
+// would keep fewer than minHashedRemainderPerBlock addresses to try after the
+// exclusions. A smaller remainder would let hashed host names be matched back
+// to their addresses. A block with none left is fine: the runtime leaves it
+// out and counts it in blocks_left_out. Ranges inside the same /24 count
+// together, and the first and last address of a /24-or-larger range (which
+// are never tried) do not count.
+func checkHashedRemainder(ranges, exclusions []netip.Prefix, hashing bool) bool {
+	if !hashing {
+		return false
+	}
+	skipped := skippedAddresses(ranges)
+	for _, block := range touched24s(ranges) {
+		remaining := 0
+		for a, i := block.Addr(), 0; i < 256; i++ {
+			if inAny(a, ranges) && !inAny(a, exclusions) && !skipped[a] {
+				remaining++
+			}
+			a = a.Next()
+		}
+		if remaining > 0 && remaining < minHashedRemainderPerBlock {
 			return true
 		}
 	}
 	return false
 }
 
-// checkHashedRemainder refuses, only when hashing is on, a search whose /24
-// blocks keep fewer than minHashedRemainderPerBlock addresses after the
-// exclusions. A smaller remainder would let hashed host names be matched back
-// to their addresses.
-func checkHashedRemainder(ranges, exclusions []netip.Prefix, hashing bool) error {
-	if !hashing {
-		return nil
-	}
-	for _, block := range touched24s(ranges) {
-		remaining := 0
-		for a, i := block.Addr(), 0; i < 256; i++ {
-			if inAny(a, ranges) && !inAny(a, exclusions) {
-				remaining++
-			}
-			a = a.Next()
-		}
-		if remaining < minHashedRemainderPerBlock {
-			return errors.New("leave this block out, or search more of it")
+// skippedAddresses returns the first and last address of every range of /24 or
+// larger, which rule 3 never tries; they are in none of the counts.
+func skippedAddresses(ranges []netip.Prefix) map[netip.Addr]bool {
+	skipped := map[netip.Addr]bool{}
+	for _, p := range ranges {
+		if p.Bits() <= 24 {
+			skipped[p.Addr()] = true
+			skipped[lastAddress(p)] = true
 		}
 	}
-	return nil
+	return skipped
+}
+
+// lastAddress is the last IPv4 address of the prefix p.
+func lastAddress(p netip.Prefix) netip.Addr {
+	a := p.Addr().As4()
+	mask := uint32(1)<<(32-p.Bits()) - 1
+	u := binary.BigEndian.Uint32(a[:]) | mask
+	var out [4]byte
+	binary.BigEndian.PutUint32(out[:], u)
+	return netip.AddrFrom4(out)
 }
 
 func inAny(a netip.Addr, prefixes []netip.Prefix) bool {

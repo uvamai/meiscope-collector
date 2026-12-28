@@ -22,6 +22,7 @@ The core signs each scope with Ed25519. The collector refuses a scope in any of 
 - it lacks an authorisation record;
 - it is older than, or conflicts with, a version already accepted;
 - it carries `cidrs`, `hosts` or `ports`, which are reserved and not supported in v1;
+- it asks for a search of address ranges (a `search` with `ranges` and `ports`): the ranges, sizes and ports are checked, and the order is still refused, because no search runs in this version;
 - any entry of its deny list is not an IP address, a CIDR, a DNS name or a DNS suffix (`.example.com` or `example.com`; both also deny subdomains). Wildcards (`*.example.com`), ranges, bracketed IPv6, ports, URLs and empty entries refuse the whole scope, so an exclusion is never silently ignored.
 
 The policy in a scope sets:

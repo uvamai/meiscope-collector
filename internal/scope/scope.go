@@ -172,7 +172,7 @@ func Verify(s Signed, coreKey ed25519.PublicKey, now time.Time) (*Scope, error) 
 	dec := json.NewDecoder(bytes.NewReader(s.Payload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&sc); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, decodeError(err))
 	}
 	if now.Before(sc.NotBefore) {
 		return nil, ErrNotYetValid
@@ -202,6 +202,21 @@ func (e *invalidError) Unwrap() error { return ErrInvalid }
 // or path, and NoName hides anything that is not a number.
 func bad(format string, a ...any) error {
 	return &invalidError{format, a}
+}
+
+// decodeError is a decode failure without the value it failed on, so a
+// malformed order never puts an address or a port into a log. A type error
+// names only the field; any other decode error (bad JSON, an unknown field)
+// is already content-free and is passed on.
+func decodeError(err error) error {
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) {
+		if te.Struct != "" || te.Field != "" {
+			return fmt.Errorf("field %s.%s has the wrong type", te.Struct, te.Field)
+		}
+		return errors.New("a value has the wrong type")
+	}
+	return err
 }
 
 // NoName is Error for a log that must hold no name of a target: only numbers
