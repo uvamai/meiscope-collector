@@ -497,9 +497,10 @@ nothing rather than send host names; the log says what it found. The same
 happens when the credential file holds a `hostname_key` without that mark, or is
 there and cannot be read, because it may hold one. The service looks at the file
 that its settings name and at `credentials.age` in the state directory. If
-`privacy init` ends with an error or is interrupted, do not start the service
-before the command has worked: the key may be in a place that the service does
-not know, and host names would then be sent. The certificate
+`privacy init` ends with an error or is interrupted, then in a version that
+offers this mode do not start the service before the command has worked: the
+key may be in a place that the service does not know, and host names would then
+be sent. The certificate
 is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
 `ct-baseline` and `receiver run` then stop with the same message. The service
 looks once, at its start: restart it after a change.

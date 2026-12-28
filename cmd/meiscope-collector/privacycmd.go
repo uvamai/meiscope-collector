@@ -210,7 +210,7 @@ func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiti
 // keyNotSetUp is the error for a key that was not stored, or perhaps not for good.
 func keyNotSetUp(err error) error {
 	if errors.Is(err, fsutil.ErrNotSynced) {
-		return because("the key is stored, but a power loss can still remove it, and metadata-only mode is not set up: nothing is collected or sent from now on. Do not start the service before this command has worked. Run it again", err)
+		return because("the key is stored, but a power loss can still remove it, and metadata-only mode is not set up. Do not start the service before this command has worked. Run it again", err)
 	}
 	return because("metadata-only mode was not set up. Do not start the service before this command has worked", err)
 }

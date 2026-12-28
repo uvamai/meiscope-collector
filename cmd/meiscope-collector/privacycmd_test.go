@@ -827,7 +827,7 @@ func TestARefusalMakesNoDirectory(t *testing.T) {
 func TestAKeyThatAPowerLossCanRemove(t *testing.T) {
 	err := keyNotSetUp(fmt.Errorf("%w: /zz-marker", fsutil.ErrNotSynced))
 	noSecret(t, "/zz-marker/state", "", err)
-	for _, want := range []string{"the key is stored", "nothing is collected or sent from now on", "Do not start the service before this command has worked", "Run it again"} {
+	for _, want := range []string{"the key is stored", "Do not start the service before this command has worked", "Run it again"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q is missing: %v", want, err)
 		}
