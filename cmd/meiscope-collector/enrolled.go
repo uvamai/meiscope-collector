@@ -215,14 +215,14 @@ type enrolledRuntime struct {
 
 	readMode func(context.Context) (privacy.Policy, error) // see loadMode
 
-	mu        sync.Mutex
-	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
-	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
-	policyErr error          // why there is none
-	denyErr   error          // why the internal deny line cannot be read: every scan is refused
-	allowErr  error          // why the internal allow line cannot be read: no private address is scanned
-	allowMissing bool        // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
-	expired   bool
+	mu           sync.Mutex
+	mode         *statedir.Lock // nothing is scanned or polled without it (waitForMode)
+	policy       privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
+	policyErr    error          // why there is none
+	denyErr      error          // why the internal deny line cannot be read: every scan is refused
+	allowErr     error          // why the internal allow line cannot be read: no private address is scanned
+	allowMissing bool           // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
+	expired      bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
 	// that is confirmed (noteCoreAnswer).
