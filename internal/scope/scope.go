@@ -206,15 +206,15 @@ func bad(format string, a ...any) error {
 
 // decodeError is a decode failure without the value it failed on, so a
 // malformed order never puts an address or a port into a log. A type error
-// names only the field; any other decode error (bad JSON, an unknown field)
-// is already content-free and is passed on.
+// names only the field and the type it expected; any other decode error (bad
+// JSON, an unknown field) is already content-free and is passed on.
 func decodeError(err error) error {
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
 		if te.Struct != "" || te.Field != "" {
-			return fmt.Errorf("field %s.%s has the wrong type", te.Struct, te.Field)
+			return fmt.Errorf("field %s.%s is not a %s", te.Struct, te.Field, te.Type)
 		}
-		return errors.New("a value has the wrong type")
+		return fmt.Errorf("a value is not a %s", te.Type)
 	}
 	return err
 }
