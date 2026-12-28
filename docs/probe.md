@@ -11,7 +11,7 @@ For each listed endpoint, and for each server name the scope gives for an IP end
 3. starts TLS and **stops straight after the server's certificate**. No client certificate, key exchange, Finished message or application data is ever sent;
 4. reports one observation: `cert_seen` (with the certificate chain), `refused`, `timeout`, `reached` (connected, but no TLS) or `tls_failed`.
 
-The safety model and its tests are listed at the top of [`pkg/probe/probe.go`](../pkg/probe/probe.go). Link-local and cloud metadata addresses are refused, both after DNS resolution and again at dial time.
+The safety model and its tests are listed at the top of [`pkg/probe/probe.go`](../pkg/probe/probe.go). Link-local, cloud metadata and reserved addresses are refused, both after DNS resolution and again at dial time. These reserved ranges are always refused as well: `100.64.0.0/10`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `fec0::/10`, `2002::/16`, `2001::/32`, `64:ff9b:1::/48` and `::/96`. An IPv4 address written inside an IPv6 address is judged by the IPv4 address it carries: a NAT64 address (`64:ff9b::/96`) is refused when that address is private, loopback or always refused, and the IPv4-mapped form (`::ffff:10.x.x.x`) is that IPv4 address (a private one is private, not refused). A collector can also list its own addresses and blocks in `MEISCOPE_INTERNAL_DENY` ([install.md](install.md)); that list wins over a signed scope's allow and deny lists.
 
 ## The scope
 

@@ -399,7 +399,6 @@ func TestClassifyAddr(t *testing.T) {
 		"8.8.8.8":          ClassPublic,
 		"10.1.2.3":         ClassPrivate,
 		"192.168.1.1":      ClassPrivate,
-		"100.64.0.1":       ClassPrivate,
 		"fd12::1":          ClassPrivate,
 		"127.0.0.1":        ClassLoopback,
 		"::1":              ClassLoopback,
