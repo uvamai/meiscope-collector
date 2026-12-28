@@ -59,6 +59,24 @@ func TestInternalAllowRefusalHasNoPerTargetLine(t *testing.T) {
 	}
 }
 
+// TestAlwaysRefusedTargetKeepsItsLine: a target refused by the always-refused
+// block still writes its per-target line, unlike an allow-list refusal.
+func TestAlwaysRefusedTargetKeepsItsLine(t *testing.T) {
+	sc := testScope(scope.Target{Host: "169.254.169.254", Port: 443})
+	var buf bytes.Buffer
+	var s sink
+	rep, err := New(Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))}).Run(context.Background(), sc, s.emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Attempts != 0 || rep.NotRun != 1 {
+		t.Fatalf("report %+v, want no attempt and one not-run target", rep)
+	}
+	if n := strings.Count(buf.String(), "target not probed"); n != 1 {
+		t.Fatalf("%d 'target not probed' lines for an always-refused target, want 1:\n%s", n, buf.String())
+	}
+}
+
 // stopAtSecondLookup resolves through next and cancels cancel on its second
 // call, so a run has already refused its first target when it stops, and never
 // refuses the rest. (Cancelling on the first call would stop before the first

@@ -300,23 +300,37 @@ func TestDryRunSaysWouldBeRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deny, err := probe.ParseDeny("203.0.113.6")
+	if err != nil {
+		t.Fatal(err)
+	}
 	sc := testScope(
-		scope.Target{Host: "10.1.2.1", Port: 443},    // listed: would probe
-		scope.Target{Host: "10.1.2.2", Port: 443},    // private, unlisted: refused
-		scope.Target{Host: "203.0.113.5", Port: 443}, // public: would probe
+		scope.Target{Host: "10.1.2.1", Port: 443},        // listed: would probe
+		scope.Target{Host: "10.1.2.2", Port: 443},        // private, unlisted: refused
+		scope.Target{Host: "203.0.113.5", Port: 443},     // public: would probe
+		scope.Target{Host: "203.0.113.6", Port: 443},     // on the deny list: refused
+		scope.Target{Host: "169.254.169.254", Port: 443}, // always refused: refused
 	)
 	sc.Policy.DryRun = true
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	var s sink
-	if _, err := New(Options{Logger: log, InternalAllow: allow}).Run(context.Background(), sc, s.emit); err != nil {
+	if _, err := New(Options{Logger: log, InternalAllow: allow, Deny: deny}).Run(context.Background(), sc, s.emit); err != nil {
 		t.Fatal(err)
 	}
 	text := buf.String()
-	if !strings.Contains(text, "dry run: would be refused") || !strings.Contains(text, "host=10.1.2.2") {
-		t.Fatalf("the dry run does not say the unlisted private address would be refused:\n%s", text)
+	if n := strings.Count(text, "dry run: would be refused"); n != 3 {
+		t.Fatalf("%d 'would be refused' lines, want 3 (unlisted private, denied, always refused):\n%s", n, text)
 	}
-	if !strings.Contains(text, "dry run: would probe") || !strings.Contains(text, "host=10.1.2.1") || !strings.Contains(text, "host=203.0.113.5") {
-		t.Fatalf("the dry run does not say the listed and public addresses would be probed:\n%s", text)
+	if n := strings.Count(text, "dry run: would probe"); n != 2 {
+		t.Fatalf("%d 'would probe' lines, want 2 (listed, public):\n%s", n, text)
+	}
+	for _, host := range []string{"10.1.2.2", "203.0.113.6", "169.254.169.254"} {
+		if !strings.Contains(text, "host="+host) {
+			t.Fatalf("the dry run does not name %s:\n%s", host, text)
+		}
+	}
+	if !strings.Contains(text, "host=10.1.2.1") || !strings.Contains(text, "host=203.0.113.5") {
+		t.Fatalf("the dry run does not name the listed and public addresses:\n%s", text)
 	}
 }
