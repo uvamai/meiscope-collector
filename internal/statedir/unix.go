@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/winsec"
 )
 
 const nonblock = syscall.O_NONBLOCK
@@ -154,6 +155,10 @@ func (d *Dir) mayUse(f *os.File, u use) (why string, err error) {
 
 // makeFile makes a new file with its final owner and rights. With an error it
 // returns the file as well if one was made; the caller removes it.
+// WhoMade says who can have written the file name, which an administrator sets
+// up. Here the user of the service owns such files, so it says nothing.
+func (d *Dir) WhoMade(string) (winsec.Maker, error) { return winsec.Administrator, nil }
+
 func (d *Dir) makeFile(name string, flag int, perm fs.FileMode) (*os.File, error) {
 	f, err := d.root.OpenFile(name, flag, perm)
 	if err != nil {

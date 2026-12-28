@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/uvamai/meiscope-collector/internal/vault"
@@ -45,8 +46,28 @@ func TestVaultUseInTheStateDirectory(t *testing.T) {
 		}
 		_ = f.Close()
 	}
-	h.ok("vault", "off", "--yes")
+	if out := h.ok("vault", "off", "--yes"); strings.Contains(out, "that was there") {
+		t.Errorf("an administrator made it: %s", out)
+	}
 	if _, err := os.Lstat(filepath.Join(state, vault.FileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the setup is still there: %v", err)
+	}
+
+	// One that the service made, or that it could change.
+	winsectest.GiveFilesAway(t)
+	const others = "G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;" + winsec.ServiceSID + ")"
+	installed := filepath.Join(state, vault.FileName)
+	for owner, line := range map[string]string{winsec.ServiceSID: notAdmins, "BA": changeable} {
+		winsectest.File(t, installed, "O:"+owner+others, "{}")
+		if out := h.ok("vault", "use", h.setup, "--remove-file-values"); !strings.Contains(out, line+"replaced\n") {
+			t.Errorf("use, made by %s: %s", owner, out)
+		}
+		if err := os.Remove(installed); err != nil {
+			t.Fatal(err)
+		}
+		winsectest.File(t, installed, "O:"+owner+others, "{}")
+		if out := h.ok("vault", "off", "--yes"); !strings.Contains(out, line+"removed\n") {
+			t.Errorf("off, made by %s: %s", owner, out)
+		}
 	}
 }

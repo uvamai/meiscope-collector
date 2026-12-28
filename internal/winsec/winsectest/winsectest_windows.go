@@ -98,6 +98,20 @@ func File(t *testing.T, path, rights, content string) {
 	check(t, errors.Join(err, f.Close()))
 }
 
+// GiveFilesAway lets this process make files that belong to somebody else.
+func GiveFilesAway(t *testing.T) {
+	t.Helper()
+	var token windows.Token
+	check(t, windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token))
+	defer func() { _ = token.Close() }()
+	name, err := windows.UTF16PtrFromString("SeRestorePrivilege")
+	check(t, err)
+	p := windows.Tokenprivileges{PrivilegeCount: 1}
+	p.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	check(t, windows.LookupPrivilegeValue(nil, name, &p.Privileges[0].Luid))
+	check(t, windows.AdjustTokenPrivileges(token, false, &p, 0, nil, nil))
+}
+
 // Rights returns owner and access list of path as text.
 func Rights(t *testing.T, path string) string {
 	t.Helper()

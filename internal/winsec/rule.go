@@ -71,6 +71,28 @@ type entry struct {
 	sid         string // empty for a kind that is not known here
 }
 
+// Maker says who can have written a file that an administrator sets up.
+type Maker int
+
+// The makers.
+const (
+	NoFile        Maker = iota
+	Administrator       // and nobody else can change it
+	SomebodyElse        // it belongs to somebody else
+	Changeable          // it belongs to an administrator, and others can change it
+)
+
+// maker judges o, a file in a directory whose files pass the check good.
+func (o object) maker(good error) Maker {
+	switch {
+	case good == nil:
+		return Administrator
+	case !adminOwns(o.owner):
+		return SomebodyElse
+	}
+	return Changeable
+}
+
 // object is what Windows says about an open file or directory.
 type object struct {
 	disk      bool // a file on a disk, not a pipe or device

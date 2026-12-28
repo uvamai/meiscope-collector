@@ -282,3 +282,24 @@ func TestSDDL(t *testing.T) {
 		t.Errorf("directory of the service: %s", got)
 	}
 }
+
+func TestMaker(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(o *object)
+		want   Maker
+	}{
+		"an administrator's":     {func(*object) {}, Administrator},
+		"the system's":           {func(o *object) { o.owner = systemSID }, Administrator},
+		"the service's":          {func(o *object) { o.owner = ServiceSID }, SomebodyElse},
+		"a person's":             {func(o *object) { o.owner = personSID }, SomebodyElse},
+		"the service may write":  {func(o *object) { o.list = wanted(ServiceWrites, false, ServiceSID) }, Changeable},
+		"everybody may write":    {func(o *object) { o.list = append(o.list, entry{mask: modify, sid: everyoneSID}) }, Changeable},
+		"without an access list": {func(o *object) { o.hasList = false }, Changeable},
+	} {
+		o := made(ServiceReads, false)
+		c.change(&o)
+		if got := o.maker(o.judge(ServiceReads, ServiceSID)); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+}
