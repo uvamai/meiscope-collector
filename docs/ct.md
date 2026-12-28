@@ -101,6 +101,10 @@ queried (for example a single label) is skipped with a warning.
 | `MEISCOPE_CT_CERTSPOTTER_URL`, `MEISCOPE_CT_CRTSH_URL` | the public services | For tests and mirrors only. With a Cert Spotter API key configured, an `http://` Cert Spotter URL is refused (the key is never sent in clear text). Redirects are never followed. |
 | `MEISCOPE_CORE_URL` | (none) | The core: the owned domains are read from it and the observations submitted to it. Without it, `ct-poll` prints the observation batch instead of submitting it and saves no progress (a dry run). On an enrolled host `ct-poll` reaches the core as `run` does (collector certificate, pinned CA only). Without an identity a release package does not call the core: `ct-poll` stops with an error that says to run `meiscope-collector enrol`, or to unset this variable for a dry run; a state directory that cannot be read is an error too. Only a development build (`-tags devcredentials`) calls the core without an identity (no certificate, system roots, a warning). See [install.md](install.md), "Running an enrolled collector". |
 
+The services are called through the proxy of the collector, if one is set:
+`MEISCOPE_PROXY_URL` and the settings beside it, or `HTTPS_PROXY`
+([install.md](install.md), "Proxy").
+
 ### The Cert Spotter API key
 
 The poller works **without a key** at the Cert Spotter free-tier limits

@@ -189,6 +189,7 @@ the core accepts it; a crash in the instant between the core's answer and that
 write resends one batch, which the core counts as duplicates. Observations the
 core rejects individually are acknowledged, since resending cannot succeed, with
 one exception, described next.
+
 **One directory for one collector.** What waits belongs to the collector that read
 it, together with its cursors (`MEISCOPE_ADAPTER_STATE_FILE`). Another collector
 that uses the same directory by mistake stops with "the buffer holds observations

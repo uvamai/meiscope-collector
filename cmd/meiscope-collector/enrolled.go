@@ -63,9 +63,10 @@ func durationSetting(getenv func(string) string, name string, def, lo, hi time.D
 }
 
 // sameURL compares two core URLs, ignoring a trailing slash.
-func sameURL(a, b string) bool {
-	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
-}
+func sameURL(a, b string) bool { return plainURL(a) == plainURL(b) }
+
+// plainURL is a core URL in the form in which two of them are compared.
+func plainURL(s string) string { return strings.TrimRight(strings.TrimSpace(s), "/") }
 
 // errNotEnrolled is a release build's refusal to submit from a host with no
 // identity in dir.
@@ -380,6 +381,9 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		}
 		ctd := deps.ct
 		ctd.clk = deps.clk
+		if ctd.rt, err = ctTransport(getenv, ctd, creds); err != nil {
+			return nil, err
+		}
 		poller, st, err := ctSetup(ctCfg, ctd, creds, log)
 		if err != nil {
 			return nil, err

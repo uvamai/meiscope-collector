@@ -16,6 +16,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/ct"
+	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
@@ -24,7 +25,7 @@ import (
 
 // ctDeps are the injectable parts of the CT commands (tests replace them).
 type ctDeps struct {
-	rt    http.RoundTripper // base transport to public CT services; nil = default
+	rt    http.RoundTripper // base transport to public CT services; nil = ctTransport
 	core  *http.Client      // client for the core; nil = default
 	clk   clock.Clock
 	creds credentialSource
@@ -72,6 +73,9 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	shown.set(policy)
 	creds, err := deps.creds(getenv)
 	if err != nil {
+		return err
+	}
+	if deps.rt, err = ctTransport(getenv, deps, creds); err != nil {
 		return err
 	}
 	poller, st, err := ctSetup(ctCfg, deps, creds, log)
@@ -132,8 +136,25 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	}
 }
 
+// ctTransport is the base transport to the public CT services: through the
+// proxy, if there is one, like every other call. MEISCOPE_CA_BUNDLE is not
+// read: these services are public, and a file that the user of the service
+// cannot read must not stop it.
+func ctTransport(getenv func(string) string, deps ctDeps, creds credential.Source) (http.RoundTripper, error) {
+	if deps.rt != nil {
+		return deps.rt, nil
+	}
+	ecfg := egress.LoadConfig(getenv)
+	ecfg.CABundle = ""
+	t, err := egress.Transport(ecfg, creds, egress.Options{})
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
 // ctSetup builds the poller for ctCfg and loads its saved progress (shared
-// by ct-poll and an enrolled run).
+// by ct-poll and an enrolled run). deps.rt is from ctTransport.
 func ctSetup(ctCfg ct.Config, deps ctDeps, creds credential.Source, log *slog.Logger) (*ct.Poller, *ct.State, error) {
 	poller, err := ctCfg.NewPoller(deps.rt, deps.clk, creds)
 	if err != nil {
@@ -313,6 +334,9 @@ func ctBaselineCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	defer release()
 	creds, err := deps.creds(getenv)
 	if err != nil {
+		return err
+	}
+	if deps.rt, err = ctTransport(getenv, deps, creds); err != nil {
 		return err
 	}
 	ua := ctCfg.UserAgent()

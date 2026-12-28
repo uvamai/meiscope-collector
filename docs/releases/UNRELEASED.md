@@ -33,9 +33,19 @@ This file is renamed to the version at its release.
   setup of metadata-only mode was begun needs that setup again before it starts. Without a credential file nothing
   changes. The collector also looks at `credentials.age` in the state directory
   when the settings name another file.
+- **Certificate Transparency now uses the proxy in `MEISCOPE_PROXY_URL`.** Until
+  now `run`, `ct-poll` and `ct-baseline` called these services directly, or
+  through `HTTPS_PROXY`. Let the proxy pass the services named in docs/ct.md, or
+  list them in `MEISCOPE_NO_PROXY` to go on calling them directly.
+  `MEISCOPE_CA_BUNDLE` is not used for them. A proxy URL with a user name or
+  password is refused here too; use `MEISCOPE_PROXY_CREDENTIAL`.
 
 ## Changes
 
+- The service looks at least once an hour whether its certificate must be renewed.
+  A corrected clock or a host that stood still no longer makes a renewal late. A
+  clock that is past the end of the certificate for less than an hour no longer
+  stops the collector.
 - `enrol` and the renewal of the certificate write the identity under a lock,
   the file `identity.lock` in the state directory. It is empty and stays
   there. `enrol` holds it from its last check until the identity is written;
@@ -71,7 +81,8 @@ This file is renamed to the version at its release.
 - The new command `privacy disable` ends metadata-only mode, or a setup of it that
   was not finished, and works in this version. `--delete-key` also deletes the
   hostname key; without a backup nobody can then look up the names that were sent
-  with it (docs/install.md, "End metadata-only mode").
+  with it (docs/install.md, "End metadata-only mode"). When the key is not found and
+  no settings name another file, the command stops and says so; `--key-lost` goes on.
 - Observations that wait in the local buffer from another privacy mode or with
   another hostname key are dropped by the next `adapter run`, which counts them in
   the log and reads every source again from the beginning. Before, the command

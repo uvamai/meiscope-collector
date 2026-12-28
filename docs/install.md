@@ -180,6 +180,11 @@ over mTLS with that identity, at the core URL stored at enrolment:
 | Certificate Transparency | Reads the owned domains from the core (`GET /collector/v1/owned-domains`), polls public CT sources for them and submits what it finds (`POST /collector/v1/observations`), as `ct-poll` does ([ct.md](ct.md)). | `MEISCOPE_CT_INTERVAL` (1 h) |
 | Probing | Runs exactly the scopes the set holds now, each verified again against the pinned keys, with the same runner and ScanPolicy as a scope file ([probe.md](probe.md)): plan and deny list, rate per /24, one connection per target:port, windows, dry run, canary, pause (`POST /pause`). One scope runs at a time, so the per-/24 rate and one connection per target:port hold for the whole collector even when scopes overlap. The pinned keys are re-read every tick (a renewal may rotate them); if the scopes or keys cannot be read, nothing runs (fail closed). A scope the core stops listing, or that is replaced by a new version, has its run in progress cancelled at the next tick; a run also ends by itself at the scope's `not_after` or the end of the collector certificate, whichever is first, and nothing starts after the certificate has ended. Results go to `POST /collector/v1/observations` over the same mTLS client. | every 5 s the schedule checks what is due; each scope at its own rescan interval |
 
+The service looks at the clock at least once an hour, so a renewal is not late
+when the clock is corrected or the host stood still. If the clock goes past the
+end of the certificate all at once, the service logs a warning and looks again an
+hour later before it takes the certificate as expired.
+
 If the certificate expires without being renewed (the core was unreachable
 for the last third of its lifetime, or refused every renewal), the collector
 logs an error saying so, stops calling the core (every request would be
@@ -271,7 +276,7 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_SCOPE_STATE_FILE` | `<state dir>/scope-versions.json` | the highest scope version accepted per id, so an older signed scope is refused after a restart too |
 | `MEISCOPE_CT_INTERVAL` | `1h` | how often CT is polled; `15m` to `24h`, or `off` |
 | `MEISCOPE_CT_STATE_FILE` | `<state dir>/ct-state.json` | CT progress (public data only); the other `MEISCOPE_CT_*` settings are in [ct.md](ct.md). `MEISCOPE_CT_DOMAINS` is ignored: the owned domains come from the core |
-| `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
+| `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core and to the Certificate Transparency services ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
 | `MEISCOPE_HEALTH_ADDR` | `127.0.0.1:8090` | the local listener of `/healthz` and `/status` ("Local listener" below) |
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer callers that are not on loopback |
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
@@ -464,6 +469,16 @@ that has happened: stop the service, delete `/var/lib/meiscope-collector`
 private/meiscope-collector /var/lib/meiscope-collector`; the code used by
 that `enrol` is spent, so ask for a new re-register request.
 
+This matters only on a collector that is set up for metadata-only mode, which
+this version does not offer: a new `identity.pem` has no mark of the mode, so
+nothing is collected until `privacy init` has run again. It keeps the hostname
+key. If a `privacy rotate` was begun and not finished, finish it before you enrol
+again. If it is too late for that, run `privacy init`, not `privacy disable`: both
+keys are still in the credential file, `init` goes on with the new one and keeps
+the old one for looking up old names. `privacy disable` would keep only the new
+one, which no name was sent with. Its output then has the id of the key that it
+removed, and a backup of the credential file from before still has that key.
+
 ### Removing a collector
 
 1. **In the portal first: revoke or retire the collector.** Until then its
@@ -632,9 +647,10 @@ became of the hostname key.
 Without another flag the key stays in the credential file under the name
 `hostname_key_previous`, only for looking up old names. Only one such key is
 kept: if the key had been changed before, the one from before that change is
-removed, and the output says so. Who can read that file and its key file can still
-find out which host an old name in Meiscope belongs to. With `--delete-key` the command deletes this key too, and the one
-before it, in both places:
+removed, and the output says so, with its id. Who can read that file and its key
+file can still find out which host an old name in Meiscope belongs to. With
+`--delete-key` the command deletes this key too, and the one before it, in both
+places:
 
 - Without a backup of the key nobody can find out any more which host an old name
   belongs to, Meiscope included.
@@ -646,10 +662,23 @@ Observations that waited in the local buffer under the old names are dropped at
 the next `adapter run`, and the adapters read everything again. What a source no
 longer has is not sent. The log says how many were dropped.
 
-The command changes nothing in these two cases:
+If a change of the key was begun and not finished, the command removes the new key,
+which was not used yet, and keeps the old one. The output has the id of the
+removed key. **After you put `identity.pem` back from a backup that is older than
+the last change of the key, this is wrong:** the new key was used then. In a
+version that offers the mode run `privacy rotate --confirm-new-names` first. It
+finishes with the key that is in use. Its output says that every host gets a new
+name: that happened at the change before, and does not happen again. Then run
+`privacy disable`.
 
+The command changes nothing in these three cases:
+
+- **The hostname key is not there, and no settings name another file.** Run the
+  command as above, with the settings of the service. Only if the service has no
+  `MEISCOPE_CREDENTIAL_FILE` and the key is lost for good, add `--key-lost`.
 - **The mark is damaged.** Put the files of the identity back from your backup, or
-  enrol the collector again.
+  enrol the collector again. If the backup is older than the last change of the
+  key, see above.
 - **A credential file is there and cannot be read.** It may hold the hostname key.
   Put it and its key file back from the same backup. Without a backup, move both
   files away, run the command again, then `credential init`, and store the
@@ -982,11 +1011,18 @@ written, the service logs that once and tries again within an hour.
 
 ## Proxy
 
-`HTTPS_PROXY`/`NO_PROXY` are honoured; `MEISCOPE_PROXY_URL` (an http or https
-proxy URL without user information) overrides them, and
+`HTTPS_PROXY`/`NO_PROXY` are honoured for calls to the core, to the Certificate
+Transparency services and by the adapters; `MEISCOPE_PROXY_URL` (an http or https
+proxy URL without user information) overrides them, `MEISCOPE_NO_PROXY` lists the
+hosts that are called directly, and
 `MEISCOPE_PROXY_CREDENTIAL` names the credential holding `user:password` for
 proxy authentication. `MEISCOPE_CA_BUNDLE` adds trusted roots for those
-calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment").
+calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment"),
+but not for an enrolled collector's calls to the core, nor for Certificate
+Transparency. If your proxy replaces the certificates of the sites behind it,
+exempt the Certificate Transparency services there, or list them in
+`MEISCOPE_NO_PROXY` and let the collector reach them directly
+([ct.md](ct.md) names them).
 
 ## Log-push receiver (optional, off by default)
 

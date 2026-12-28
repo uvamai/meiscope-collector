@@ -306,7 +306,13 @@ func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 	if n := f.core.Requests(enrol.CertificatePath); n != 1 || rt.status().Certificate.State != "renewal_failing" {
 		t.Fatalf("%d renewal requests, status %+v", n, rt.status().Certificate)
 	}
+	// The clock jumps, so the renewer looks once more before it believes it.
 	clk.Advance(rt.store.NotAfter().Sub(clk.Now()))
+	waitSleepers(t, clk, 2)
+	if st := rt.status().Certificate; rt.isExpired() || st.State != "expired" || !rt.sched.deadline().Equal(rt.store.NotAfter()) {
+		t.Fatalf("after the jump: %+v", st)
+	}
+	clk.Advance(time.Hour)
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
