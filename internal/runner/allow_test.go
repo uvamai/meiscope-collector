@@ -125,6 +125,45 @@ func TestInternalAllowLineLimit(t *testing.T) {
 	}
 }
 
+// TestInternalAllowLineLimitOnALaterMessage: the 100-address limit applies to a
+// later message too, not only the first. A run that refuses 100 addresses
+// offers a line; a later run of the same order and version that refuses 101
+// addresses counts all 101 and offers no line and no replace phrase, because no
+// line is shown.
+func TestInternalAllowLineLimitOnALaterMessage(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	var ts []scope.Target
+	resolver := denyResolver{}
+	for i := range 101 {
+		host := fmt.Sprintf("host-%d.test", i)
+		resolver[host] = []netip.Addr{netip.MustParseAddr(fmt.Sprintf("127.0.0.%d", i))}
+		ts = append(ts, scope.Target{Host: host, Port: 443})
+	}
+	var buf bytes.Buffer
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	var s sink
+	if _, err := r.Run(context.Background(), testScope(ts[:100]...), s.emit); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("the first message offers no line for 100 addresses:\n%s", buf.String())
+	}
+	buf.Reset()
+	if _, err := r.Run(context.Background(), testScope(ts...), s.emit); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "count=101") {
+		t.Fatalf("the second message does not count all 101 addresses:\n%s", text)
+	}
+	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("the second message offers a line for 101 addresses:\n%s", text)
+	}
+	if strings.Contains(text, "this line replaces the one you have") {
+		t.Fatalf("the second message says the line replaces the one you have, though no line is shown:\n%s", text)
+	}
+}
+
 // TestInternalAllowLogMaskedInMetadataOnlyMode: under the privacy log handler
 // the summary carries the count and the one-line hint, never the addresses or
 // the line to paste.
@@ -242,6 +281,37 @@ func TestInternalAllowUnreadableOffersNoLine(t *testing.T) {
 	}
 }
 
+// TestInternalAllowUnreadableCountsAllRefusedAddresses: with an unreadable
+// allow line a later scan that refuses an address offered before, plus a new
+// one, still counts every address refused in that scan, not only the new one.
+func TestInternalAllowUnreadableCountsAllRefusedAddresses(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	resolver := denyResolver{
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
+	}
+	var buf bytes.Buffer
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(&buf, nil)), InternalAllowUnreadable: true})
+	var s sink
+	if _, err := r.Run(context.Background(), testScope(scope.Target{Host: "a.test", Port: 443}), s.emit); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if _, err := r.Run(context.Background(), testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+	), s.emit); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "count=2") {
+		t.Fatalf("the second message does not count both refused addresses:\n%s", text)
+	}
+	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("the second message offers a line although the present line is unreadable:\n%s", text)
+	}
+}
+
 // TestInternalAllowLogsOncePerVersion: the summary is one line per order and
 // version, not one per scan. Three runs of the same order and version write
 // one line; a new version writes one more.
@@ -305,7 +375,10 @@ func TestInternalAllowCollectsAllAddressesOfAName(t *testing.T) {
 // leaves the machine.
 func TestDryRunSaysWouldBeRefused(t *testing.T) {
 	useLoopbackPrivateRanges(t)
-	allow, err := probe.ParseInternalAllow("127.0.0.1")
+	// 127.0.0.5 is private and listed, so the allow list would let it through:
+	// the deny list alone must refuse it, and a dry run that stopped asking the
+	// deny list would wrongly say "would probe" for it.
+	allow, err := probe.ParseInternalAllow("127.0.0.1,127.0.0.5")
 	if err != nil {
 		t.Fatal(err)
 	}

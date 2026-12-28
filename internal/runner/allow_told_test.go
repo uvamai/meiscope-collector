@@ -77,23 +77,24 @@ func TestAlwaysRefusedTargetKeepsItsLine(t *testing.T) {
 	}
 }
 
-// stopAtSecondLookup resolves through next and cancels cancel on its second
-// call, so a run has already refused its first target when it stops, and never
+// stopAtNthLookup resolves through next and cancels cancel on its nth call, so
+// a run has already refused its first n-1 targets when it stops, and never
 // refuses the rest. (Cancelling on the first call would stop before the first
 // refusal was gathered.)
-type stopAtSecondLookup struct {
+type stopAtNthLookup struct {
 	next   denyResolver
 	cancel context.CancelFunc
+	n      int
 	mu     sync.Mutex
 	calls  int
 }
 
-func (r *stopAtSecondLookup) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+func (r *stopAtNthLookup) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	r.mu.Lock()
 	r.calls++
 	calls := r.calls
 	r.mu.Unlock()
-	if calls == 2 {
+	if calls == r.n {
 		r.cancel()
 	}
 	return r.next.LookupNetIP(ctx, network, host)
@@ -117,7 +118,7 @@ func TestInternalAllowUnfinishedScanOffersNoLine(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
-	r := New(Options{Resolver: &stopAtSecondLookup{next: answers, cancel: cancel}, Logger: slog.New(slog.NewTextHandler(&buf, nil)), Workers: 1})
+	r := New(Options{Resolver: &stopAtNthLookup{next: answers, cancel: cancel, n: 2}, Logger: slog.New(slog.NewTextHandler(&buf, nil)), Workers: 1})
 	var s sink
 	if _, err := r.Run(ctx, sc, s.emit); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the stopped run ended with %v, want a cancelled run", err)
@@ -144,6 +145,51 @@ func TestInternalAllowUnfinishedScanOffersNoLine(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='127.0.0.1'") {
 		t.Fatalf("the full run does not offer the line with a.test:\n%s", buf.String())
+	}
+}
+
+// TestInternalAllowStoppedScanCountsAllRefusedAddresses: a scan that stops
+// after refusing some addresses counts every address it refused, not only the
+// one not offered yet, and offers no line and no replace phrase.
+func TestInternalAllowStoppedScanCountsAllRefusedAddresses(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	answers := denyResolver{
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
+		"c.test": {netip.MustParseAddr("127.0.0.3")},
+	}
+	var buf bytes.Buffer
+	r := New(Options{Resolver: answers, Logger: slog.New(slog.NewTextHandler(&buf, nil)), Workers: 1})
+	var s sink
+	// A full scan refuses a.test first and offers its address.
+	if _, err := r.Run(context.Background(), testScope(scope.Target{Host: "a.test", Port: 443}), s.emit); err != nil {
+		t.Fatal(err)
+	}
+	// A stopped scan refuses a.test (already offered) and b.test (new), then
+	// stops before c.test: it counts both refused addresses.
+	buf.Reset()
+	ctx, cancel := context.WithCancel(context.Background())
+	r.o.Resolver = &stopAtNthLookup{next: answers, cancel: cancel, n: 3}
+	sc := testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+		scope.Target{Host: "c.test", Port: 443},
+	)
+	if _, err := r.Run(ctx, sc, s.emit); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped run ended with %v, want a cancelled run", err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "count=2") {
+		t.Fatalf("the stopped run does not count both refused addresses:\n%s", text)
+	}
+	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("the stopped run offers a line:\n%s", text)
+	}
+	if strings.Contains(text, "this line replaces the one you have") {
+		t.Fatalf("the stopped run says the line replaces the one you have, though no line is shown:\n%s", text)
+	}
+	if !strings.Contains(text, "the scan did not finish") {
+		t.Fatalf("the stopped run does not say the scan did not finish:\n%s", text)
 	}
 }
 
@@ -214,6 +260,37 @@ func TestInternalAllowMemoryIsBounded(t *testing.T) {
 	}
 }
 
+// TestInternalAllowDroppedOrderLosesItsAddressList: when the per-order memory
+// drops its oldest order, it drops that order's address list too, so toldAddrSeq
+// does not grow without bound while told stays fixed.
+func TestInternalAllowDroppedOrderLosesItsAddressList(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	resolver := denyResolver{"a.test": {netip.MustParseAddr("127.0.0.1")}}
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var s sink
+	for i := range maxToldKeys + 1 {
+		sc := testScope(scope.Target{Host: "a.test", Port: 443})
+		sc.ID = fmt.Sprintf("scope-%d", i)
+		if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.mu.Lock()
+	nTold := len(r.told)
+	nAddrSeq := len(r.toldAddrSeq)
+	_, hasOldest := r.toldAddrSeq[orderKey{id: "scope-0", version: 1}]
+	r.mu.Unlock()
+	if nTold != maxToldKeys {
+		t.Fatalf("the memory holds %d keys, want %d", nTold, maxToldKeys)
+	}
+	if nAddrSeq != maxToldKeys {
+		t.Fatalf("the address lists hold %d keys, want %d: a dropped order must lose its address list", nAddrSeq, maxToldKeys)
+	}
+	if hasOldest {
+		t.Fatal("the oldest order's address list is still remembered")
+	}
+}
+
 // TestInternalAllowReoffersAllRefusedAddresses: a later scan that refuses an
 // address offered before, plus a new one, still counts and lists every address
 // refused in that scan, not only the new one.
@@ -280,6 +357,41 @@ func TestInternalAllowMemoryBoundedPerOrder(t *testing.T) {
 	r.mu.Unlock()
 	if nTold != maxToldAddresses {
 		t.Fatalf("the memory holds %d addresses, want %d", nTold, maxToldAddresses)
+	}
+	if hasOldest {
+		t.Fatal("the oldest address is still remembered")
+	}
+	if !hasNewest {
+		t.Fatal("the newest address was dropped")
+	}
+}
+
+// TestInternalAllowMemoryBoundIs1024 pins the per-order bound at 1024: the
+// number is written out (not read from maxToldAddresses) so a change to the
+// bound fails this test instead of silently moving.
+func TestInternalAllowMemoryBoundIs1024(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	const bound = 1024
+	n := bound + 1
+	addrs := make([]netip.Addr, n)
+	for i := range n {
+		addrs[i] = netip.AddrFrom4([4]byte{127, byte(i >> 16), byte(i >> 8), byte(i)})
+	}
+	sc := testScope(scope.Target{Host: "many.test", Port: 443})
+	resolver := denyResolver{"many.test": addrs}
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var s sink
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	key := orderKey{id: sc.ID, version: sc.Version}
+	r.mu.Lock()
+	nTold := len(r.told[key])
+	_, hasOldest := r.told[key][addrs[0]]
+	_, hasNewest := r.told[key][addrs[n-1]]
+	r.mu.Unlock()
+	if nTold != bound {
+		t.Fatalf("the memory holds %d addresses, want %d", nTold, bound)
 	}
 	if hasOldest {
 		t.Fatal("the oldest address is still remembered")

@@ -78,7 +78,9 @@ const maxToldKeys = 256
 // maxToldAddresses bounds the number of refused private addresses the runner
 // remembers for one order and version, so a name that keeps resolving to new
 // addresses does not grow the memory without bound; above it the oldest
-// address is dropped.
+// address is dropped. An order with more refused addresses than this writes
+// its count line at every scan, because the dropped address is never told:
+// that is acceptable, and the bound still keeps the memory fixed.
 const maxToldAddresses = 1024
 
 // New returns a Runner.
