@@ -351,9 +351,9 @@ metadata-only mode, never the entry's content. `GET /status` then shows
 metadata-only mode the log never shows the refused addresses or the line to
 paste: only the count and the one-line hint are shown. When a run refuses
 private addresses because they are not on the list, the log names the setting,
-the number of addresses not scanned, and a corrected line to paste; above 100
-distinct addresses it gives only the number and says the owner changes the line
-on the collector.
+the number of addresses not scanned, and a corrected line to paste; the log
+says this line replaces the one you have. Above 100 distinct addresses it gives
+only the number and says the owner changes the line on the collector.
 
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call

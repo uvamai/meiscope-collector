@@ -72,6 +72,9 @@ func TestInternalAllowLogsOneLinePerRun(t *testing.T) {
 	if !strings.Contains(buf.String(), allowLineAdvice) {
 		t.Fatalf("the summary does not give the advice before the line: %s", buf.String())
 	}
+	if !strings.Contains(buf.String(), "this line replaces the one you have") {
+		t.Fatalf("the summary does not say the line replaces the one you have: %s", buf.String())
+	}
 }
 
 // TestInternalAllowLineLimit: up to 100 distinct refused private addresses are
@@ -152,6 +155,9 @@ func TestInternalAllowLogMaskedInMetadataOnlyMode(t *testing.T) {
 	}
 	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
 		t.Fatalf("the summary shows a line to paste: %s", text)
+	}
+	if strings.Contains(text, "this line replaces the one you have") {
+		t.Fatalf("the summary says the line replaces the one you have, though no line is shown: %s", text)
 	}
 }
 
@@ -294,21 +300,24 @@ func TestInternalAllowCollectsAllAddressesOfAName(t *testing.T) {
 
 // TestDryRunSaysWouldBeRefused: a dry run says "would be refused" for a literal
 // private address the allow list does not cover, and "would probe" for a listed
-// or public address; it connects to nothing either way.
+// or non-private address; it connects to nothing either way. The addresses are
+// loopback (or a private range pointed at loopback), so a broken check never
+// leaves the machine.
 func TestDryRunSaysWouldBeRefused(t *testing.T) {
-	allow, err := probe.ParseInternalAllow("10.1.2.1")
+	useLoopbackPrivateRanges(t)
+	allow, err := probe.ParseInternalAllow("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	deny, err := probe.ParseDeny("203.0.113.6")
+	deny, err := probe.ParseDeny("127.0.0.5")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sc := testScope(
-		scope.Target{Host: "10.1.2.1", Port: 443},        // listed: would probe
-		scope.Target{Host: "10.1.2.2", Port: 443},        // private, unlisted: refused
-		scope.Target{Host: "203.0.113.5", Port: 443},     // public: would probe
-		scope.Target{Host: "203.0.113.6", Port: 443},     // on the deny list: refused
+		scope.Target{Host: "127.0.0.1", Port: 443},       // listed: would probe
+		scope.Target{Host: "127.0.0.2", Port: 443},       // private, unlisted: refused
+		scope.Target{Host: "::1", Port: 443},             // loopback, not private: would probe
+		scope.Target{Host: "127.0.0.5", Port: 443},       // on the deny list: refused
 		scope.Target{Host: "169.254.169.254", Port: 443}, // always refused: refused
 	)
 	sc.Policy.DryRun = true
@@ -323,14 +332,14 @@ func TestDryRunSaysWouldBeRefused(t *testing.T) {
 		t.Fatalf("%d 'would be refused' lines, want 3 (unlisted private, denied, always refused):\n%s", n, text)
 	}
 	if n := strings.Count(text, "dry run: would probe"); n != 2 {
-		t.Fatalf("%d 'would probe' lines, want 2 (listed, public):\n%s", n, text)
+		t.Fatalf("%d 'would probe' lines, want 2 (listed, non-private):\n%s", n, text)
 	}
-	for _, host := range []string{"10.1.2.2", "203.0.113.6", "169.254.169.254"} {
+	for _, host := range []string{"127.0.0.2", "127.0.0.5", "169.254.169.254"} {
 		if !strings.Contains(text, "host="+host) {
 			t.Fatalf("the dry run does not name %s:\n%s", host, text)
 		}
 	}
-	if !strings.Contains(text, "host=10.1.2.1") || !strings.Contains(text, "host=203.0.113.5") {
-		t.Fatalf("the dry run does not name the listed and public addresses:\n%s", text)
+	if !strings.Contains(text, "host=127.0.0.1") || !strings.Contains(text, "host=::1") {
+		t.Fatalf("the dry run does not name the listed and non-private addresses:\n%s", text)
 	}
 }

@@ -204,3 +204,19 @@ func TestStatusShowsInternalAllowUnreadable(t *testing.T) {
 		t.Fatalf("/status does not say the allow line is unreadable: %s", rec.Body.String())
 	}
 }
+
+// TestStatusShowsInternalAllowMissing: GET /status answers with
+// "internal_allow": "missing" when MEISCOPE_INTERNAL_ALLOW is not set.
+func TestStatusShowsInternalAllowMissing(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(&logBuffer{}, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rt.handler(platform.HealthHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	if !strings.Contains(rec.Body.String(), `"internal_allow": "missing"`) {
+		t.Fatalf("/status does not say the allow line is missing: %s", rec.Body.String())
+	}
+}

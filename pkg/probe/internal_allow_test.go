@@ -77,6 +77,19 @@ func TestInternalAllowErrorHidesTheEntry(t *testing.T) {
 	}
 }
 
+// TestInternalAllowWrongPrefixErrorText: a prefix wider than the address can
+// hold is reported with the exact text naming the entry and the reason, so a
+// change to that text is caught.
+func TestInternalAllowWrongPrefixErrorText(t *testing.T) {
+	_, err := ParseInternalAllow("10.0.0.0/99")
+	if err == nil {
+		t.Fatal("accepted 10.0.0.0/99")
+	}
+	if want := "the internal allow line is not valid: entry 1 is not a CIDR block"; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}
+
 // TestInternalAllowRefusesPrivateAddressBeforeDial: a name that resolves to a
 // private address not on the allow list is refused before the wait for the rate
 // and before any connection, with the new error. The rate hook (Pace) must not
@@ -162,8 +175,8 @@ func TestInternalAllowChecksEveryResolvedAddress(t *testing.T) {
 	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
 	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
 	for name, answers := range map[string][]netip.Addr{
-		"second.test": {netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("127.0.0.2")},
-		"first.test":  {netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("192.0.2.1")},
+		"second.test": {netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.2")},
+		"first.test":  {netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("::1")},
 	} {
 		pr := New(Options{
 			Roots:    p.roots,

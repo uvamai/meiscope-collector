@@ -101,8 +101,8 @@ func (r *stopAtSecondLookup) LookupNetIP(ctx context.Context, network, host stri
 
 // TestInternalAllowUnfinishedScanOffersNoLine: a run that stops after its first
 // refused target offers no line and says the scan did not finish; a later full
-// scan offers the line with every refused address, because the stopped run told
-// none of them.
+// scan of the SAME runner still offers the line for that target, because the
+// stopped run told none of its addresses.
 func TestInternalAllowUnfinishedScanOffersNoLine(t *testing.T) {
 	useLoopbackPrivateRanges(t)
 	sc := testScope(
@@ -133,14 +133,17 @@ func TestInternalAllowUnfinishedScanOffersNoLine(t *testing.T) {
 		t.Fatalf("the stopped run does not count the one refused address:\n%s", text)
 	}
 
-	// A later full run offers the line with all three addresses.
+	// A later full run of the same runner that refuses only a.test still offers
+	// the line with a.test: the stopped run told none of its addresses. (If a
+	// stopped run marked its addresses as told, this run would offer nothing.)
 	buf.Reset()
-	r = New(Options{Resolver: answers, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	r.o.Resolver = answers
+	sc = testScope(scope.Target{Host: "a.test", Port: 443})
 	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='127.0.0.1,127.0.0.2,127.0.0.3'") {
-		t.Fatalf("the full run does not offer the line with all three addresses:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='127.0.0.1'") {
+		t.Fatalf("the full run does not offer the line with a.test:\n%s", buf.String())
 	}
 }
 
@@ -208,5 +211,98 @@ func TestInternalAllowMemoryIsBounded(t *testing.T) {
 	}
 	if !hasNewest {
 		t.Fatal("the newest key was dropped")
+	}
+}
+
+// TestInternalAllowReoffersAllRefusedAddresses: a later scan that refuses an
+// address offered before, plus a new one, still counts and lists every address
+// refused in that scan, not only the new one.
+func TestInternalAllowReoffersAllRefusedAddresses(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	resolver := denyResolver{
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
+		"c.test": {netip.MustParseAddr("127.0.0.3")},
+	}
+	var buf bytes.Buffer
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	var s sink
+	// The first scan refuses a and b and offers the line with both.
+	sc := testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+	)
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	// The second scan refuses a, b and c: the message counts all three and the
+	// line holds all three, not only c.
+	buf.Reset()
+	sc = testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+		scope.Target{Host: "c.test", Port: 443},
+	)
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "count=3") {
+		t.Fatalf("the second message does not count all three refused addresses:\n%s", text)
+	}
+	if !strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='127.0.0.1,127.0.0.2,127.0.0.3'") {
+		t.Fatalf("the second message does not hold all three addresses:\n%s", text)
+	}
+}
+
+// TestInternalAllowMemoryBoundedPerOrder: the memory of which addresses were
+// offered keeps at most maxToldAddresses addresses per order and version,
+// dropping the oldest.
+func TestInternalAllowMemoryBoundedPerOrder(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	n := maxToldAddresses + 1
+	addrs := make([]netip.Addr, n)
+	for i := range n {
+		addrs[i] = netip.AddrFrom4([4]byte{127, byte(i >> 16), byte(i >> 8), byte(i)})
+	}
+	sc := testScope(scope.Target{Host: "many.test", Port: 443})
+	resolver := denyResolver{"many.test": addrs}
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var s sink
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	key := orderKey{id: sc.ID, version: sc.Version}
+	r.mu.Lock()
+	nTold := len(r.told[key])
+	_, hasOldest := r.told[key][addrs[0]]
+	_, hasNewest := r.told[key][addrs[n-1]]
+	r.mu.Unlock()
+	if nTold != maxToldAddresses {
+		t.Fatalf("the memory holds %d addresses, want %d", nTold, maxToldAddresses)
+	}
+	if hasOldest {
+		t.Fatal("the oldest address is still remembered")
+	}
+	if !hasNewest {
+		t.Fatal("the newest address was dropped")
+	}
+}
+
+// TestTouchToldMakesAnOrderNewest: telling an order again moves it to the
+// newest end of the order, so the bound drops some other, older order first.
+func TestTouchToldMakesAnOrderNewest(t *testing.T) {
+	r := New(Options{})
+	a := orderKey{id: "a", version: 1}
+	b := orderKey{id: "b", version: 1}
+	r.mu.Lock()
+	r.touchTold(a)
+	r.touchTold(b)
+	r.touchTold(a) // a told again: it must move to the newest end
+	got := append([]orderKey(nil), r.toldSeq...)
+	r.mu.Unlock()
+	want := []orderKey{b, a}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("toldSeq = %v, want %v: telling an order again must make it the newest", got, want)
 	}
 }

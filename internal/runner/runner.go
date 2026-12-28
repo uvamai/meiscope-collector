@@ -56,9 +56,12 @@ type Runner struct {
 	// which a corrected allow line has already been offered, so a later scan
 	// offers a line only when a new address is refused. toldSeq is the order in
 	// which keys were last offered, oldest first: above maxToldKeys the oldest
-	// key is dropped.
-	told    map[orderKey]map[netip.Addr]struct{}
-	toldSeq []orderKey
+	// key is dropped. toldAddrSeq is the order in which the addresses of a key
+	// were offered, oldest first: above maxToldAddresses the oldest address is
+	// dropped.
+	told        map[orderKey]map[netip.Addr]struct{}
+	toldSeq     []orderKey
+	toldAddrSeq map[orderKey][]netip.Addr
 }
 
 // orderKey is one order and version, the key of the told memory.
@@ -72,6 +75,12 @@ type orderKey struct {
 // without bound.
 const maxToldKeys = 256
 
+// maxToldAddresses bounds the number of refused private addresses the runner
+// remembers for one order and version, so a name that keeps resolving to new
+// addresses does not grow the memory without bound; above it the oldest
+// address is dropped.
+const maxToldAddresses = 1024
+
 // New returns a Runner.
 func New(o Options) *Runner {
 	if o.Clock == nil {
@@ -83,7 +92,7 @@ func New(o Options) *Runner {
 	if o.Workers < 1 {
 		o.Workers = DefaultWorkers
 	}
-	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}}
+	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}, toldAddrSeq: map[orderKey][]netip.Addr{}}
 }
 
 // Pause stops all scanning until Resume: it cancels every run in progress
@@ -400,6 +409,11 @@ const maxAllowLineAddresses = 100
 // this hint.
 const allowLineAdvice = "these addresses come from an order by Meiscope; allow only those you know"
 
+// allowLineReplaces is the phrase that goes with the offered line, saying it
+// replaces the operator's own line. It is logged only beside a line, so a
+// metadata-only log, which hides the line, never shows it.
+const allowLineReplaces = "this line replaces the one you have"
+
 // logInternalAllow writes one line about the private addresses the internal
 // allow list refused during a run: the count, and a line the operator can paste
 // to extend the list. It remembers which addresses it has offered (per order
@@ -412,49 +426,55 @@ func (r *Runner) logInternalAllow(ctx context.Context, sc *scope.Scope, refused 
 		return
 	}
 	key := orderKey{id: sc.ID, version: sc.Version}
+	// "Not told yet" decides only whether to write: the count, the limit and
+	// the line are taken from every address refused in this scan, so a later
+	// scan that refuses an address offered before still lists it again instead
+	// of dropping it from the line.
 	r.mu.Lock()
-	untold := make([]netip.Addr, 0, len(refused))
+	untold := 0
 	for a := range refused {
 		if _, ok := r.told[key][a]; !ok {
-			untold = append(untold, a)
+			untold++
 		}
 	}
 	r.mu.Unlock()
-	if len(untold) == 0 {
+	if untold == 0 {
 		return
 	}
 	if !finished {
+		// A scan that does not finish writes this count line at every scan on
+		// purpose: it offers no line and tells none of its addresses, so the
+		// next scan must say again what is still not scanned.
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", len(untold),
+			"scope", sc.ID, "version", sc.Version, "count", len(refused),
 			"advice", "the scan did not finish, so no corrected line is offered")
 		return
 	}
+	all := make([]netip.Addr, 0, len(refused))
+	for a := range refused {
+		all = append(all, a)
+	}
+	slices.SortFunc(all, func(x, y netip.Addr) int { return x.Compare(y) })
 	r.mu.Lock()
-	if r.told[key] == nil {
-		r.told[key] = map[netip.Addr]struct{}{}
-	}
-	for _, a := range untold {
-		r.told[key][a] = struct{}{}
-	}
-	r.touchTold(key)
+	r.markTold(key, all)
 	r.mu.Unlock()
-	slices.SortFunc(untold, func(x, y netip.Addr) int { return x.Compare(y) })
 	switch {
 	case r.o.InternalAllowUnreadable:
 		// The present line could not be read, so a corrected line would replace
 		// entries the operator may still want: offer none, and say why.
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", len(untold),
+			"scope", sc.ID, "version", sc.Version, "count", len(all),
 			"advice", "the internal allow line is not valid, so no corrected line is offered; fix it and restart the service")
-	case len(untold) > maxAllowLineAddresses:
+	case len(all) > maxAllowLineAddresses:
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", len(untold),
+			"scope", sc.ID, "version", sc.Version, "count", len(all),
 			"advice", "the owner changes MEISCOPE_INTERNAL_ALLOW on the collector")
 	default:
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", len(untold),
+			"scope", sc.ID, "version", sc.Version, "count", len(all),
 			"advice", allowLineAdvice,
-			"line", r.allowLine(untold))
+			"line", r.allowLine(all),
+			"replaces", allowLineReplaces)
 	}
 }
 
@@ -472,7 +492,30 @@ func (r *Runner) touchTold(key orderKey) {
 		oldest := r.toldSeq[0]
 		r.toldSeq = r.toldSeq[1:]
 		delete(r.told, oldest)
+		delete(r.toldAddrSeq, oldest)
 	}
+}
+
+// markTold records that the addresses were offered for key: each address not
+// yet told is added to told, in order, and above maxToldAddresses the oldest
+// address is dropped. It then records that key was offered now. r.mu is held.
+func (r *Runner) markTold(key orderKey, addrs []netip.Addr) {
+	if r.told[key] == nil {
+		r.told[key] = map[netip.Addr]struct{}{}
+	}
+	for _, a := range addrs {
+		if _, ok := r.told[key][a]; ok {
+			continue
+		}
+		r.told[key][a] = struct{}{}
+		r.toldAddrSeq[key] = append(r.toldAddrSeq[key], a)
+		for len(r.toldAddrSeq[key]) > maxToldAddresses {
+			oldest := r.toldAddrSeq[key][0]
+			r.toldAddrSeq[key] = r.toldAddrSeq[key][1:]
+			delete(r.told[key], oldest)
+		}
+	}
+	r.touchTold(key)
 }
 
 // allowLine is the ready assignment the operator may paste: the entries already
