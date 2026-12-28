@@ -45,13 +45,20 @@ func setUp(t *testing.T, env map[string]string, stdin io.Reader, args ...string)
 // privacyRun runs "privacy" with args, as setUp.
 func privacyRun(t *testing.T, env map[string]string, stdin io.Reader, args ...string) (stdout string, err error) {
 	t.Helper()
+	stdout, _, err = privacyRunBoth(t, env, stdin, args...)
+	return stdout, err
+}
+
+// privacyRunBoth is privacyRun with what the command wrote to standard error.
+func privacyRunBoth(t *testing.T, env map[string]string, stdin io.Reader, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
 	if stdin == nil {
 		stdin = mustNotRead{t}
 	}
 	var out, errb bytes.Buffer
 	err = privacyCmd(context.Background(), args, stdin, &out, &errb, envOf(env))
 	noSecret(t, env[envStateDir], out.String()+errb.String(), err)
-	return out.String(), err
+	return out.String(), errb.String(), err
 }
 
 // keyText finds a key, and the beginning of one.

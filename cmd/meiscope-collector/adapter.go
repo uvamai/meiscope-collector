@@ -491,7 +491,7 @@ func bufferOwner(store *identity.Store) string {
 	if store == nil {
 		return ""
 	}
-	return store.CoreURL() + "\n" + store.CollectorID()
+	return plainURL(store.CoreURL()) + "\n" + store.CollectorID()
 }
 
 // openBuffer opens the buffer of o with the key that the credentials have for it.
