@@ -42,6 +42,11 @@ type Renewer struct {
 	Log    *slog.Logger
 	// Backoff is the wait between failures (RenewBackoff when zero).
 	Backoff retry.Policy
+	// SaveFirst is for a system where a power loss within seconds can take a
+	// new file back (fsutil.NamesCanBeLost). A renewed certificate is then saved
+	// beside the present one and used UseAfter later: the core ends the old one
+	// when the new one is first used, and until then nothing is lost.
+	SaveFirst bool
 	// Jitter randomises a back-off wait (default: uniform in [d/2, d]).
 	Jitter func(time.Duration) time.Duration
 
@@ -54,6 +59,8 @@ type Renewer struct {
 	// Only Step uses these: the leftovers of a crash are gone, and the reserve
 	// file could not be written.
 	tidied, noReserve bool
+
+	saved savedRenewal // only Step and Settle use it
 }
 
 func (r *Renewer) policy() retry.Policy {
@@ -82,6 +89,12 @@ func defaultJitter(d time.Duration) time.Duration {
 // failed renewal, or ErrExpired once the certificate has expired.
 func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 	r.ensureReserve(ctx)
+	if wait, busy := r.followSaved(ctx); busy {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return r.untilReserve(wait), nil
+	}
 	now := r.Clock.Now()
 	notAfter := r.Store.NotAfter()
 	if !now.Before(notAfter) {
@@ -96,6 +109,10 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 		return r.untilReserve(at.Sub(now)), nil
 	}
 	err := r.renew(ctx)
+	if err == nil && r.SaveFirst {
+		wait, _ := r.followSaved(ctx)
+		return r.untilReserve(max(wait, time.Second)), nil // never spin
+	}
 	if err == nil {
 		r.mu.Lock()
 		r.failures, r.lastErr, r.lastRenewed = 0, "", now
@@ -155,16 +172,30 @@ func (r *Renewer) renew(ctx context.Context) error {
 	}
 	// The reserve gives a renewal room on a full disk: it is freed before the
 	// identity is replaced and written again after, whether that worked or not.
-	reserve := filepath.Join(r.Store.Dir(), RenewalReserveFile)
-	if err := fsutil.RemoveReserve(fsutil.OS{}, reserve); err != nil {
-		r.log().WarnContext(ctx, "renewal: could not remove the reserve file to free space", "error", err)
+	keep := r.Store.Replace
+	if r.SaveFirst {
+		keep = r.Store.SaveRenewal
 	}
-	err = r.Store.Replace(key, cred)
-	r.ensureReserve(ctx)
-	if err != nil {
+	if err := r.withRoom(ctx, func() error { return keep(key, cred) }); err != nil {
+		r.saved = savedRenewal{} // the file may be there all the same: look
 		return fmt.Errorf("keep the renewed certificate: %w", err)
 	}
+	if r.SaveFirst {
+		now := r.Clock.Now()
+		r.saved = savedRenewal{stage: stageSaved, since: now, leaf: leafOf(cred)}
+		r.log().InfoContext(ctx, "renewed collector certificate saved; it is used when it is surely on the disk", "use_in", UseAfter.String())
+	}
 	return nil
+}
+
+// withRoom frees the reserve file, runs do, and writes the file again.
+func (r *Renewer) withRoom(ctx context.Context, do func() error) error {
+	if err := fsutil.RemoveReserve(fsutil.OS{}, filepath.Join(r.Store.Dir(), RenewalReserveFile)); err != nil {
+		r.log().WarnContext(ctx, "renewal: could not remove the reserve file to free space", "error", err)
+	}
+	err := do()
+	r.ensureReserve(ctx)
+	return err
 }
 
 // ensureReserve writes the renewal reserve file when it is missing or has the

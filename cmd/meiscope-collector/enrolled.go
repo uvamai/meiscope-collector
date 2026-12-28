@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/ct"
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
@@ -187,10 +188,12 @@ type enrolledDeps struct {
 	base  *http.Transport
 	ct    ctDeps // its clk is replaced by clk
 	creds credentialSource
+	// saveFirst is enrol.Renewer.SaveFirst.
+	saveFirst bool
 }
 
 func defaultEnrolledDeps() enrolledDeps {
-	return enrolledDeps{clk: clock.System{}, ct: defaultCTDeps(), creds: defaultCredentialSource}
+	return enrolledDeps{clk: clock.System{}, ct: defaultCTDeps(), creds: defaultCredentialSource, saveFirst: fsutil.NamesCanBeLost}
 }
 
 // enrolledRuntime is a collector enrolled with "meiscope-collector enrol":
@@ -301,7 +304,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt = &enrolledRuntime{
 		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
-		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log},
+		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log, SaveFirst: deps.saveFirst},
 		readMode: func(ctx context.Context) (privacy.Policy, error) { return modeToCollect(ctx, getenv, true) },
 	}
 	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
@@ -379,6 +382,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	rt.log.InfoContext(ctx, "enrolled collector running", "collector_id", rt.store.CollectorID(), "core_url", platform.RedactURL(rt.store.CoreURL()),
 		"certificate_not_after", rt.store.NotAfter(), "renew_at", rt.store.RenewAt(),
 		"scope_refresh", rt.refresh.String(), "ct_interval", ctInterval)
+	rt.renewer.Settle(ctx) // before anything calls the core
 	if !rt.clk.Now().Before(rt.store.NotAfter()) {
 		_, _ = rt.renewer.Step(ctx) // logs and records the expiry; calls nothing
 		rt.expire()
