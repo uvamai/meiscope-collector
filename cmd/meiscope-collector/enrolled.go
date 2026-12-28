@@ -229,7 +229,7 @@ type enrolledRuntime struct {
 	refused    bool
 	ctStop     context.CancelFunc // cancels the CT poll in progress; nil when none
 	ctLast     time.Time
-	ctErr      string
+	ctErr      error
 }
 
 // newEnrolledRuntime loads the identity in the state directory and checks
@@ -304,10 +304,11 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt = &enrolledRuntime{
 		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
-		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log, SaveFirst: deps.saveFirst},
+		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log, SaveFirst: deps.saveFirst, ErrorText: func(err error) string { return rt.shown.text(err) }},
 		readMode: func(ctx context.Context) (privacy.Policy, error) { return modeToCollect(ctx, getenv, true) },
 	}
 	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
+	rt.scopes.ErrorText = rt.renewer.ErrorText
 	// The probe schedule runs exactly the scopes the set holds now and
 	// verifies each again against the pinned keys, read on every tick (a
 	// renewal may rotate them). Nothing runs once the collector certificate
@@ -543,10 +544,7 @@ func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 	if rt.refused {
 		return nil
 	}
-	rt.ctLast, rt.ctErr = rt.clk.Now(), ""
-	if err != nil {
-		rt.ctErr = err.Error()
-	}
+	rt.ctLast, rt.ctErr = rt.clk.Now(), err
 	return err
 }
 
@@ -561,8 +559,9 @@ func (rt *enrolledRuntime) idle() {
 type enrolledStatus struct {
 	Enrolled bool `json:"enrolled"`
 	// Blocked is why nothing is scanned or polled: blockedByLock,
-	// blockedByMode, or empty.
+	// blockedByMode, blockedByDeny, or empty.
 	Blocked     string           `json:"blocked,omitempty"`
+	Privacy     privacyStatus    `json:"privacy"`
 	CollectorID string           `json:"collector_id"`
 	CoreURL     string           `json:"core_url"`
 	Certificate certificateState `json:"certificate"`
@@ -576,6 +575,26 @@ const blockedByLock = "state_directory_locked"
 
 // blockedByMode: the mode does not allow it (loadMode). The log has the cause.
 const blockedByMode = "privacy_mode"
+
+// privacyStatus says in which form observations are sent. KeyID and Dropped are
+// there in metadata-only mode only.
+type privacyStatus struct {
+	Mode  string `json:"mode"` // full, metadata_only or unknown
+	KeyID string `json:"key_id,omitempty"`
+	// Dropped counts, by reason, the observations since the start that had no
+	// form without names.
+	Dropped map[privacy.Reason]int64 `json:"dropped,omitempty"`
+}
+
+func statusOf(p privacy.Policy) privacyStatus {
+	switch {
+	case !p.Valid():
+		return privacyStatus{Mode: "unknown"}
+	case p.KeyID() == "":
+		return privacyStatus{Mode: modeFull}
+	}
+	return privacyStatus{Mode: modeMetadataOnly, KeyID: p.KeyID(), Dropped: privacy.DroppedTotals()}
+}
 
 // blockedByDeny: the internal deny line cannot be read. Scanning is refused as
 // a whole; the certificate is still renewed and scopes are still fetched.
@@ -643,7 +662,8 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	case rt.denyErr != nil:
 		st.Blocked = blockedByDeny
 	}
-	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
+	st.Privacy = statusOf(rt.policy)
+	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}
 	if rt.ctPoll != nil {
 		st.CT.Interval = rt.ctEvery.String()
 	}

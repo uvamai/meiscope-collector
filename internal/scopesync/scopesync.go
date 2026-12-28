@@ -58,6 +58,10 @@ func KeyringFrom(keys []identity.ScopeSigningKey) (scope.Keyring, error) {
 
 // Set is the current set of verified scopes.
 type Set struct {
+	// ErrorText is the text of an error in Status (default: its own). It is set
+	// before the first use.
+	ErrorText func(error) string
+
 	fetch   Fetcher
 	keys    func() (scope.Keyring, error)
 	tracker *scope.Tracker
@@ -68,7 +72,7 @@ type Set struct {
 	held      map[string]entry // scope id -> last accepted version
 	lastFetch time.Time        // last successful fetch
 	lastTry   time.Time
-	lastErr   string
+	lastErr   error
 	lastClass string // errorClass of lastErr
 	refused   int    // entries refused by the last successful fetch
 	failures  int    // consecutive failed fetches
@@ -112,7 +116,7 @@ func (s *Set) Refresh(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	prevClass := s.lastClass
-	s.lastTry, s.lastErr, s.lastClass = now, err.Error(), errorClass(err)
+	s.lastTry, s.lastErr, s.lastClass = now, err, errorClass(err)
 	s.failures++
 	n := len(s.held)
 	level := slog.LevelError
@@ -200,7 +204,7 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 	}
 	s.mu.Lock()
 	prev := s.held
-	s.held, s.lastFetch, s.lastTry, s.lastErr, s.lastClass, s.refused, s.failures, s.dropped = next, now, now, "", "", refused, 0, false
+	s.held, s.lastFetch, s.lastTry, s.lastErr, s.lastClass, s.refused, s.failures, s.dropped = next, now, now, nil, "", refused, 0, false
 	s.mu.Unlock()
 	for id, e := range next {
 		if p, ok := prev[id]; !ok {
@@ -303,10 +307,18 @@ func (s *Set) Status() Status {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Status{
+	st := Status{
 		Count: len(ids), IDs: ids, LastFetch: s.lastFetch, LastTry: s.lastTry,
-		LastError: s.lastErr, Refused: s.refused, Stopped: s.stopped,
+		Refused: s.refused, Stopped: s.stopped,
 	}
+	switch {
+	case s.lastErr == nil:
+	case s.ErrorText != nil:
+		st.LastError = s.ErrorText(s.lastErr)
+	default:
+		st.LastError = s.lastErr.Error()
+	}
+	return st
 }
 
 // Wait returns how long to wait before the next refresh: every after a

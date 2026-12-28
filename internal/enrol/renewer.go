@@ -40,6 +40,8 @@ type Renewer struct {
 	Client *Client // its HTTP client presents Store's certificate
 	Clock  clock.Clock
 	Log    *slog.Logger
+	// ErrorText is the text of an error in Status (default: its own).
+	ErrorText func(error) string
 	// Backoff is the wait between failures (RenewBackoff when zero).
 	Backoff retry.Policy
 	// SaveFirst is for a system where a power loss within seconds can take a
@@ -52,7 +54,7 @@ type Renewer struct {
 
 	mu          sync.Mutex
 	failures    int
-	lastErr     string
+	lastErr     error
 	lastRenewed time.Time
 	expired     bool
 
@@ -115,7 +117,7 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 	}
 	if err == nil {
 		r.mu.Lock()
-		r.failures, r.lastErr, r.lastRenewed = 0, "", now
+		r.failures, r.lastErr, r.lastRenewed = 0, nil, now
 		r.mu.Unlock()
 		r.log().InfoContext(ctx, "collector certificate renewed",
 			"collector_id", r.Store.CollectorID(), "not_after", r.Store.NotAfter(), "renew_at", r.Store.RenewAt())
@@ -129,7 +131,7 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 	r.mu.Lock()
 	r.failures++
 	n := r.failures
-	r.lastErr = err.Error()
+	r.lastErr = err
 	r.mu.Unlock()
 	jitter := r.Jitter
 	if jitter == nil {
@@ -285,5 +287,13 @@ type RenewalStatus struct {
 func (r *Renewer) Status() RenewalStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return RenewalStatus{LastRenewed: r.lastRenewed, Failures: r.failures, LastError: r.lastErr, Expired: r.expired}
+	st := RenewalStatus{LastRenewed: r.lastRenewed, Failures: r.failures, Expired: r.expired}
+	switch {
+	case r.lastErr == nil:
+	case r.ErrorText != nil:
+		st.LastError = r.ErrorText(r.lastErr)
+	default:
+		st.LastError = r.lastErr.Error()
+	}
+	return st
 }

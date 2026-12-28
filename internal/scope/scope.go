@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -238,14 +239,16 @@ func (sc *Scope) validate() error {
 	if len(sc.Targets) > MaxTargets {
 		return bad("more than %d targets", MaxTargets)
 	}
-	ipTargets := map[netip.Addr]bool{}
-	seen := map[Target]bool{}
+	ipTargets := map[netip.Addr]int{} // the number of the first target with it
+	seen := map[Target]int{}
 	for i := range sc.Targets {
 		t := &sc.Targets[i]
 		h := strings.ToLower(strings.TrimSpace(t.Host))
 		if a, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
 			h = a.Unmap().String()
-			ipTargets[a.Unmap()] = true
+			if _, ok := ipTargets[a.Unmap()]; !ok {
+				ipTargets[a.Unmap()] = i
+			}
 		} else {
 			if !validName(h) {
 				return bad("target %d: host %q is not a single DNS name or IP address", i, t.Host)
@@ -262,28 +265,32 @@ func (sc *Scope) validate() error {
 			return bad("target %d: unknown protocol %q", i, t.Protocol)
 		}
 		k := Target{Host: t.Host, Port: t.Port}
-		if seen[k] {
-			return bad("target %s:%d is listed twice", t.Host, t.Port)
+		if first, ok := seen[k]; ok {
+			return bad("target %d: %s:%d is listed twice, first as target %d", i, t.Host, t.Port, first)
 		}
-		seen[k] = true
+		seen[k] = i
 	}
-	for ip, names := range sc.NamesByIP {
+	// In a fixed order, so that a scope with two mistakes is always refused for
+	// the same one. A key that names no target has only its place in that order.
+	for i, ip := range slices.Sorted(maps.Keys(sc.NamesByIP)) {
+		names := sc.NamesByIP[ip]
 		a, err := netip.ParseAddr(ip)
 		if err != nil {
-			return bad("names_by_ip key %q is not an IP address", ip)
+			return bad("names_by_ip key %d in sorted order: %q is not an IP address", i, ip)
 		}
-		if !ipTargets[a.Unmap()] {
-			return bad("names_by_ip address %s is not a listed target", a)
+		target, ok := ipTargets[a.Unmap()]
+		if !ok {
+			return bad("names_by_ip key %d in sorted order: address %s is not a listed target", i, a)
 		}
 		if len(names) == 0 || len(names) > MaxNamesPerIP {
-			return bad("names_by_ip %s: 1..%d names", a, MaxNamesPerIP)
+			return bad("names_by_ip of target %d (%s): 1..%d names", target, a, MaxNamesPerIP)
 		}
-		for _, n := range names {
-			if !validName(n) {
-				return bad("names_by_ip %s: invalid name %q (wildcards and IP literals are refused)", a, n)
+		for n, name := range names {
+			if !validName(name) {
+				return bad("names_by_ip of target %d (%s): name %d: %q is invalid (wildcards and IP literals are refused)", target, a, n, name)
 			}
-			if len(domains) > 0 && !underDomains(strings.ToLower(n), domains) {
-				return bad("names_by_ip %s: %q is outside the scope's domains", a, n)
+			if len(domains) > 0 && !underDomains(strings.ToLower(name), domains) {
+				return bad("names_by_ip of target %d (%s): name %d: %q is outside the scope's domains", target, a, n, name)
 			}
 		}
 	}

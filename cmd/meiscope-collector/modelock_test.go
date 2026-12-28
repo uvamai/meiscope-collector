@@ -262,7 +262,7 @@ func TestCollectingCommandsAndTheStateDirectory(t *testing.T) {
 	}
 	for _, dir := range unreadable {
 		for name, cmd := range collecting(t, dir, func() { t.Error("a command works although nobody can tell the setup") }) {
-			if err := cmd(context.Background()); err == nil || !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "could not be read") {
+			if err := cmd(context.Background()); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "the state directory could not be read") {
 				t.Errorf("%s with %q: %v", name, dir, err)
 			}
 		}

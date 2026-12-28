@@ -3,6 +3,7 @@ package ct
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 )
 
@@ -88,6 +89,16 @@ func ComputeCoverage(domain string, found []Found, baseline []CrtShEntry) Covera
 	sort.Strings(cov.MissingCerts)
 	sort.Strings(cov.MissingNames)
 	return cov
+}
+
+// Show returns c with every name as show gives it. Serial numbers stay.
+func (c Coverage) Show(show func(name string) string) Coverage {
+	c.Domain = show(c.Domain)
+	c.MissingNames = slices.Clone(c.MissingNames)
+	for i, n := range c.MissingNames {
+		c.MissingNames[i] = show(n)
+	}
+	return c
 }
 
 // Write prints a human-readable report.

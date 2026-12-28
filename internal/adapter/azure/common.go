@@ -95,14 +95,14 @@ func (b *base) finish(cfg adapter.Config, obs []submit.Observation, st map[strin
 				why = "; for " + adapter.EnvLocalStoreV1 + ": " + adapter.LocalStoreAdvice
 			}
 			b.env.Log.Warn(b.desc.Name+" observations were not sent because a feature switch is off, and the cursor was not advanced"+why,
-				"instance", cfg.Name, "switches", strings.Join(off, ","), StatSkippedFeatureDisabled, st[StatSkippedFeatureDisabled])
+				"instance", cfg.Name, "instance_number", cfg.Number, "switches", strings.Join(off, ","), StatSkippedFeatureDisabled, st[StatSkippedFeatureDisabled])
 		}
 		keys := make([]string, 0, len(st))
 		for k := range st {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		args := []any{"instance", cfg.Name, "observations", len(out)}
+		args := []any{"instance", cfg.Name, "instance_number", cfg.Number, "observations", len(out)}
 		for _, k := range keys {
 			args = append(args, k, st[k])
 		}

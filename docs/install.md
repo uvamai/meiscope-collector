@@ -469,6 +469,7 @@ $ journalctl -u meiscope-collector
 $ curl -s http://127.0.0.1:8090/status
 {
   "enrolled": true,
+  "privacy": { "mode": "full" },
   "collector_id": "0b7f3c52-…",
   "core_url": "https://core.example",
   "certificate": {
@@ -481,6 +482,11 @@ $ curl -s http://127.0.0.1:8090/status
   "ct": { "enabled": true, "interval": "1h0m0s", "last_poll": "…" }
 }
 ```
+
+`privacy.mode` is `full`: observations are sent with their host names. It is
+`unknown` while the service does not know the mode, and nothing is sent then.
+The value `metadata_only`, with `key_id` and `dropped` (how many observations
+were left out, by reason), belongs to a mode that this version does not offer.
 
 `blocked` is there only while nothing is scanned or polled because of the setup
 of this host. `state_directory_locked` means that the service does not have the
@@ -527,7 +533,7 @@ run one anyway, do not point its `MEISCOPE_CT_STATE_FILE` at the service's
 
 On a packaged install only root and the service's user can read the state
 directory. A standalone `adapter run` or `ct-poll` started as any other
-user stops with "state directory …: the identity could not be read"; it does
+user stops with "the state directory could not be read"; it does
 not submit, and a dry run stops too. Being able to read the directory is not enough either: the
 identity is loaded only when its files belong to the user running the
 command or to root. Until the service has first started, the files written

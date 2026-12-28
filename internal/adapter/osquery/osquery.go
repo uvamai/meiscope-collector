@@ -191,7 +191,7 @@ func (a *Adapter) result(mode string, cfg adapter.Config, obs []submit.Observati
 	}
 	a.logStats(mode, st)
 	if a.env.Log != nil {
-		a.env.Log.Info("osquery sync", "instance", cfg.Name, "mode", mode, "observations", len(out),
+		a.env.Log.Info("osquery sync", "instance", cfg.Name, "instance_number", cfg.Number, "mode", mode, "observations", len(out),
 			StatSkippedOversize, st[StatSkippedOversize], StatSkippedExcluded, st[StatSkippedExcluded],
 			StatSkippedLimit, st[StatSkippedLimit], StatSkippedFeatureDisabled, st[StatSkippedFeatureDisabled])
 	}
