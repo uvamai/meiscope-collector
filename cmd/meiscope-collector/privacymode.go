@@ -116,15 +116,22 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 // orKeyLost is the way on for a collector whose key nobody has any more.
 const orKeyLost = ", or, if it is lost for good, run \"meiscope-collector privacy rotate --key-lost\": every host then gets a new name"
 
-// rotationBegun reports whether "privacy rotate" ended between its steps: the key
-// of the mark, markID, is the previous one already, and another is stored.
+// rotationBegun reports whether "privacy rotate" has to run again: it ended between
+// its steps, or it ran without the settings of the service and has not changed the
+// key in the file that they name. A place that cannot be read is told by whoever
+// needs it.
 func rotationBegun(getenv func(string) string, markID string) bool {
-	src, ok, err := fileSource(getenv)
-	if err != nil || !ok {
+	src, elsewhere, err := credentialFiles(getenv)
+	if err != nil {
 		return false
 	}
-	p, err := placeOf(src)
-	return err == nil && p.begun(markID)
+	used, _ := placeOf(src)
+	if !elsewhere {
+		return used.begun(markID)
+	}
+	other, _ := placeOf(defaultFiles(getenv))
+	return used.begun(markID) || other.begun(markID) ||
+		used.key.Valid() && carriedOn([]*place{&used, &other}, markID) != nil
 }
 
 // errSetupNotFinished names the state in which the hostname key is there and the
@@ -133,9 +140,9 @@ var errSetupNotFinished = plain("the setup of metadata-only mode was begun and n
 
 // keyWithoutMark is asked when there is no mark. It returns errSetupNotFinished
 // when the hostname key is there all the same: "privacy init" ended between its
-// two steps or "privacy disable" between its own, or the host was enrolled again. Somebody has asked for the mode
-// then, so host names are not sent. A credential file that is there and cannot be
-// read may hold the key, and is an error too.
+// two steps or "privacy disable" between its own, or the host was enrolled again.
+// Somebody has asked for the mode then, so host names are not sent. A credential
+// file that is there and cannot be read may hold the key, and is an error too.
 //
 // The state directory is always looked at, also when settings name another place:
 // a command that a person runs does not see the settings of the service, and
@@ -193,7 +200,7 @@ func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, 
 	}
 	key, err := privacy.ParseKey(text.Reveal())
 	if err != nil {
-		return privacy.Key{}, fmt.Errorf("credential %s: %w; nothing is collected or sent", credential.RefHostnameKey, err)
+		return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent", err)
 	}
 	return key, nil
 }

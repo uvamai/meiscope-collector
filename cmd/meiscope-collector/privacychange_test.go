@@ -16,6 +16,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
@@ -103,6 +104,7 @@ func TestTheModeEndsOnlyWithDisable(t *testing.T) {
 	pairs := map[string]storedKeys{
 		"no file": noFile, "no key": {}, "the key": {key: a.Text()}, "both": {key: a.Text(), previous: b.Text()},
 		"previous only": {previous: b.Text()}, "another": {key: c.Text()}, "damaged": {key: "x", previous: b.Text()},
+		"rotation begun": {key: c.Text(), previous: a.Text()},
 	}
 	clearOnes := 0
 	for _, mark := range []string{"", a.ID()} {
@@ -154,6 +156,8 @@ func TestTheModeEndsOnlyWithDisable(t *testing.T) {
 								want = storedKeys{}
 							case had.key == "x":
 								want.key = ""
+							case had.previous == a.Text() && mark != "": // the new key was never used
+								want = storedKeys{previous: a.Text()}
 							case had.key != "":
 								want = storedKeys{previous: had.key}
 							}
@@ -176,8 +180,33 @@ func TestTheModeEndsOnlyWithDisable(t *testing.T) {
 						if strings.Contains(out, "is not set up here; nothing was changed") != nothing {
 							t.Errorf("%s: %s", name, out)
 						}
-						if strings.Contains(out, "nobody can\nlook up the old names") != (deleteKey && !nothing) || strings.Contains(out, "run the command again with the same settings") == elsewhere {
-							t.Errorf("%s: %s", name, out)
+						// The text says what was done here, and nothing else.
+						hadKey := usable(inNamed.key) || usable(inState.key)
+						hadEarlier := inNamed.previous != "" || inState.previous != ""
+						for said, right := range map[string]bool{
+							"No hostname key was found here":               !nothing && !hadKey && !hadEarlier,
+							"was deleted, the previous one too":            !nothing && deleteKey && (hadKey || hadEarlier),
+							"An earlier one stays":                         !nothing && !deleteKey && !hadKey && hadEarlier,
+							"The hostname key stays":                       !nothing && !deleteKey && hadKey,
+							"run the command again with the same settings": !elsewhere,
+							"Results that waited on this host are ":        !nothing,
+						} {
+							if strings.Contains(out, said) != right {
+								t.Errorf("%s: %q: %s", name, said, out)
+							}
+						}
+						gone := false // a key that names were sent with is in neither place now
+						for _, had := range []storedKeys{inNamed, inState} {
+							for _, k := range []string{had.key, had.previous} {
+								if had.key == c.Text() && had.previous == a.Text() && mark != "" && k == had.key {
+									continue
+								}
+								left := []storedKeys{keysIn(t, p.other), keysIn(t, p.dir)}
+								gone = gone || usable(k) && left[0].previous != k && left[1].previous != k
+							}
+						}
+						if !deleteKey && strings.Contains(out, "an older hostname key was removed") != gone {
+							t.Errorf("%s: a key is gone: %v: %s", name, gone, out)
 						}
 						if !nothing && (!strings.Contains(out, "Remove the line MEISCOPE_PRIVACY_MODE=metadata_only") || !strings.Contains(out, "host names are sent as they are")) {
 							t.Errorf("%s: %s", name, out)
@@ -191,6 +220,8 @@ func TestTheModeEndsOnlyWithDisable(t *testing.T) {
 		t.Error("no case in which host names were sent before, so the others show nothing")
 	}
 }
+
+func usable(key string) bool { return key != "" && key != "x" }
 
 // TestPrivacyRotateWhichKey goes through what can be there and what can be given.
 // A refusal changes nothing.
@@ -211,43 +242,53 @@ func TestPrivacyRotateWhichKey(t *testing.T) {
 		err            string
 	}
 	rows := map[string]row{
-		"the key":                             {mark: a.ID(), inState: storedKeys{key: A}, key: made, previous: A},
-		"the key and an older one":            {mark: a.ID(), inState: storedKeys{key: A, previous: B}, key: made, previous: A},
-		"given":                               {mark: a.ID(), inState: storedKeys{key: A}, given: B, key: B, previous: A},
-		"given: the present one":              {mark: a.ID(), inState: storedKeys{key: A}, given: A, err: "a rotation needs another one"},
-		"given: the lost one":                 {mark: a.ID(), inState: storedKeys{}, given: A, lost: true, err: "use privacy init --key-file -"},
-		"begun":                               {mark: a.ID(), inState: storedKeys{key: B, previous: A}, key: B, previous: A},
-		"begun, given another":                {mark: a.ID(), inState: storedKeys{key: B, previous: A}, given: C, key: C, previous: A},
-		"begun, said to be lost":              {mark: a.ID(), inState: storedKeys{key: B, previous: A}, lost: true, err: "is not lost"},
-		"not lost":                            {mark: a.ID(), inState: storedKeys{key: A}, lost: true, err: "is not lost"},
-		"no file":                             {mark: a.ID(), inState: noFile, err: notHere},
-		"no file, lost":                       {mark: a.ID(), inState: noFile, lost: true, key: made},
-		"no file, lost, given":                {mark: a.ID(), inState: noFile, lost: true, given: B, key: B},
-		"no key in the file":                  {mark: a.ID(), inState: storedKeys{previous: B}, err: notHere},
-		"no key in the file, lost":            {mark: a.ID(), inState: storedKeys{previous: B}, lost: true, key: made, previous: B},
-		"another one":                         {mark: a.ID(), inState: storedKeys{key: B}, err: notHere},
-		"another one, given":                  {mark: a.ID(), inState: storedKeys{key: B}, given: C, err: notHere},
-		"another one, lost":                   {mark: a.ID(), inState: storedKeys{key: B}, lost: true, key: made, previous: B},
-		"another one with another one, lost":  {mark: a.ID(), inState: storedKeys{key: B, previous: C}, lost: true, key: made, previous: B},
-		"damaged":                             {mark: a.ID(), inState: storedKeys{key: "x", previous: B}, err: notHere},
-		"damaged, lost":                       {mark: a.ID(), inState: storedKeys{key: "x", previous: B}, lost: true, key: made, previous: B},
-		"no mark, the key":                    {inState: storedKeys{key: A}, err: "run privacy init, or privacy disable"},
-		"no mark, the key, lost":              {inState: storedKeys{key: A}, lost: true, err: "run privacy init, or privacy disable"},
-		"no mark, no key":                     {inState: storedKeys{}, lost: true, err: "run privacy init, or privacy disable"},
-		"damaged mark":                        {mark: "x", inState: storedKeys{key: A}, err: "enrol this collector again"},
-		"named":                               {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: noFile, key: made, previous: A, inStateAfter: noFile},
-		"named, and the same in both":         {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: A}, key: made, previous: A, inStateAfter: storedKeys{previous: A}},
-		"named, and an old one":               {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: C}, key: made, previous: A, inStateAfter: storedKeys{previous: B}},
-		"named, and a damaged one":            {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: "x", previous: C}, key: made, previous: A, inStateAfter: storedKeys{previous: C}},
-		"named, and only a previous one":      {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{previous: C}, key: made, previous: A, inStateAfter: storedKeys{previous: C}},
-		"the key waits in the state":          {mark: a.ID(), elsewhere: true, named: noFile, inState: storedKeys{key: A}, key: made, previous: A, inStateAfter: storedKeys{previous: A}},
-		"the key waits, another is named":     {mark: a.ID(), elsewhere: true, named: storedKeys{key: B}, inState: storedKeys{key: A}, key: made, previous: A, inStateAfter: storedKeys{previous: A}},
-		"begun in the state directory":        {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: A}, key: B, previous: A, inStateAfter: storedKeys{key: B, previous: A}},
-		"begun in the named file":             {mark: a.ID(), elsewhere: true, named: storedKeys{key: B, previous: A}, inState: storedKeys{key: A}, key: B, previous: A, inStateAfter: storedKeys{previous: A}},
-		"given, and it waits in the state":    {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: D}, given: D, key: D, previous: A, inStateAfter: storedKeys{key: D}},
-		"in neither place":                    {mark: a.ID(), elsewhere: true, named: storedKeys{key: B}, inState: storedKeys{key: C}, err: notHere},
-		"in neither place, lost":              {mark: a.ID(), elsewhere: true, named: storedKeys{key: B}, inState: storedKeys{key: C}, lost: true, key: made, previous: B, inStateAfter: storedKeys{previous: C}},
-		"in neither place, lost, none in one": {mark: a.ID(), elsewhere: true, named: noFile, inState: noFile, lost: true, key: made, inStateAfter: noFile},
+		"the key":                              {mark: a.ID(), inState: storedKeys{key: A}, key: made, previous: A},
+		"the key and an older one":             {mark: a.ID(), inState: storedKeys{key: A, previous: B}, key: made, previous: A},
+		"given":                                {mark: a.ID(), inState: storedKeys{key: A}, given: B, key: B, previous: A},
+		"given: the present one":               {mark: a.ID(), inState: storedKeys{key: A}, given: A, err: "a rotation needs another one"},
+		"given: the lost one":                  {mark: a.ID(), inState: storedKeys{}, given: A, lost: true, err: "use privacy init --key-file -"},
+		"begun":                                {mark: a.ID(), inState: storedKeys{key: B, previous: A}, key: B, previous: A},
+		"begun, given another":                 {mark: a.ID(), inState: storedKeys{key: B, previous: A}, given: C, key: C, previous: A},
+		"begun, said to be lost":               {mark: a.ID(), inState: storedKeys{key: B, previous: A}, lost: true, err: "is not lost"},
+		"not lost":                             {mark: a.ID(), inState: storedKeys{key: A}, lost: true, err: "is not lost"},
+		"no file":                              {mark: a.ID(), inState: noFile, err: notHere},
+		"no file, lost":                        {mark: a.ID(), inState: noFile, lost: true, key: made},
+		"no file, lost, given":                 {mark: a.ID(), inState: noFile, lost: true, given: B, key: B},
+		"no key in the file":                   {mark: a.ID(), inState: storedKeys{previous: B}, err: notHere},
+		"no key in the file, lost":             {mark: a.ID(), inState: storedKeys{previous: B}, lost: true, key: made, previous: B},
+		"another one":                          {mark: a.ID(), inState: storedKeys{key: B}, err: notHere},
+		"another one, given":                   {mark: a.ID(), inState: storedKeys{key: B}, given: C, err: notHere},
+		"another one, lost":                    {mark: a.ID(), inState: storedKeys{key: B}, lost: true, key: made, previous: B},
+		"another one with another one, lost":   {mark: a.ID(), inState: storedKeys{key: B, previous: C}, lost: true, key: made, previous: B},
+		"damaged":                              {mark: a.ID(), inState: storedKeys{key: "x", previous: B}, err: notHere},
+		"damaged, lost":                        {mark: a.ID(), inState: storedKeys{key: "x", previous: B}, lost: true, key: made, previous: B},
+		"no mark, the key":                     {inState: storedKeys{key: A}, err: "run privacy init, or privacy disable"},
+		"no mark, the key, lost":               {inState: storedKeys{key: A}, lost: true, err: "run privacy init, or privacy disable"},
+		"no mark, no key":                      {inState: storedKeys{}, lost: true, err: "run privacy init, or privacy disable"},
+		"damaged mark":                         {mark: "x", inState: storedKeys{key: A}, err: "enrol this collector again"},
+		"named":                                {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: noFile, key: made, previous: A, inStateAfter: noFile},
+		"named, and the same in both":          {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: A}, key: made, previous: A, inStateAfter: storedKeys{previous: A}},
+		"named, and an old one":                {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: C}, key: made, previous: A, inStateAfter: storedKeys{previous: B}},
+		"named, and a damaged one":             {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: "x", previous: C}, key: made, previous: A, inStateAfter: storedKeys{previous: C}},
+		"named, and only a previous one":       {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{previous: C}, key: made, previous: A, inStateAfter: storedKeys{previous: C}},
+		"the key waits in the state":           {mark: a.ID(), elsewhere: true, named: noFile, inState: storedKeys{key: A}, key: made, previous: A, inStateAfter: storedKeys{previous: A}},
+		"the key waits, another is named":      {mark: a.ID(), elsewhere: true, named: storedKeys{key: B}, inState: storedKeys{key: A}, key: A, previous: B, inStateAfter: storedKeys{key: A}},
+		"begun in the state directory":         {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: A}, key: B, previous: A, inStateAfter: storedKeys{key: B, previous: A}},
+		"begun in the named file":              {mark: a.ID(), elsewhere: true, named: storedKeys{key: B, previous: A}, inState: storedKeys{key: A}, key: B, previous: A, inStateAfter: storedKeys{previous: A}},
+		"given, and it waits in the state":     {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: D}, given: D, key: D, previous: A, inStateAfter: storedKeys{key: D}},
+		"begun, given the replaced one":        {mark: a.ID(), inState: storedKeys{key: B, previous: A}, given: A, err: "a rotation needs another one"},
+		"given: the one before":                {mark: a.ID(), inState: storedKeys{key: A, previous: B}, given: B, err: "was replaced and may be known to others"},
+		"given: the one before, elsewhere":     {mark: a.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{previous: B}, given: B, err: "was replaced and may be known to others"},
+		"done where the service does not look": {mark: b.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: A}, key: B, previous: A, inStateAfter: storedKeys{key: B, previous: A}},
+		"the same, no key named":               {mark: b.ID(), elsewhere: true, named: noFile, inState: storedKeys{key: B, previous: A}, key: B, previous: A, inStateAfter: storedKeys{key: B, previous: A}},
+		"the same, a damaged key named":        {mark: b.ID(), elsewhere: true, named: storedKeys{key: "x"}, inState: storedKeys{key: B, previous: A}, key: B, previous: A, inStateAfter: storedKeys{key: B, previous: A}},
+		"the same, given it":                   {mark: b.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: A}, given: B, key: B, previous: A, inStateAfter: storedKeys{key: B, previous: A}},
+		"the same, given another":              {mark: b.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: A}, given: C, err: "does not have the present hostname key yet"},
+		"the same, said to be lost":            {mark: b.ID(), elsewhere: true, named: storedKeys{key: A}, inState: storedKeys{key: B, previous: A}, lost: true, err: "is not lost"},
+		"done elsewhere, a third one named":    {mark: b.ID(), elsewhere: true, named: storedKeys{key: C}, inState: storedKeys{key: B, previous: A}, key: B, previous: C, inStateAfter: storedKeys{key: B, previous: A}},
+		"in neither place":                     {mark: a.ID(), elsewhere: true, named: storedKeys{key: B}, inState: storedKeys{key: C}, err: notHere},
+		"in neither place, lost":               {mark: a.ID(), elsewhere: true, named: storedKeys{key: B}, inState: storedKeys{key: C}, lost: true, key: made, previous: B, inStateAfter: storedKeys{previous: C}},
+		"in neither place, lost, none in one":  {mark: a.ID(), elsewhere: true, named: noFile, inState: noFile, lost: true, key: made, inStateAfter: noFile},
 	}
 	for name, r := range rows {
 		setMark(t, p.dir, r.mark)
@@ -307,8 +348,39 @@ func TestPrivacyRotateWhichKey(t *testing.T) {
 		if err != nil || mode.KeyID() != keyOf(k).ID() || !strings.Contains(out, "Key id: "+mode.KeyID()+" ") {
 			t.Errorf("%s: the service: %q, %v; %s", name, mode.KeyID(), err, out)
 		}
-		if strings.Contains(out, "the files named by") != r.elsewhere || strings.Contains(out, "run the command again with the same settings") == r.elsewhere {
-			t.Errorf("%s: %s", name, out)
+		// The text says what was done here, and nothing else.
+		had := []storedKeys{r.inState}
+		if r.elsewhere {
+			had = append(had, r.named)
+		}
+		stays, earlier := false, r.previous != "" // the key of before, or only one from before that
+		gone := false
+		for _, h := range had {
+			stays = stays || r.previous != "" && (h.key == r.previous || r.key != made && r.given == "" && h.previous == r.previous)
+			for _, k := range []string{h.key, h.previous} {
+				there := k == r.key || k == r.previous || r.elsewhere && (k == r.inStateAfter.key || k == r.inStateAfter.previous)
+				gone = gone || usable(k) && !there
+			}
+		}
+		if strings.HasPrefix(name, "begun, given") { // the one that was begun was never used
+			stays = true
+		}
+		for said, right := range map[string]bool{
+			"the files named by":                           r.elsewhere,
+			"run the command again with the same settings": !r.elsewhere,
+			"The key that was here before stays":           stays,
+			"The lost key was not found here":              !stays && earlier,
+			"No earlier key was found here":                !stays && !earlier,
+			"an older hostname key was removed":            gone,
+			"The key was stored by an earlier run":         r.key != made && (r.given == "" || name == "the same, given it"),
+			"Every host gets a new name. ":                 true,
+			"every other collector that had the":           true,
+			"Results that waited on this host are":         true,
+			"Back up the key":                              true,
+		} {
+			if strings.Contains(out, said) != right {
+				t.Errorf("%s: %q: %s", name, said, out)
+			}
 		}
 	}
 }
@@ -328,8 +400,8 @@ func TestPrivacyInitWithAKeyInEachPlace(t *testing.T) {
 		"both, no mark":                    {named: a, inState: b, want: a.ID()},
 		"waiting, another given":           {inState: b, given: c, want: c.ID()},
 		"mark of the waiting one":          {mark: b.ID(), inState: b, want: b.ID()},
-		"mark of the waiting, other named": {mark: b.ID(), named: a, inState: b, err: "not the hostname key"},
-		"mark, another waits":              {mark: a.ID(), inState: b, err: "not the hostname key"},
+		"mark of the waiting, other named": {mark: b.ID(), named: a, inState: b, err: "run privacy rotate again to finish it"},
+		"mark, another waits":              {mark: a.ID(), inState: b, err: "privacy rotate --key-lost"},
 		"mark, another waits, right given": {mark: a.ID(), inState: b, given: a, want: a.ID()},
 	} {
 		text := func(k privacy.Key) storedKeys {
@@ -351,7 +423,7 @@ func TestPrivacyInitWithAKeyInEachPlace(t *testing.T) {
 			t.Errorf("%s: the state directory was changed", name)
 		}
 		if x.err != "" {
-			if err == nil || !strings.Contains(err.Error(), x.err) || !strings.Contains(err.Error(), "privacy rotate --key-lost") || markIn(t, p.dir) != x.mark || keysIn(t, p.other) != text(x.named) {
+			if err == nil || !strings.Contains(err.Error(), x.err) || markIn(t, p.dir) != x.mark || keysIn(t, p.other) != text(x.named) {
 				t.Errorf("%s: %v", name, err)
 			}
 			continue
@@ -764,8 +836,8 @@ func TestPrivacyChangeThatCannotFinish(t *testing.T) {
 		"rotate, the other place":   {[]string{"rotate", newNames}, noLock(theState, statedir.CredentialsLock), "is stored, but the change is not finished: do not start the service before this command has worked. Run it again", true, true},
 		"rotate, the mark":          {[]string{"rotate", newNames}, noLock(theState, statedir.IdentityLock), "is stored, but the change is not finished: do not start the service before this command has worked. Run it again", true, true},
 		"disable, the mark":         {[]string{"disable", clearNames}, noLock(theState, statedir.IdentityLock), "could not be ended; nothing was changed", true, false},
-		"disable, the first place":  {[]string{"disable", clearNames}, noLock(theOther, statedir.CredentialsLock), "not completely ended, and nothing is collected before it is. Run the command again", false, false},
-		"disable, the second place": {[]string{"disable", clearNames}, noLock(theState, statedir.CredentialsLock), "not completely ended, and nothing is collected before it is. Run the command again", false, true},
+		"disable, the first place":  {[]string{"disable", clearNames}, noLock(theOther, statedir.CredentialsLock), "is not completely ended: do not start the service before this command has worked. Run it again", false, false},
+		"disable, the second place": {[]string{"disable", clearNames}, noLock(theState, statedir.CredentialsLock), "is not completely ended: do not start the service before this command has worked. Run it again", false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newTwoPlaces(t)
@@ -826,6 +898,8 @@ func renewUntilEnded(t *testing.T, f *enrolledFixture, store *identity.Store, cm
 	go func() { ended <- cmd.Wait() }()
 	for after := 0; after < 3; {
 		last = renew(t, f.core, store)
+		// Not at once again: the command asks for the same lock only now and then.
+		time.Sleep(100 * time.Millisecond)
 		select {
 		case err := <-ended:
 			if err != nil {
@@ -839,4 +913,292 @@ func renewUntilEnded(t *testing.T, f *enrolledFixture, store *identity.Store, cm
 		}
 	}
 	return last
+}
+
+// TestRotateAgainWithTheSettings: a rotation without the settings of the service is
+// run again with them, as its text says. The key that names were sent with is not
+// pushed out by a third one, and the service starts. The same when the first run
+// was told that the key is lost, although the service has it.
+func TestRotateAgainWithTheSettings(t *testing.T) {
+	offerMode(t)
+	for name, c := range map[string]struct {
+		inState, named bool // where the old key is
+		args           []string
+	}{
+		"the old key in both": {true, true, nil},
+		"none named":          {true, false, nil},
+		"said to be lost":     {false, true, []string{"--key-lost"}},
+	} {
+		p := newTwoPlaces(t)
+		old, _ := setUpMode(t, p.dir)
+		has := func(there bool) storedKeys {
+			if !there {
+				return noFile
+			}
+			return storedKeys{key: old.Text()}
+		}
+		has(c.inState).keep(t, p.dir)
+		has(c.named).keep(t, p.other)
+		if out, err := privacyRun(t, p.settings(false, ""), nil, append([]string{"rotate", newNames}, c.args...)...); err != nil || !strings.Contains(out, "run the command again with the same settings") {
+			t.Fatalf("%s: %v, %s", name, err, out)
+		}
+		first := markIn(t, p.dir)
+		service := envOf(p.settings(true, modeMetadataOnly))
+		if _, err := modeToCollect(context.Background(), service, true); err == nil || c.named && !strings.Contains(err.Error(), "begun and not finished. Run \"meiscope-collector privacy rotate\" again") {
+			t.Errorf("%s: the service in between: %v", name, err)
+		}
+		if _, err := privacyRun(t, p.settings(true, ""), nil, "rotate", newNames); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if mode, err := modeToCollect(context.Background(), service, true); err != nil || mode.KeyID() != first {
+			t.Errorf("%s: the service: %q, want %q, %v", name, mode.KeyID(), first, err)
+		}
+		if _, previous := keyNow(p.other); previous.ID() != old.ID() {
+			t.Errorf("%s: the key that names were sent with is lost", name)
+		}
+	}
+}
+
+// TestDisableAfterABegunRotationIsKilled: the command takes the rotation back before
+// it touches the mark. Killed there, or before the key, it can run again, and in the
+// end the key that names were sent with is the previous one.
+func TestDisableAfterABegunRotationIsKilled(t *testing.T) {
+	for name, c := range map[string]struct {
+		lock    string
+		reached func(t *testing.T, p twoPlaces, was privacy.Key) bool
+	}{
+		"before the mark": {statedir.IdentityLock, func(_ *testing.T, p twoPlaces, was privacy.Key) bool {
+			key, _ := keyNow(p.dir)
+			return key.ID() == was.ID()
+		}},
+		"before the rotation is taken back": {statedir.CredentialsLock, func(t *testing.T, p twoPlaces, _ privacy.Key) bool {
+			t.Helper()
+			return !lockelsewhere.Free(t, p.dir, statedir.PrivacyLock)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newTwoPlaces(t)
+			was, _ := setUpMode(t, p.dir)
+			storedKeys{key: privacy.NewKey().Text(), previous: was.Text()}.keep(t, p.dir)
+			release := lockelsewhere.Hold(t, p.dir, c.lock, statedir.Exclusive)
+			cmd, _ := runElsewhere(t, p.dir, nil, "disable", clearNames)
+			eventually(t, "the command waits", func() bool { return c.reached(t, p, was) })
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			release()
+			if markIn(t, p.dir) != was.ID() {
+				t.Fatal("the mark is gone already")
+			}
+			if _, err := loadPrivacy(context.Background(), envOf(p.settings(false, "")), true); err == nil {
+				t.Error("host names are sent")
+			}
+			if _, err := privacyRun(t, p.settings(false, ""), nil, "disable", clearNames); err != nil {
+				t.Fatal(err)
+			}
+			if got := keysIn(t, p.dir); got != (storedKeys{previous: was.Text()}) {
+				t.Error("the key that names were sent with is not the previous one")
+			}
+		})
+	}
+}
+
+// TestInitDuringARotation: it names the command that goes on, and not one that then
+// refuses.
+func TestInitDuringARotation(t *testing.T) {
+	offerMode(t)
+	p := newTwoPlaces(t)
+	was, _ := setUpMode(t, p.dir)
+	storedKeys{key: privacy.NewKey().Text(), previous: was.Text()}.keep(t, p.dir)
+	before := contentsOf(t, p.dir)
+	if _, err := setUp(t, p.settings(false, ""), nil); err == nil || !strings.Contains(err.Error(), "run privacy rotate again to finish it, or privacy disable to go on without this mode; nothing was changed") || strings.Contains(err.Error(), "--key-lost") {
+		t.Errorf("%v", err)
+	}
+	if !maps.Equal(before, contentsOf(t, p.dir)) {
+		t.Error("a file was changed")
+	}
+	if _, err := privacyRun(t, p.settings(false, ""), nil, "rotate", newNames); err != nil {
+		t.Errorf("as it says: %v", err)
+	}
+}
+
+// TestTheWayOnIsNamed: wherever the key is missing, wrong or damaged, the text names
+// a command, and that command works.
+func TestTheWayOnIsNamed(t *testing.T) {
+	offerMode(t)
+	const lost = "meiscope-collector privacy rotate --key-lost\": every host then gets a new name"
+	p := newTwoPlaces(t)
+	for name, keys := range map[string]storedKeys{
+		"no file": noFile, "no key": {}, "another key": {key: privacy.NewKey().Text()}, "a damaged key": {key: "x"},
+	} {
+		start := func() error {
+			_, err := modeToCollect(context.Background(), envOf(p.settings(false, modeMetadataOnly)), true)
+			return err
+		}
+		setMark(t, p.dir, privacy.NewKey().ID())
+		keys.keep(t, p.dir)
+		if err := start(); err == nil || !strings.Contains(err.Error(), lost) || !strings.Contains(errorText(err), lost) || strings.Contains(errorText(err), p.dir) {
+			t.Errorf("%s: start: %v; in the log: %s", name, err, errorText(err))
+		}
+		if _, err := setUp(t, p.settings(false, ""), nil); err == nil || !strings.Contains(err.Error(), lost) {
+			t.Errorf("%s: init: %v", name, err)
+		}
+		if _, err := privacyRun(t, p.settings(false, ""), nil, "rotate", newNames, "--key-lost"); err != nil || start() != nil {
+			t.Errorf("%s: as it says: %v, %v", name, err, start())
+		}
+	}
+	// Without a mark rotate is no way on.
+	setMark(t, p.dir, "")
+	storedKeys{key: "x"}.keep(t, p.dir)
+	if _, err := setUp(t, p.settings(false, ""), nil); err == nil || !strings.Contains(err.Error(), "run privacy disable, which removes the damaged key, and then this command again") || strings.Contains(err.Error(), "--key-lost") {
+		t.Errorf("no mark, a damaged key: %v", err)
+	}
+	out, err := privacyRun(t, p.settings(false, ""), nil, "disable", clearNames)
+	if err != nil || !strings.Contains(out, "was damaged and was removed") || strings.Contains(out, "stays") {
+		t.Errorf("%v, %s", err, out)
+	}
+	if _, err := setUp(t, p.settings(false, ""), nil); err != nil {
+		t.Errorf("as it says: %v", err)
+	}
+}
+
+// TestPrivacyChangeThatAPowerLossCanUndo: each write works and is not known to be on
+// the disk. The text says so, and never that nothing was changed.
+func TestPrivacyChangeThatAPowerLossCanUndo(t *testing.T) {
+	offerMode(t)
+	notSynced := fmt.Errorf("%w: /zz-marker", fsutil.ErrNotSynced)
+	keys, mark, unmark := changeHostnameKeys, changeMark, removeMark
+	t.Cleanup(func() { changeHostnameKeys, changeMark, removeMark = keys, mark, unmark })
+	const again = "do not start the service before this command has worked. Run it again"
+	for name, c := range map[string]struct {
+		args   []string
+		begun  bool
+		failAt int // which write of a credential file; 0 is the mark
+		want   string
+		never  string
+	}{
+		"rotate, the first write": {[]string{"rotate", newNames}, false, 1, "the new hostname key is stored, but the change is not finished: " + again, "was not changed"},
+		"rotate, the other place": {[]string{"rotate", newNames}, false, 2, "the new hostname key is stored, but the change is not finished: " + again, "was not changed"},
+		"rotate, the mark":        {[]string{"rotate", newNames}, false, 0, "Do not run the command again: every host would get another name once more", "Run it again"},
+		"disable, a rotation":     {[]string{"disable", clearNames}, true, 1, "it could not be taken back. Run the command again", "nothing was changed"},
+		"disable, the mark":       {[]string{"disable", clearNames}, false, 0, "is not completely ended: " + again, "nothing was changed"},
+		"disable, the first key":  {[]string{"disable", clearNames}, false, 1, "is not completely ended: " + again, "nothing was changed"},
+		"disable, the second key": {[]string{"disable", clearNames}, false, 2, "is not completely ended: " + again, "nothing was changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newTwoPlaces(t)
+			key, _ := setUpMode(t, p.dir)
+			storedKeys{key: key.Text()}.keep(t, p.dir)
+			storedKeys{key: key.Text()}.keep(t, p.other)
+			if c.begun {
+				storedKeys{key: privacy.NewKey().Text(), previous: key.Text()}.keep(t, p.other)
+			}
+			writes, failed := 0, false
+			changeHostnameKeys = func(l *credential.Locked, create bool, edit func(*credential.HostnameKeys)) error {
+				err := keys(l, create, edit)
+				if writes++; err == nil && writes == c.failAt {
+					failed = true
+					return notSynced
+				}
+				return err
+			}
+			late := func(err error) error {
+				if err == nil && c.failAt == 0 {
+					failed = true
+					return notSynced
+				}
+				return err
+			}
+			changeMark = func(dir, from, to string, since time.Time) error { return late(mark(dir, from, to, since)) }
+			removeMark = func(dir, from string) error { return late(unmark(dir, from)) }
+			out, err := privacyRun(t, p.settings(true, ""), nil, c.args...)
+			if !errors.Is(err, fsutil.ErrNotSynced) || !failed || out != "" {
+				t.Fatalf("%v, output %q", err, out)
+			}
+			if !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), c.never) || !strings.Contains(err.Error(), "not safe from a power loss") || strings.Contains(err.Error(), "nothing is collected") {
+				t.Errorf("%v", err)
+			}
+			changeHostnameKeys, changeMark, removeMark = keys, mark, unmark
+			if c.args[0] == "disable" { // as it says
+				if _, err := privacyRun(t, p.settings(true, ""), nil, c.args...); err != nil {
+					t.Error(err)
+				}
+				if _, err := loadPrivacy(context.Background(), envOf(p.settings(true, "")), true); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, previous := keyNow(p.other); previous.ID() != key.ID() && c.args[0] == "disable" {
+				t.Error("the key that names were sent with is lost")
+			}
+		})
+	}
+}
+
+// TestWhatAChangeCosts: who runs a command is told before it what cannot be undone.
+func TestWhatAChangeCosts(t *testing.T) {
+	offerMode(t)
+	p := newTwoPlaces(t)
+	setUpMode(t, p.dir)
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"rotate"}, []string{"every host gets a new name", "cannot be converted", "Only one earlier key is kept", "Results that wait on this host are dropped"}},
+		{[]string{"disable"}, []string{"from the next start of the service, the collector sends host names as they are"}},
+		{[]string{"disable", "--delete-key"}, []string{"from the next start of the service, the collector sends host names as they are", "nobody can look up the old names any more"}},
+	} {
+		_, err := privacyRun(t, p.settings(false, ""), nil, c.args...)
+		for _, want := range c.want {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: %q is missing: %v", c.args, want, err)
+			}
+		}
+	}
+	// Before the first write rotate says what to do when it ends without a message.
+	var out, errb strings.Builder
+	if err := privacyCmd(context.Background(), []string{"rotate", newNames}, mustNotRead{t}, &out, &errb, envOf(p.settings(false, ""))); err != nil {
+		t.Fatal(err)
+	}
+	if s := errb.String(); !strings.Contains(s, "start the service first: if it collects, the change is complete\nand must not be run again") || !strings.HasPrefix(out.String(), "The change of the hostname key is complete.") {
+		t.Errorf("%s\n%s", s, out.String())
+	}
+	if !strings.Contains(privacyUsage, "start the service first: if it collects, the change is complete") {
+		t.Error("the usage does not say it")
+	}
+}
+
+// lookWhenRead calls look at the first read.
+type lookWhenRead struct {
+	io.Reader
+	look func()
+}
+
+func (r *lookWhenRead) Read(p []byte) (int, error) {
+	if r.look != nil {
+		r.look()
+		r.look = nil
+	}
+	return r.Reader.Read(p)
+}
+
+// TestTheKeyIsReadBeforeTheLock: a person who types it slowly holds up nobody.
+func TestTheKeyIsReadBeforeTheLock(t *testing.T) {
+	offerMode(t)
+	for _, args := range [][]string{{"init"}, {"rotate", newNames}} {
+		p := newTwoPlaces(t)
+		if args[0] == "rotate" {
+			setUpMode(t, p.dir)
+		}
+		read := false
+		in := &lookWhenRead{strings.NewReader(privacy.NewKey().Text()), func() {
+			read = true
+			if !lockelsewhere.Free(t, p.dir, statedir.PrivacyLock) {
+				t.Errorf("%s: the lock is held while the key is read", args[0])
+			}
+		}}
+		if _, err := privacyRun(t, p.settings(false, ""), in, append(args, "--key-file", "-")...); err != nil || !read {
+			t.Errorf("%s: %v, read %v", args[0], err, read)
+		}
+	}
 }

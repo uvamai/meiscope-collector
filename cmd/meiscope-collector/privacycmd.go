@@ -26,7 +26,10 @@ every other command of the collector first.
 init sets the mode up.
   --key-file -            use the key of another collector, read from standard input
 
-rotate replaces the hostname key. Every host gets a new name.
+rotate replaces the hostname key. Every host gets a new name. Only the key before the
+new one is kept, for looking up old names. If the command ends without its last
+message, start the service first: if it collects, the change is complete, and
+another run would give every host another name once more.
   --confirm-new-names     required
   --key-lost              the present key is lost for good
   --key-file -            use the new key of another collector, read from standard input
@@ -47,7 +50,7 @@ var setupWait = statedir.LockWait
 func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
 	command := ""
 	if len(args) != 0 {
-		command = args[0]
+		command, args = args[0], args[1:]
 	}
 	flags := flag.NewFlagSet("privacy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // it repeats what was typed
@@ -70,7 +73,7 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	default:
 		return plain("usage: privacy init, privacy rotate or privacy disable; --help after one of them says more")
 	}
-	err := flags.Parse(args[1:])
+	err := flags.Parse(args)
 	readKey := false
 	flags.Visit(func(f *flag.Flag) { readKey = readKey || f.Name == "key-file" })
 	switch {
@@ -119,6 +122,8 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 	}
 	if !marked {
 		mark = identity.Mark{}
+	} else if rotationBegun(getenv, mark.KeyID) {
+		return plain("the change of the hostname key was begun and not finished: run privacy rotate again to finish it, or privacy disable to go on without this mode; nothing was changed")
 	}
 	var waiting credential.Secret
 	if elsewhere {
@@ -253,7 +258,10 @@ func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiti
 	if !stored.Empty() {
 		var err error
 		if key, err = privacy.ParseKey(stored.Reveal()); err != nil {
-			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file", err)
+			if markID == "" {
+				return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup, or run privacy disable, which removes the damaged key, and then this command again", err)
+			}
+			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+orKeyLost, err)
 		}
 		if given.Valid() && given.ID() != key.ID() {
 			return privacy.Key{}, credential.ErrOtherHostnameKey
