@@ -254,7 +254,7 @@ func carriedOn(places []*place, markID string) *place {
 //
 // A rotation that was begun is taken back first: without the mark nobody could tell
 // any more which of the two keys was used. The new one was not, unless the mark
-// comes from an old backup, so its id is told at once.
+// comes from an old backup, so its id is told before it goes.
 //
 // For the same reason the mark stays when its key is not here and another file, of
 // settings that this run does not see, can have it.
@@ -291,7 +291,13 @@ func privacyDisable(ctx context.Context, confirmed, keyLost, deleteKey bool, std
 	for _, f := range files {
 		p, err := placeOf(f)
 		if err != nil && !errors.Is(err, credential.ErrVaultNames) {
-			return because("nobody can tell whether the hostname key is in a credential file that cannot be read. Put it and its key file back from your backup, or move both away, and run the command again; nothing was changed", err)
+			// Once they are away, the key of the mark is not here and the stop below asks
+			// for more, unless settings name another file.
+			way := "or move both away, and run the command again"
+			if !elsewhere {
+				way = "or, without a backup, move both away and run the command again: with the settings of the service if it has " + envCredentialFile + " and " + envCredentialKey + ", and otherwise with --key-lost"
+			}
+			return because("nobody can tell whether the hostname key is in a credential file that cannot be read. Put it and its key file back from your backup, "+way+"; nothing was changed", err)
 		}
 		places = append(places, &p)
 		toDo = toDo || p.stored || deleteKey && p.earlier
@@ -303,13 +309,20 @@ func privacyDisable(ctx context.Context, confirmed, keyLost, deleteKey bool, std
 	if here := keysOf(places); marked && !elsewhere && !keyLost && !here.used[mark.KeyID] && !here.earlier[mark.KeyID] {
 		return plain("the hostname key that this collector was set up with is not here. If the service has the settings " + envCredentialFile + " and " + envCredentialKey + ", run the command with the same settings: without them it cannot tell which key in that file was used. If the service does not have them and the key is lost for good, add --key-lost; nothing was changed")
 	}
-	takenBack := map[string]bool{}
+	takenBack, told := false, map[string]bool{}
 	if marked {
 		for _, p := range places {
 			if !p.begun(mark.KeyID) {
 				continue
 			}
-			dropped := p.key.ID()
+			// Before the write: when that is done and then fails, or the process is
+			// killed, no later run finds the id. A key that another place has for
+			// another reason is not gone, and disabledText names it if it goes there.
+			if id := p.key.ID(); !told[id] && (deleteKey || !keptIn(places, id, mark.KeyID)) {
+				told[id] = true
+				fmt.Fprint(stderr, "Removing the hostname key with the id "+id+".\n"+newKeyText)
+			}
+			takenBack = true
 			if err := changeKeys(ctx, p, false, func(k *credential.HostnameKeys) {
 				if keyOf(k.Previous).ID() == mark.KeyID { // not when another path to the file was changed
 					*k = credential.HostnameKeys{Key: k.Previous}
@@ -317,10 +330,6 @@ func privacyDisable(ctx context.Context, confirmed, keyLost, deleteKey bool, std
 			}); err != nil {
 				return because("metadata-only mode was not ended: a change of the hostname key was begun, and it could not be taken back. Run the command again", err)
 			}
-			if !takenBack[dropped] {
-				fmt.Fprint(stderr, newKeyDroppedText(dropped))
-			}
-			takenBack[dropped] = true
 		}
 	}
 	before := keysOf(places)
@@ -329,7 +338,7 @@ func privacyDisable(ctx context.Context, confirmed, keyLost, deleteKey bool, std
 		if errors.Is(err, fsutil.ErrNotSynced) {
 			return because(notDisabled, err)
 		}
-		if err != nil && len(takenBack) != 0 {
+		if err != nil && takenBack {
 			return because("metadata-only mode could not be ended; only the change of the hostname key that was begun was taken back. Run the command again", err)
 		}
 		if err != nil {
@@ -380,6 +389,14 @@ func keysOf(places []*place) foundKeys {
 		f.damagedEarlier = f.damagedEarlier || p.earlier && !p.previous.Valid()
 	}
 	return f
+}
+
+// keptIn reports whether a place has the key with this id otherwise than as the new
+// key of a rotation that was begun there.
+func keptIn(places []*place, id, markID string) bool {
+	return slices.ContainsFunc(places, func(p *place) bool {
+		return p.previous.Valid() && p.previous.ID() == id || p.key.Valid() && p.key.ID() == id && !p.begun(markID)
+	})
 }
 
 // lost returns the ids of the keys that were there before and are in no place any
@@ -448,11 +465,12 @@ func keyDroppedText(id string) string {
 // newKeyDroppedText is for the new key of a rotation that was begun and did not come
 // to its end.
 func newKeyDroppedText(id string) string {
-	return "The hostname key with the id " + id + " was removed. It came from a change of the key\n" +
-		"that was begun and not finished, so no name was sent with it. Only if identity.pem was\n" +
-		"put back from an older backup since then, names can have been sent with it, and\n" +
-		"nobody can look them up without a backup of that key.\n"
+	return "The hostname key with the id " + id + " was removed.\n" + newKeyText
 }
+
+const newKeyText = "It came from a change of the key that was begun and not finished, so no name was sent\n" +
+	"with it. Only if identity.pem was put back from an older backup since then, names can\n" +
+	"have been sent with it, and nobody can look them up without a backup of that key.\n"
 
 // rotatedText is the last text of a rotation. dropped has the ids of the keys that
 // are gone, and unused those of keys that were stored and not in use yet.

@@ -31,12 +31,14 @@ new one is kept, for looking up old names. If the command ends without its last
 message, start the service first: if it collects, the change is complete, and
 another run would give every host another name once more.
   --confirm-new-names     required
-  --key-lost              the present key is lost for good
+  --key-lost              only when the command asks for it: the present key is lost for
+                          good
   --key-file -            use the new key of another collector, read from standard input
 
 disable ends the mode. From the next start host names are sent as they are.
   --confirm-clear-names   required
-  --key-lost              the present key is lost for good
+  --key-lost              only when the command asks for it: the present key is lost for
+                          good
   --delete-key            also delete the hostname key and the one before it. Without
                           a backup nobody can look up the old names any more
 `

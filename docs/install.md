@@ -464,8 +464,8 @@ that has happened: stop the service, delete `/var/lib/meiscope-collector`
 private/meiscope-collector /var/lib/meiscope-collector`; the code used by
 that `enrol` is spent, so ask for a new re-register request.
 
-This matters only on a collector that is set up for metadata-only mode, which
-this version does not offer: a new `identity.pem` has no mark of the mode, so
+Metadata-only mode is not offered by this version. On a collector that is set up
+for it all the same, a new `identity.pem` has no mark of the mode, so
 nothing is collected until `privacy init` has run again. It keeps the hostname
 key. If a `privacy rotate` was begun and not finished, finish it before you enrol
 again. If it is too late for that, run `privacy init`, not `privacy disable`: both
@@ -659,12 +659,20 @@ longer has is not sent. The log says how many were dropped.
 
 If a change of the key was begun and not finished, the command removes the new key,
 which was not used yet, and keeps the old one. The output has the id of the
-removed key. **After you put `identity.pem` back from a backup that is older than
-the last change of the key, this is wrong:** the new key was used then. In a
-version that offers the mode run `privacy rotate --confirm-new-names` first. It
-finishes with the key that is in use. Its output says that every host gets a new
-name: that happened at the change before, and does not happen again. Then run
-`privacy disable`.
+removed key; note it, because a later run does not repeat it.
+
+**After you put `identity.pem` back from a backup that is older than the last
+change of the key, this is wrong:** the new key was used then. In a version that
+offers the mode run `privacy rotate --confirm-new-names` first, with the settings
+of the service as above.
+
+- If the key was changed once since that backup, `rotate` finishes with the key that
+  is in use. Its output says that every host gets a new name: that happened at the
+  change before, and does not happen again. Then run `privacy disable`.
+- If the key was changed more than once, `rotate` stops, because the key of that
+  backup is not here any more. Do **not** add `--key-lost` to `rotate`: every host
+  would get another name. Run `privacy disable`, and add `--key-lost` there if it
+  asks for it. The key that is in use stays for looking up old names.
 
 The command changes nothing in these three cases:
 
@@ -676,7 +684,8 @@ The command changes nothing in these three cases:
   key, see above.
 - **A credential file is there and cannot be read.** It may hold the hostname key.
   Put it and its key file back from the same backup. Without a backup, move both
-  files away, run the command again, then `credential init`, and store the
+  files away and run the command again, with `--key-lost` if the service has no
+  `MEISCOPE_CREDENTIAL_FILE`. Then run `credential init` and store the
   credentials again. The names that were sent with the key can then no longer be
   looked up.
 
