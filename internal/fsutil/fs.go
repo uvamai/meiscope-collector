@@ -79,7 +79,7 @@ func (OS) Link(from, to string) error { return os.Link(from, to) }
 func (OS) SameFile(a, b fs.FileInfo) bool { return os.SameFile(a, b) }
 
 // SyncDir implements FS.
-func (OS) SyncDir(dir string) error { return syncDir(dir) }
+func (OS) SyncDir(dir string) error { return passNotFlushed(syncDir(dir)) }
 
 // Replace writes b to path durably: a temporary file in the same directory is
 // written, synced and renamed over path, so a crash leaves either the old or
@@ -149,25 +149,42 @@ func writeTemp(fsys FS, path string, b []byte) (string, error) {
 	return name, nil
 }
 
+// ErrNotFlushed means that nothing is wrong with the disk, but that the system did
+// not write a name out: somebody has the file open, this user may not do it, or
+// the file system has no such call. Only on Windows. Replace, CreateNew and
+// SyncDir pass over it; whoever must know asks SyncName.
+var ErrNotFlushed = errors.New("the system did not write the name of the file to the disk")
+
 // NameSyncer is an FS that needs more than SyncDir to make a name durable that a
 // file has just got.
 type NameSyncer interface {
-	// SyncName makes the file path and its name durable.
+	// SyncName makes the file path and its name durable. The error is
+	// ErrNotFlushed only when there is no other one.
 	SyncName(path string) error
 }
 
-func syncParent(fsys FS, path string) error {
-	dir := filepath.Dir(path)
+// SyncName makes the name of the file path durable. Only nil means that it was
+// done; after ErrNotFlushed it is worth another try.
+func SyncName(fsys FS, path string) error {
+	at, err := filepath.Dir(path), error(nil)
 	if n, ok := fsys.(NameSyncer); ok {
-		if err := n.SyncName(path); err != nil {
-			return fmt.Errorf("sync %s: %w", path, err)
-		}
-		return nil
+		at, err = path, n.SyncName(path)
+	} else {
+		err = fsys.SyncDir(at)
 	}
-	if err := fsys.SyncDir(dir); err != nil {
-		return fmt.Errorf("sync %s: %w", dir, err)
+	if err != nil {
+		return fmt.Errorf("sync %s: %w", at, err)
 	}
 	return nil
+}
+
+func syncParent(fsys FS, path string) error { return passNotFlushed(SyncName(fsys, path)) }
+
+func passNotFlushed(err error) error {
+	if errors.Is(err, ErrNotFlushed) {
+		return nil
+	}
+	return err
 }
 
 // MkdirAll creates dir and its missing parents durably. The entry of a dir

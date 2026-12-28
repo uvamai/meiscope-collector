@@ -369,7 +369,7 @@ func TestTheNameIsSynced(t *testing.T) {
 	release, err := winsectest.Hold(filepath.Join(state, "x"), 0)
 	must(t, err)
 	defer release()
-	if err := d.SyncName("x"); err != nil {
+	if err := d.SyncName("x"); !errors.Is(err, fsutil.ErrNotFlushed) {
 		t.Errorf("held by others: %v", err)
 	}
 	if err := d.SyncName(`..\outer`); !errors.Is(err, ErrRefused) {

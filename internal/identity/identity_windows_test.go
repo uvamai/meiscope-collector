@@ -306,3 +306,82 @@ func TestDefaultDir(t *testing.T) {
 		t.Errorf("%s, before %s", got, want)
 	}
 }
+
+// TestFlushWhileOthersHoldTheFile: Windows cannot write out a file that somebody
+// holds without sharing it. The two flushes say so, for each file.
+func TestFlushWhileOthersHoldTheFile(t *testing.T) {
+	p := newPending(t)
+	p.save(t)
+	for _, name := range append([]string{identity.PendingFile}, identityFiles...) {
+		flush, other := p.store.FlushIdentity, p.store.FlushRenewal
+		if name == identity.PendingFile {
+			flush, other = other, flush
+		}
+		release, err := winsectest.Hold(p.path(name), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err, otherErr := flush(), other()
+		release()
+		if !errors.Is(err, fsutil.ErrNotFlushed) || !strings.Contains(err.Error(), name) || otherErr != nil {
+			t.Errorf("%s is held: %v; the other flush: %v", name, err, otherErr)
+		}
+		if err := errors.Join(flush(), other()); err != nil {
+			t.Errorf("%s is free: %v", name, err)
+		}
+	}
+}
+
+// TestSavedRenewalThatOthersCanUse: a saved renewal whose rights let others read
+// or change it is not used, and nor is a link to one.
+func TestSavedRenewalThatOthersCanUse(t *testing.T) {
+	const ours = "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	state, base := winState(t)
+	now := time.Now().Truncate(time.Second)
+	ca, k := testpki.NewRoot(t, "core CA", now), scopeKey(t, "k1")
+	key, cred := credsFrom(t, ca, now.Add(-time.Hour), k)
+	s, err := identity.Save(state, coreURL, key, cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, cred = credsFrom(t, ca, now, k)
+	if err := s.SaveRenewal(key, cred); err != nil {
+		t.Fatal(err)
+	}
+	at, elsewhere := filepath.Join(state, identity.PendingFile), filepath.Join(base, identity.PendingFile)
+	b, err := os.ReadFile(at) //nolint:gosec // a path of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	winsectest.File(t, elsewhere, winsectest.Admin, string(b))
+	if err := os.Remove(at); err != nil {
+		t.Fatal(err)
+	}
+	for what, plant := range map[string]func(){
+		"everybody":  func() { winsectest.File(t, at, winsectest.Loose, string(b)) },
+		"users read": func() { winsectest.File(t, at, ours+"(A;;FR;;;BU)", string(b)) },
+		"a person":   func() { winsectest.File(t, at, "O:S-1-5-21-1-2-3-1001G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)", string(b)) },
+		"link": func() {
+			if err := os.Symlink(elsewhere, at); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		for how, try := range map[string]func() error{
+			"look": func() error { _, _, err := s.SavedRenewal(); return err },
+			"use":  s.UseRenewal,
+		} {
+			plant()
+			if err := try(); !errors.Is(err, identity.ErrRenewalDamaged) || !errors.Is(err, statedir.ErrRefused) || strings.Contains(err.Error(), "PRIVATE") {
+				t.Errorf("%s, %s: %v", what, how, err)
+			}
+			if exists(t, at) || s.Generation() != 1 {
+				t.Errorf("%s, %s: still there, or used", what, how)
+			}
+		}
+	}
+	winsectest.File(t, at, ours, string(b)) // the same content with good rights
+	if err := s.UseRenewal(); err != nil {
+		t.Fatal(err)
+	}
+}

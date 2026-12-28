@@ -81,10 +81,7 @@ func (d *Dir) SyncName(name string) error {
 		return err
 	}
 	f, err := d.root.OpenFile(name, os.O_RDWR, 0)
-	if err == nil {
-		err = errors.Join(f.Sync(), f.Close())
-	}
-	return errors.Join(fsutil.Possible(err), syncRoot(d.root))
+	return fsutil.FlushName(f, err, d.root.Name())
 }
 
 // KeptFile is in every state directory. The service cannot remove it, and
