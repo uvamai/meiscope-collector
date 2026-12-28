@@ -375,14 +375,6 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		if err != nil {
 			return err
 		}
-		if dir := getenv("MEISCOPE_BUFFER_DIR"); dir != "" {
-			if buf, err = openBuffer(ctx, dir, getenv, creds, policy, deps.clk, log); err != nil {
-				return err
-			}
-			defer func() { _ = buf.Close() }()
-		} else {
-			log.Warn("MEISCOPE_BUFFER_DIR is not set: observations are not buffered while the core is unreachable")
-		}
 	} else {
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
 		stateFile = ""
@@ -393,6 +385,16 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	if cursors.Changed() {
 		log.Warn(cursorsRestartMessage)
+	}
+	if sub != nil {
+		if dir := getenv("MEISCOPE_BUFFER_DIR"); dir != "" {
+			if buf, err = openBuffer(ctx, dir, getenv, creds, policy, cursors.Reset, deps.clk, log); err != nil {
+				return err
+			}
+			defer func() { _ = buf.Close() }()
+		} else {
+			log.Warn("MEISCOPE_BUFFER_DIR is not set: observations are not buffered while the core is unreachable")
+		}
 	}
 	// Observations held by an earlier run: the core had them switched off.
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
@@ -468,7 +470,10 @@ func notTheBufferKey(getenv func(string) string, name string, v credential.Secre
 	return fmt.Errorf("the value of %s has the form of the key for the local buffer, and without that key data that waits on this host is lost; nothing was changed. Run the command with %s set as in the settings of the service, or to %s if the service does not set it", name, envBufferKeyRef, DefaultBufferKeyRef)
 }
 
-func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, policy privacy.Policy, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
+// openBuffer opens the buffer in dir. readAgain makes durable that everything is
+// read again from its source; it is called before observations of another privacy
+// mode or hostname key are dropped.
+func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, policy privacy.Policy, readAgain func() error, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
 	ref := bufferKeyRef(getenv)
 	s, err := credential.Own(ctx, creds, ref)
 	if err != nil {
@@ -478,7 +483,7 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 	if !ok {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
-	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Policy: policy, Clock: clk, Log: log})
+	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Policy: policy, BeforeDiscard: readAgain, Clock: clk, Log: log})
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One

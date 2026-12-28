@@ -224,6 +224,7 @@ var knownErrors = []struct {
 	{err: buffer.ErrFull},
 	{err: buffer.ErrOtherOwner},
 	{err: buffer.ErrOtherMode},
+	{err: buffer.ErrDiscard},
 	{err: buffer.ErrClearWaits},
 	{err: buffer.ErrDiskLow},
 	{err: buffer.ErrNoRoom},

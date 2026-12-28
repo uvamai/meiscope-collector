@@ -580,6 +580,10 @@ before it, in both places:
 - Backups of the credential file still have the key, and a disk can keep the
   content of a deleted file for some time.
 
+Observations that waited in the local buffer under the old names are dropped at
+the next `adapter run`, and the adapters read everything again. What a source no
+longer has is not sent. The log says how many were dropped.
+
 If the mark is damaged, the command changes nothing: put the files of the
 identity back from your backup, or enrol the collector again.
 

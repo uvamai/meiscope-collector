@@ -29,6 +29,7 @@ type segment struct {
 	size   int64
 	key    uint32
 	clear  bool // its records are readable, and the mode is another one
+	other  bool // of another mode or hostname key; discard deletes it
 	sealer
 	// err says why the header cannot be used (found by survey).
 	err error
@@ -166,6 +167,8 @@ func (b *Buffer) survey() ([]found, error) {
 					}
 					switch {
 					case h.epoch == b.epoch:
+					case (!b.hashing || h.epoch != clearEpoch) && b.opts.BeforeDiscard != nil:
+						seg.other = true
 					case !b.hashing || h.epoch != clearEpoch:
 						return nil, fmt.Errorf("%s: %w", path, ErrOtherMode)
 					case !b.opts.OwnKeys:
@@ -207,6 +210,67 @@ func (b *Buffer) survey() ([]found, error) {
 	b.lookForReserve(reserve, positions)
 	return all, nil
 }
+
+// discard deletes the segments of another mode or hostname key in all, with every
+// stream and held part. When it fails or is interrupted, the next Open goes on.
+// The position stays: what comes next is numbered on from there.
+func (b *Buffer) discard(all []found) error {
+	isOther := func(seg *segment) bool { return seg.other }
+	waited := map[string]int{}
+	toDrop := false
+	for _, f := range all {
+		for _, seg := range f.segs {
+			if !seg.other {
+				continue
+			}
+			toDrop = true
+			if seg.err != nil {
+				continue // in the wrong place: nobody can say what it holds
+			}
+			s := &Stream{b: b, name: f.name}
+			if _, _, _, err := s.walk(seg, 0, func(seq uint64, _, _ int64, pt []byte) {
+				var rec record
+				if (f.position == nil || seq > *f.position) && pt != nil && json.Unmarshal(pt, &rec) == nil && !rec.Dropped {
+					waited[f.name]++
+				}
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if !toDrop {
+		return nil
+	}
+	if err := b.opts.BeforeDiscard(); err != nil {
+		return err
+	}
+	for i := range all {
+		f := &all[i]
+		if !slices.ContainsFunc(f.segs, isOther) {
+			continue
+		}
+		dir := filepath.Join(b.opts.Dir, f.name)
+		for _, seg := range f.segs {
+			if !seg.other {
+				continue
+			}
+			if err := b.fs.Remove(filepath.Join(dir, segmentName(seg.number))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		// Before anything new gets the name of a deleted one.
+		if err := b.fs.SyncDir(dir); err != nil {
+			return err
+		}
+		f.segs = slices.DeleteFunc(f.segs, isOther)
+		b.opts.Log.Warn("buffer: "+DiscardedMessage, "stream", f.name, "observations", waited[f.name])
+	}
+	return nil
+}
+
+// DiscardedMessage is logged for each stream with the number of observations that
+// were waiting in it. After a crash in between it can be too low.
+const DiscardedMessage = "observations that waited were dropped, because they were collected in another privacy mode or with another hostname key; their sources are read again"
 
 func unsupported(path string, err error) error {
 	return fmt.Errorf("%s: %w: it was not read or changed. Nothing is collected into or sent from this buffer until the file is moved away or the version that wrote it is installed", path, err)

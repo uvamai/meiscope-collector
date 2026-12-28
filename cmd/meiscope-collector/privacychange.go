@@ -71,7 +71,7 @@ func privacyRotate(ctx context.Context, confirmed, keyLost, readKey bool, stdin 
 		return because("nothing was changed", errModeNotOffered)
 	}
 	if !confirmed {
-		return plain("every host gets a new name, and the old names cannot be converted. Do this only when others may know the key, or when it is lost. Add --confirm-new-names; nothing was changed")
+		return plain("every host gets a new name, and the old names cannot be converted. Results that wait on this host are dropped. Do this only when others may know the key, or when it is lost. Add --confirm-new-names; nothing was changed")
 	}
 	src, elsewhere, err := enrolledFiles(getenv)
 	if err != nil {
@@ -303,7 +303,8 @@ func rotatedText(keyID string, elsewhere bool) string {
 		"3. Start the service.\n\n" +
 		"Every host gets a new name. Locations under the old names stay in Meiscope until\n" +
 		"somebody retires them there. The old key stays in the credential file, only for\n" +
-		"looking up old names.\n" + otherFileText(elsewhere)
+		"looking up old names. Results that waited on this host are dropped at the next run\n" +
+		"and read again where the source still has them.\n" + otherFileText(elsewhere)
 }
 
 func disabledText(deleted, elsewhere bool) string {
@@ -317,5 +318,7 @@ func disabledText(deleted, elsewhere bool) string {
 		"1. Remove the line " + envPrivacyMode + "=" + modeMetadataOnly + " from the settings of the\n" +
 		"   service (collector.env). With it nothing is collected.\n" +
 		"2. Start the service. From then on host names are sent as they are.\n\n" +
-		key + otherFileText(elsewhere)
+		key +
+		"Results that waited on this host are dropped at the next run and read again where\n" +
+		"the source still has them.\n" + otherFileText(elsewhere)
 }

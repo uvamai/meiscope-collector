@@ -67,6 +67,10 @@ This file is renamed to the version at its release.
   was not finished, and works in this version. `--delete-key` also deletes the
   hostname key; without a backup nobody can then look up the names that were sent
   with it (docs/install.md, "End metadata-only mode").
+- Observations that wait in the local buffer from another privacy mode or with
+  another hostname key are dropped by the next `adapter run`, which counts them in
+  the log and reads every source again from the beginning. Before, the command
+  stopped with an error.
 - `credential set` without a credential file and a key file says to run
   `credential init` first, and no longer to look for a backup.
 - The files with the progress of CT polls and adapters belong to one privacy mode
