@@ -74,14 +74,15 @@ type Target struct {
 
 // Prober probes TLS endpoints. The zero value is not usable; use New.
 type Prober struct {
-	resolver Resolver
-	roots    *x509.CertPool
-	now      func() time.Time
-	log      *slog.Logger
-	budget   *Budget
-	allow    *Allow
-	deny     *Deny
-	pace     func(context.Context, netip.Addr) error
+	resolver      Resolver
+	roots         *x509.CertPool
+	now           func() time.Time
+	log           *slog.Logger
+	budget        *Budget
+	allow         *Allow
+	deny          *Deny
+	internalAllow *InternalAllow
+	pace          func(context.Context, netip.Addr) error
 }
 
 // Options configure a Prober.
@@ -104,6 +105,11 @@ type Options struct {
 	// nil means no extra rule. It is checked after name resolution and again
 	// at dial time, and wins over Allow.
 	Deny *Deny
+	// InternalAllow is the collector's internal allow list
+	// (MEISCOPE_INTERNAL_ALLOW); nil means no private address is contacted. A
+	// private address not listed here is refused, after name resolution and
+	// again at dial time; a public address is not gated by it.
+	InternalAllow *InternalAllow
 	// Pace, when set, is called with the vetted address after every policy
 	// check and immediately before the dial; an error refuses the probe. A
 	// scanner uses it for its own rate limits and pause. When Pace is set and
@@ -115,7 +121,7 @@ type Options struct {
 
 // New returns a Prober.
 func New(o Options) *Prober {
-	p := &Prober{resolver: o.Resolver, roots: o.Roots, now: o.Now, log: o.Logger, budget: o.Budget, allow: o.Allow, deny: o.Deny, pace: o.Pace}
+	p := &Prober{resolver: o.Resolver, roots: o.Roots, now: o.Now, log: o.Logger, budget: o.Budget, allow: o.Allow, deny: o.Deny, internalAllow: o.InternalAllow, pace: o.Pace}
 	if p.resolver == nil {
 		p.resolver = net.DefaultResolver
 	}
@@ -409,14 +415,19 @@ func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, string, 
 }
 
 // refused reports why a must not be contacted: the always-refused block
-// (ClassifyAddr) or the collector's internal deny list. It is checked after
-// name resolution and again at dial time.
+// (ClassifyAddr), the collector's internal deny list, or the internal allow
+// list. It is checked after name resolution and again at dial time. The
+// always-refused block wins over both lists, and the deny list wins over the
+// allow list.
 func (p *Prober) refused(a netip.Addr) error {
 	if _, forbidden := ClassifyAddr(a); forbidden {
 		return ErrForbiddenTarget
 	}
-	if p.deny.contains(a) {
+	if p.deny.Contains(a) {
 		return ErrDenied
+	}
+	if !p.internalAllow.allows(a) {
+		return &NotInternalAllowedError{Addr: carriedAddr(a)}
 	}
 	return nil
 }

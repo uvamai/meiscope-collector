@@ -220,6 +220,7 @@ type enrolledRuntime struct {
 	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
 	policyErr error          // why there is none
 	denyErr   error          // why the internal deny line cannot be read: every scan is refused
+	allowErr  error          // why the internal allow line cannot be read: no private address is contacted
 	expired   bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
@@ -329,12 +330,22 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		deny = nil
 		rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
 	}
+	allow, allowErr := loadInternalAllow(getenv)
+	if allowErr != nil {
+		// An unreadable allow line does not stop the service or block scanning:
+		// it only means no private address is contacted, exactly as with no
+		// line, and public targets still run. The log names the setting and the
+		// bad entry; /status says internal_allow is unreadable.
+		rt.allowErr = allowErr
+		allow = nil
+		rt.log.ErrorContext(context.Background(), allowUnreadableMessage, "error", allowErr)
+	}
 	rt.sched = newSchedule(func() ([]scope.Signed, error) {
 		if !rt.mayCollect() || rt.denyErr != nil {
 			return nil, nil
 		}
 		return rt.scopes.Signed(), nil
-	}, keys, schedTracker, log, deny)
+	}, keys, schedTracker, log, deny, allow)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
 	send := submitTo(mode, sub, log)
@@ -560,14 +571,18 @@ type enrolledStatus struct {
 	Enrolled bool `json:"enrolled"`
 	// Blocked is why nothing is scanned or polled: blockedByLock,
 	// blockedByMode, blockedByDeny, or empty.
-	Blocked     string           `json:"blocked,omitempty"`
-	Privacy     privacyStatus    `json:"privacy"`
-	CollectorID string           `json:"collector_id"`
-	CoreURL     string           `json:"core_url"`
-	Certificate certificateState `json:"certificate"`
-	Scopes      scopesync.Status `json:"scopes"`
-	Probing     scheduleStatus   `json:"probing"`
-	CT          ctPollState      `json:"ct"`
+	Blocked string `json:"blocked,omitempty"`
+	// InternalAllow is the state of the internal allow line: internalAllowOK,
+	// or internalAllowUnreadable when the line cannot be read (no private
+	// address is contacted then; public targets still run).
+	InternalAllow string           `json:"internal_allow"`
+	Privacy       privacyStatus    `json:"privacy"`
+	CollectorID   string           `json:"collector_id"`
+	CoreURL       string           `json:"core_url"`
+	Certificate   certificateState `json:"certificate"`
+	Scopes        scopesync.Status `json:"scopes"`
+	Probing       scheduleStatus   `json:"probing"`
+	CT            ctPollState      `json:"ct"`
 }
 
 // blockedByLock: the service does not hold statedir.PrivacyLock (waitForMode).
@@ -604,6 +619,18 @@ const blockedByDeny = "deny_line"
 // the service keeps running, but every scan is refused until the line is fixed.
 const blockedByDenyMessage = "nothing is scanned: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
 
+// allowUnreadableMessage is logged when the internal allow line cannot be read:
+// the service keeps running, but no private address is contacted until the line
+// is fixed. Public targets still run.
+const allowUnreadableMessage = "private addresses are not contacted: the internal allow line is not valid; fix the line and restart the service"
+
+// internalAllowOK and internalAllowUnreadable are the values of the
+// internal_allow field of GET /status.
+const (
+	internalAllowOK         = "ok"
+	internalAllowUnreadable = "unreadable"
+)
+
 type certificateState struct {
 	State     string              `json:"state"` // valid, renewal_failing, refused or expired
 	NotBefore time.Time           `json:"not_before"`
@@ -639,6 +666,7 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	}
 	st := enrolledStatus{
 		Enrolled: true, CollectorID: rt.store.CollectorID(), CoreURL: platform.RedactURL(rt.store.CoreURL()),
+		InternalAllow: internalAllowOK,
 		Certificate: certificateState{
 			State: state, NotBefore: rt.store.NotBefore(), NotAfter: rt.store.NotAfter(), RenewAt: rt.store.RenewAt(), Renewal: rs,
 		},
@@ -661,6 +689,11 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		st.Blocked = blockedByMode
 	case rt.denyErr != nil:
 		st.Blocked = blockedByDeny
+	}
+	if rt.allowErr != nil {
+		// An unreadable allow line is not a reason to block: public targets
+		// still run, only private ones are refused.
+		st.InternalAllow = internalAllowUnreadable
 	}
 	st.Privacy = statusOf(rt.policy)
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}

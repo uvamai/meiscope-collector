@@ -277,6 +277,7 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
 | `MEISCOPE_SCOPE_FILE`, `MEISCOPE_SCOPE_KEYS` | none | **must not be set** on an enrolled collector (configuration error) |
 | `MEISCOPE_INTERNAL_DENY` | none | addresses and blocks the collector never scans, whatever a signed scope says ("A local deny list" below) |
+| `MEISCOPE_INTERNAL_ALLOW` | none | the private addresses and blocks the collector may contact; a private address not listed here is refused ("A local allow list" below) |
 
 ### A local deny list
 
@@ -302,6 +303,45 @@ scanning, but not the renewal of the certificate or the fetching of scopes;
 `GET /status` then shows `"blocked": "deny_line"`. The log says the deny line
 is the problem and which entry number is bad, also in metadata-only mode,
 never the entry's content. The scan commands still stop with the error.
+
+### A local allow list
+
+`MEISCOPE_INTERNAL_ALLOW` lists the **private** addresses and blocks the
+collector may contact. It is the counterpart of the deny list: a private
+address that is not on this list is refused, whatever a signed scope says, and
+a public address is not covered by it at all. Only the private ranges count —
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` — and a block
+must not be wider than `/8`. A public address, a loopback block such as
+`127.0.0.0/8`, or a block wider than `/8` is an error, so a typo is never
+silently ignored. Entries are single addresses or CIDR blocks, separated by
+commas:
+
+```
+MEISCOPE_INTERNAL_ALLOW='10.20.7.14,10.20.9.0/28,fd00::/8'
+```
+
+An empty or missing setting means **no private address is contacted**, in any
+scan. Put a device that must never be contacted in `MEISCOPE_INTERNAL_DENY`,
+not here: the deny list wins over the allow list, and so do the link-local,
+cloud metadata and reserved addresses the collector always refuses. The
+setting applies to every scan, against the address each name resolves to and
+the one actually dialled, and a name is checked again at every scan. It is
+read when the collector starts; change it and restart the collector.
+
+Public addresses and public IPv6 are not covered by this list: a device
+reachable only at a public IPv6 address is not protected by
+`MEISCOPE_INTERNAL_ALLOW` — list it in `MEISCOPE_INTERNAL_DENY` if it must
+never be contacted.
+
+A line the collector cannot read does not stop it: public targets still run,
+and only private addresses are refused, as if the setting were empty. The log
+says the allow line is the problem and which entry number is bad, also in
+metadata-only mode, never the entry's content. `GET /status` then shows
+`"internal_allow": "unreadable"`, and `blocked` is not set for it. When a run
+refuses private addresses because they are not on the list, the log names the
+setting, the number of addresses not contacted, and a corrected line to paste;
+above 100 distinct addresses it gives only the number and points at the
+portal.
 
 The CA bundle given to `enrol` (built in, `--ca-bundle` or
 `MEISCOPE_CA_BUNDLE`) is used only for the first contact; every later call
@@ -500,6 +540,11 @@ looks once, at its start: restart it after a change.
 `deny_line` means that `MEISCOPE_INTERNAL_DENY` cannot be read: every scan is
 refused as a whole, but the certificate is still renewed and scopes are still
 fetched ("A local deny list" above).
+
+`internal_allow` is `ok`, or `unreadable` when `MEISCOPE_INTERNAL_ALLOW` cannot
+be read ("A local allow list" above). `unreadable` does not set `blocked`: the
+service keeps running and public targets still run, only private addresses are
+refused.
 
 `probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
 core refuses the collector, see `certificate.state`; a paused collector

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"math"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,12 +29,13 @@ var ErrCanaryFailed = errors.New("runner: canary batch did not pass")
 
 // Options configure a Runner.
 type Options struct {
-	Clock    clock.Clock    // default clock.System
-	Resolver probe.Resolver // default net.DefaultResolver
-	Roots    *x509.CertPool // default the system roots
-	Logger   *slog.Logger   // default slog.Default()
-	Workers  int            // default DefaultWorkers
-	Deny     *probe.Deny    // internal deny list (MEISCOPE_INTERNAL_DENY)
+	Clock         clock.Clock          // default clock.System
+	Resolver      probe.Resolver       // default net.DefaultResolver
+	Roots         *x509.CertPool       // default the system roots
+	Logger        *slog.Logger         // default slog.Default()
+	Workers       int                  // default DefaultWorkers
+	Deny          *probe.Deny          // internal deny list (MEISCOPE_INTERNAL_DENY)
+	InternalAllow *probe.InternalAllow // internal allow list (MEISCOPE_INTERNAL_ALLOW)
 }
 
 // Runner probes the targets of verified scopes. Pause stops every scope's
@@ -99,6 +102,16 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	if len(denied) > 0 {
 		r.o.Logger.InfoContext(ctx, "targets on the deny list, not probed", "scope", sc.ID, "count", len(denied))
 	}
+	// Collect the distinct private addresses the internal allow list refuses,
+	// for the one line the run then logs about them.
+	var refusedMu sync.Mutex
+	refused := map[netip.Addr]struct{}{}
+	addRefused := func(a netip.Addr) {
+		refusedMu.Lock()
+		defer refusedMu.Unlock()
+		refused[a] = struct{}{}
+	}
+	defer r.logInternalAllow(ctx, sc, refused)
 	if sc.Policy.DryRun {
 		for _, j := range jobs {
 			r.o.Logger.InfoContext(ctx, "dry run: would probe", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "snis", len(j.SNIs))
@@ -133,7 +146,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	if !r.canaryPassed(sc) {
 		n := int(math.Ceil(float64(len(jobs)) * sc.Policy.CanaryPercent / 100))
 		n = min(max(n, 1), len(jobs))
-		r.runJobs(ctx, sc, pc, jobs[:n], out, notRun)
+		r.runJobs(ctx, sc, pc, jobs[:n], out, notRun, addRefused)
 		if ctx.Err() != nil || r.paused.Load() {
 			notRun(attempts(jobs[n:]))
 			return rep, r.stopReason(ctx)
@@ -161,7 +174,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 		r.markCanary(sc)
 		rest = jobs[n:]
 	}
-	r.runJobs(ctx, sc, pc, rest, out, notRun)
+	r.runJobs(ctx, sc, pc, rest, out, notRun, addRefused)
 	if ctx.Err() != nil || r.paused.Load() {
 		return rep, r.stopReason(ctx)
 	}
@@ -175,7 +188,7 @@ func (r *Runner) stopReason(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs []Job, out func(submit.Observation), notRun func(int)) {
+func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs []Job, out func(submit.Observation), notRun func(int), refused func(netip.Addr)) {
 	ch := make(chan Job)
 	var wg sync.WaitGroup
 	for range min(r.o.Workers, max(len(jobs), 1)) {
@@ -183,7 +196,7 @@ func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs [
 		go func() {
 			defer wg.Done()
 			for j := range ch {
-				r.runJob(ctx, sc, pc, j, out, notRun)
+				r.runJob(ctx, sc, pc, j, out, notRun, refused)
 			}
 		}()
 	}
@@ -205,7 +218,7 @@ func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs [
 // port is closed or silent (refused, timeout), the remaining names on the
 // same target are reported with that outcome without connecting again: the
 // port's state is the same for every name.
-func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, out func(submit.Observation), notRun func(int)) {
+func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, out func(submit.Observation), notRun func(int), refused func(netip.Addr)) {
 	allow, err := allowFor(j)
 	if err != nil || allow == nil {
 		// Fail closed: a job whose allow list the runner cannot build is
@@ -223,12 +236,13 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 		}
 		var dialled netip.Addr
 		p := probe.New(probe.Options{
-			Resolver: r.o.Resolver,
-			Roots:    r.o.Roots,
-			Now:      r.o.Clock.Now,
-			Logger:   r.o.Logger,
-			Allow:    allow,
-			Deny:     r.o.Deny,
+			Resolver:      r.o.Resolver,
+			Roots:         r.o.Roots,
+			Now:           r.o.Clock.Now,
+			Logger:        r.o.Logger,
+			Allow:         allow,
+			Deny:          r.o.Deny,
+			InternalAllow: r.o.InternalAllow,
 			Pace: func(ctx context.Context, a netip.Addr) error {
 				// Only a wait that ended in a dial is fed back to the
 				// pacer: a cancelled wait is not a network timeout.
@@ -253,11 +267,15 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 				notRun(len(j.SNIs) - i)
 				return
 			}
-			// A refusal by address (the collector's internal deny list or the
-			// always-refused block) is the same for every server name on this
-			// target, so it is reported once for the whole target with a count,
-			// never once per name.
-			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) {
+			// A refusal by address (the collector's internal deny list, the
+			// internal allow list, or the always-refused block) is the same for
+			// every server name on this target, so it is reported once for the
+			// whole target with a count, never once per name.
+			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) || errors.Is(err, probe.ErrNotInternalAllowed) {
+				var nae *probe.NotInternalAllowedError
+				if errors.As(err, &nae) {
+					refused(nae.Addr)
+				}
 				r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "count", len(j.SNIs)-i, "error", err)
 				notRun(len(j.SNIs) - i)
 				return
@@ -324,4 +342,80 @@ func (r *Runner) markCanary(sc *scope.Scope) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.canary[sc.ID] = sc.Version
+}
+
+// maxAllowLineAddresses is how many distinct refused private addresses the log
+// still lists; above it the log only counts them and points at the portal.
+const maxAllowLineAddresses = 100
+
+// allowLineAdvice is the plain warning that goes before the line the operator
+// is offered to copy. It is constant, so it may appear in a metadata-only log.
+const allowLineAdvice = "these addresses come from an order by Meiscope; allow only those you know, and this line replaces the one you have"
+
+// logInternalAllow writes one line about the private addresses the internal
+// allow list refused during a run: the count, and a line the operator can
+// paste to extend the list. It is one line per run, never one per target.
+func (r *Runner) logInternalAllow(ctx context.Context, sc *scope.Scope, refused map[netip.Addr]struct{}) {
+	n := len(refused)
+	if n == 0 {
+		return
+	}
+	addrs := make([]netip.Addr, 0, n)
+	for a := range refused {
+		addrs = append(addrs, a)
+	}
+	slices.SortFunc(addrs, func(x, y netip.Addr) int { return x.Compare(y) })
+	if n > maxAllowLineAddresses {
+		r.o.Logger.WarnContext(ctx, "private targets not contacted: not on MEISCOPE_INTERNAL_ALLOW",
+			"scope", sc.ID, "version", sc.Version, "count", n,
+			"advice", "add the missing addresses in the portal")
+		return
+	}
+	r.o.Logger.WarnContext(ctx, "private targets not contacted: not on MEISCOPE_INTERNAL_ALLOW",
+		"scope", sc.ID, "version", sc.Version, "count", n,
+		"line", allowLineAdvice+" "+r.allowLine(addrs))
+}
+
+// allowLine is the ready assignment the operator may paste: the entries already
+// in the allow list plus the refused private addresses, never an address the
+// deny list or the always-refused block covers.
+func (r *Runner) allowLine(refused []netip.Addr) string {
+	var entries []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			p, perr := netip.ParsePrefix(s)
+			if perr != nil {
+				return // cannot happen: every entry was parsed before
+			}
+			a = p.Addr()
+		}
+		if r.deniedOrForbidden(a) {
+			return
+		}
+		seen[s] = true
+		entries = append(entries, s)
+	}
+	if r.o.InternalAllow != nil {
+		for _, e := range strings.Split(r.o.InternalAllow.String(), ",") {
+			add(e)
+		}
+	}
+	for _, a := range refused {
+		add(a.String())
+	}
+	return "MEISCOPE_INTERNAL_ALLOW='" + strings.Join(entries, ",") + "'"
+}
+
+// deniedOrForbidden reports whether a is on the internal deny list or in the
+// always-refused block, so it must never appear in the offered allow line.
+func (r *Runner) deniedOrForbidden(a netip.Addr) bool {
+	if _, forbidden := probe.ClassifyAddr(a); forbidden {
+		return true
+	}
+	return r.o.Deny.Contains(a)
 }

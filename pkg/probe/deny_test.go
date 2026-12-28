@@ -279,15 +279,15 @@ func TestDenyParsesMappedCIDRAsIPv4(t *testing.T) {
 		t.Fatalf("parsed as %q", got)
 	}
 	for _, a := range []string{"10.1.2.3", "10.1.2.255"} {
-		if !d.contains(netip.MustParseAddr(a)) {
+		if !d.Contains(netip.MustParseAddr(a)) {
 			t.Errorf("%s not denied by ::ffff:10.1.2.0/120", a)
 		}
 	}
 	// The mapped form itself is judged by the IPv4 address it carries too.
-	if !d.contains(netip.MustParseAddr("::ffff:10.1.2.3")) {
+	if !d.Contains(netip.MustParseAddr("::ffff:10.1.2.3")) {
 		t.Error("::ffff:10.1.2.3 not denied")
 	}
-	if d.contains(netip.MustParseAddr("10.1.3.1")) {
+	if d.Contains(netip.MustParseAddr("10.1.3.1")) {
 		t.Error("10.1.3.1 denied by a /24 block")
 	}
 }
@@ -425,7 +425,7 @@ func TestDenyChecksEmbeddedIPv4(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range []string{"::ffff:10.1.2.3", "64:ff9b::a01:203"} {
-		if !d.contains(netip.MustParseAddr(a)) {
+		if !d.Contains(netip.MustParseAddr(a)) {
 			t.Errorf("%s not denied", a)
 		}
 	}
@@ -450,7 +450,7 @@ func TestDenyRefusesZonedAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range []string{"::1%lo0", "2001:db8::1%eth0"} {
-		if !d.contains(netip.MustParseAddr(a)) {
+		if !d.Contains(netip.MustParseAddr(a)) {
 			t.Errorf("%s not denied", a)
 		}
 	}

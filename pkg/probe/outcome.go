@@ -55,7 +55,7 @@ func Outcome(err error) string {
 	}
 	var pe *PhaseError
 	if !errors.As(err, &pe) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, ErrDialGuard) || errors.Is(err, ErrForbiddenTarget) || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrDenied) {
+		errors.Is(err, ErrDialGuard) || errors.Is(err, ErrForbiddenTarget) || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrDenied) || errors.Is(err, ErrNotInternalAllowed) {
 		return ""
 	}
 	switch pe.Phase {
