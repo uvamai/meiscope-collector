@@ -87,8 +87,8 @@ func TestRootSetsUpCredentialsForTheService(t *testing.T) {
 	}
 }
 
-// TestRootSetsUpTheModeForTheService: what "sudo ... privacy init" writes belongs
-// to the service, which could not read its key otherwise.
+// TestRootSetsUpTheModeForTheService: what "sudo ... privacy init" writes, and then
+// rotate and disable, belongs to the service, which could not read its key otherwise.
 func TestRootSetsUpTheModeForTheService(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
@@ -108,23 +108,25 @@ func TestRootSetsUpTheModeForTheService(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := setUp(t, map[string]string{envStateDir: dir}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if markIn(t, dir) == "" {
-		t.Error("no mark")
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) < 9 { // four files of the identity, two for the key, three locks
-		t.Errorf("%v, %v", entries, err)
-	}
-	for _, e := range entries {
-		st, err := e.Info()
-		if err != nil {
-			t.Fatal(err)
+	for _, args := range [][]string{{"init"}, {"rotate", newNames}, {"disable", clearNames}} {
+		if _, err := privacyRun(t, map[string]string{envStateDir: dir}, nil, args...); err != nil {
+			t.Fatalf("%s: %v", args[0], err)
 		}
-		if s := st.Sys().(*syscall.Stat_t); s.Uid != serviceUser || s.Gid != serviceGroup || st.Mode() != 0o600 {
-			t.Errorf("%s: %d:%d %v", e.Name(), s.Uid, s.Gid, st.Mode())
+		if (markIn(t, dir) == "") != (args[0] == "disable") {
+			t.Errorf("%s: mark %q", args[0], markIn(t, dir))
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) < 9 { // four files of the identity, two for the key, three locks
+			t.Errorf("%s: %v, %v", args[0], entries, err)
+		}
+		for _, e := range entries {
+			st, err := e.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := st.Sys().(*syscall.Stat_t); s.Uid != serviceUser || s.Gid != serviceGroup || st.Mode() != 0o600 {
+				t.Errorf("%s: %s: %d:%d %v", args[0], e.Name(), s.Uid, s.Gid, st.Mode())
+			}
 		}
 	}
 }

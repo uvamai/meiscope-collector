@@ -189,6 +189,14 @@ the core accepts it; a crash in the instant between the core's answer and that
 write resends one batch, which the core counts as duplicates. Observations the
 core rejects individually are acknowledged, since resending cannot succeed, with
 one exception, described next.
+**One directory for one collector.** What waits belongs to the collector that read
+it, together with its cursors (`MEISCOPE_ADAPTER_STATE_FILE`). Another collector
+that uses the same directory by mistake stops with "the buffer holds observations
+of another collector identity", and sends and changes nothing. A collector that is
+registered again keeps its id and goes on. If the privacy mode or the key for host
+names was changed, the next run drops what still waits from before, logs how much,
+and reads every source again from the beginning.
+
 Each cycle logs `collector heartbeat` with `buffer_depth`, `buffer_held` and
 `buffer_expired`; the version is in every log line.
 

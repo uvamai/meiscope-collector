@@ -248,6 +248,33 @@ func TestCursorsOfAnotherMode(t *testing.T) {
 	if err := after.Set("cursors", "10"); !errors.Is(err, adapter.ErrOtherEpoch) || file() != old {
 		t.Errorf("saved over the first mode: %v, %s", err, file())
 	}
+	// Reset forgets every cursor for good, whether they are of this mode or not, so
+	// that those of the mode before do not count when it comes back.
+	for _, is := range []string{"full", "h1:one"} {
+		for _, was := range []string{old, now} {
+			write(was)
+			if err := load(is).Reset(); err != nil {
+				t.Fatal(err)
+			}
+			for _, later := range []string{is, "full", "h1:one"} {
+				if s := load(later); s.Get("cursors") != "" || s.Get("epoch") != "" || s.Changed() != (later != is) {
+					t.Errorf("%s: %s after a reset: %s", later, is, file())
+				}
+			}
+		}
+	}
+	write(old)
+	before, after = load("h1:two"), load("h1:one")
+	if err := after.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	now = file()
+	if err := before.Reset(); !errors.Is(err, adapter.ErrOtherEpoch) || file() != now {
+		t.Errorf("a reset by an old run: %v, %s", err, file())
+	}
+	if s, err := adapter.LoadCursors("", "full"); err != nil || s.Set("a", "1") != nil || s.Reset() != nil || s.Get("a") != "" {
+		t.Errorf("without a file: %v", err)
+	}
 	for _, bad := range []string{`{"cursors":{"a":"1"}}`, `[]`} {
 		write(bad)
 		if _, err := adapter.LoadCursors(p, "h1:one"); err == nil {

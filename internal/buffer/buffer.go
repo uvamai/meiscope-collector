@@ -86,6 +86,9 @@ var (
 	// another Policy, or of the same mode with another key. They are not sent or
 	// changed.
 	ErrOtherMode = errors.New("the buffer holds observations collected in another privacy mode or with another hostname key; nothing was sent or changed. Set the mode and the key back until they are sent, or move the buffer directory away: then they are not sent")
+	// ErrDiscard is returned by Open when Options.BeforeDiscard or the deletion
+	// after it has failed. The next Open goes on.
+	ErrDiscard = errors.New("observations of another privacy mode or hostname key could not be dropped, so nothing is sent or collected")
 	// ErrClearWaits is returned by Open in metadata-only mode when observations
 	// wait in the clear and the buffer cannot change them, because its key comes
 	// from the credentials. They are not sent or changed.
@@ -116,8 +119,15 @@ type Options struct {
 	// Policy is the mode the observations are collected in. Enqueue brings them
 	// into its form before they are written, and its epoch is in every segment.
 	// Segments of another one are refused, except readable ones in metadata-only
-	// mode with OwnKeys: Open changes those. There is no buffer without it.
+	// mode with OwnKeys, which Open changes, and those that BeforeDiscard lets go.
+	// There is no buffer without it.
 	Policy privacy.Policy
+	// BeforeDiscard lets Open delete observations that were collected in another
+	// mode or with another hostname key and cannot be brought into the present
+	// form. It is called once before the first one is deleted, and has to make
+	// durable that their sources are read again: they are lost otherwise. After an
+	// error of it nothing is deleted. Without it Open returns ErrOtherMode.
+	BeforeDiscard func() error
 	// Owner says whose observations these are. It is written into every
 	// segment, and segments of another one are refused.
 	Owner    string
@@ -295,6 +305,11 @@ func (b *Buffer) start() error {
 		if err := b.settleKeys(all, damaged, temps); err != nil {
 			return err
 		}
+	}
+	if err := b.discard(all); err != nil {
+		return fmt.Errorf("%w: %w", ErrDiscard, err)
+	}
+	if b.opts.OwnKeys {
 		if err := b.switchMode(all); err != nil {
 			return b.switchError(err)
 		}

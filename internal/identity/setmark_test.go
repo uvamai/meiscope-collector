@@ -3,6 +3,7 @@ package identity_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -118,10 +119,103 @@ func TestSetMarkWaitsForAnotherProcess(t *testing.T) {
 	}
 }
 
-// TestSetMarkBesideARenewal: a renewal is stopped in the middle of its write
-// while the mark is set, and the other way round. Both the new certificate and
-// the mark are there at the end: neither writes back what it read before.
-func TestSetMarkBesideARenewal(t *testing.T) {
+// TestChangeAndRemoveMark: only the mark is changed, wherever it is in the file,
+// and only the one that the caller knows.
+func TestChangeAndRemoveMark(t *testing.T) {
+	s, add := marked(t, testpki.NewRoot(t, "core CA", time.Now()))
+	file := filepath.Join(s.Dir(), "identity.pem")
+	good, to := markOf(markJSON), strings.Repeat("b", 16)
+	at := time.Date(2026, 12, 28, 9, 30, 15, 999, time.FixedZone("", 4*3600))
+	for name, c := range map[string]struct {
+		text, from string
+		rest       string // what is behind the identity without the mark
+		err        error
+	}{
+		"the last thing":        {good, markKeyID, "", nil},
+		"between texts":         {"before\n" + good + "after\n", markKeyID, "before\nafter\n", nil},
+		"line ends of Windows":  {"before\r\n" + strings.ReplaceAll(good, "\n", "\r\n") + "after\r\n", markKeyID, "before\r\nafter\r\n", nil},
+		"no line end":           {strings.TrimSuffix(good, "\n"), markKeyID, "", nil},
+		"another key":           {good, to, "", identity.ErrOtherMark},
+		"no mark":               {"", markKeyID, "", identity.ErrOtherMark},
+		"no mark and no key id": {"", "", "", identity.ErrOtherMark},
+		"twice":                 {good + good, markKeyID, "", identity.ErrMark},
+		"damaged":               {strings.TrimSuffix(good, markEnd), markKeyID, "", identity.ErrMark},
+		"a newer version":       {markOf(`{"version":2}`), markKeyID, "", identity.ErrMark},
+	} {
+		for what, change := range map[string]func() error{
+			"change": func() error { return identity.ChangeMark(s.Dir(), c.from, to, at) },
+			"remove": func() error { return identity.RemoveMark(s.Dir(), c.from) },
+		} {
+			add("")
+			plain := stateFiles(t, s.Dir())["identity.pem"]
+			add(c.text)
+			before := stateFiles(t, s.Dir())
+			err := change()
+			after := stateFiles(t, s.Dir())
+			delete(before, identity.LockFile)
+			delete(after, identity.LockFile)
+			if c.err != nil {
+				if !errors.Is(err, c.err) || !maps.EqualFunc(before, after, bytes.Equal) {
+					t.Errorf("%s, %s: %v, or a file was changed", what, name, err)
+				}
+				continue
+			}
+			want := string(plain) + c.rest
+			m, is, rerr := identity.ReadMark(s.Dir())
+			if what == "change" {
+				want += markOf(`{"version":1,"key_id":"` + to + `","since":"2026-12-28T05:30:15Z"}`)
+				if !is || m.KeyID != to || !m.Since.Equal(at.Truncate(time.Second)) {
+					t.Errorf("%s, %s: %+v", what, name, m)
+				}
+			} else if is {
+				t.Errorf("%s, %s: there is a mark", what, name)
+			}
+			if err != nil || rerr != nil || string(after["identity.pem"]) != want {
+				t.Errorf("%s, %s: %v, %v, or more than the mark was changed", what, name, err, rerr)
+			}
+			delete(before, "identity.pem")
+			delete(after, "identity.pem")
+			if !maps.EqualFunc(before, after, bytes.Equal) {
+				t.Errorf("%s, %s: another file was changed", what, name)
+			}
+			if _, err := identity.Load(s.Dir()); err != nil {
+				t.Errorf("%s, %s: the identity is not loaded: %v", what, name, err)
+			}
+		}
+	}
+	add(good)
+	before := stateFiles(t, s.Dir())["identity.pem"]
+	if err := identity.ChangeMark(s.Dir(), markKeyID, "db01.example", at); err == nil {
+		t.Error("a mark with another word than the id of a key")
+	}
+	if now, err := os.ReadFile(file); err != nil || !bytes.Equal(now, before) { //nolint:gosec // a file of the test
+		t.Errorf("the file was changed: %v", err)
+	}
+}
+
+// TestMarkBesideARenewal: a renewal is stopped in the middle of its write while the
+// mark is set, changed or removed, and the other way round. Both the new
+// certificate and the change are there at the end: neither writes back what it read
+// before. The renewal is also one that was saved and is used only later.
+func TestMarkBesideARenewal(t *testing.T) {
+	other := strings.Repeat("b", 16)
+	for name, c := range map[string]struct {
+		before string
+		change func(dir string) error
+		after  string // the key id
+	}{
+		"set":    {"", func(dir string) error { _, err := identity.SetMark(dir, markKeyID, time.Now()); return err }, markKeyID},
+		"change": {markOf(markJSON), func(dir string) error { return identity.ChangeMark(dir, markKeyID, other, time.Now()) }, other},
+		"remove": {markOf(markJSON), func(dir string) error { return identity.RemoveMark(dir, markKeyID) }, ""},
+	} {
+		for _, saved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, saved %v", name, saved), func(t *testing.T) { markBesideARenewal(t, saved, c.before, c.change, c.after) })
+		}
+	}
+}
+
+func markBesideARenewal(t *testing.T, saved bool, before string, change func(dir string) error, after string) {
+	t.Helper()
 	ca := testpki.NewRoot(t, "core CA", time.Now())
 	for name, c := range map[string]struct {
 		stopAt    string // the file that the first one is about to put in its place
@@ -132,11 +226,21 @@ func TestSetMarkBesideARenewal(t *testing.T) {
 		"the mark is set":    {"identity.pem", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, _ := marked(t, ca)
-			key, cred := creds(t, ca, scopeKey(t, "k1"))
-			cred.CollectorID, cred.ScopeSigningKeys = s.CollectorID(), s.ScopeKeys()
+			s, add := marked(t, ca)
+			add(before)
+			s, err := identity.Load(s.Dir()) // as a service that has read the file before the change
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, cred := credsFrom(t, ca, time.Now(), s.ScopeKeys()...)
 			renew := func() error { return s.Replace(key, cred) }
-			mark := func() error { _, err := identity.SetMark(s.Dir(), markKeyID, time.Now()); return err }
+			if saved {
+				if err := s.SaveRenewal(key, cred); err != nil {
+					t.Fatal(err)
+				}
+				renew = s.UseRenewal
+			}
+			mark := func() error { return change(s.Dir()) }
 			first, second := renew, mark
 			if c.markFirst {
 				first, second = mark, renew
@@ -172,8 +276,8 @@ func TestSetMarkBesideARenewal(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			if m, is, err := identity.ReadMark(s.Dir()); !is || err != nil || m.KeyID != markKeyID {
-				t.Errorf("the mark is lost: %+v, %v", m, err)
+			if m, _, err := identity.ReadMark(s.Dir()); err != nil || m.KeyID != after {
+				t.Errorf("the mark is %+v, want key %q: %v", m, after, err)
 			}
 			now, err := identity.Load(s.Dir())
 			if err != nil {

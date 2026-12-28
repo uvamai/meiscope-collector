@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
@@ -45,55 +46,128 @@ func ReadMark(dir string) (m Mark, marked bool, err error) {
 	return parseMark(block)
 }
 
-// ErrOtherMark is returned by SetMark when the mark names another key.
+// ErrOtherMark is returned for a mark that names another key than the caller
+// knows.
 var ErrOtherMark = errors.New("this collector is set up for metadata-only mode with another key")
 
 // SetMark puts the mark for the key keyID into identity.pem in dir, or keeps the
 // one that is there for the same key, and returns it. Everything else in the file
 // stays as it is. The caller holds statedir.PrivacyLock alone.
-//
-// The file is read and written under LockFile: a renewal does not take
-// PrivacyLock, and writes the same file.
 func SetMark(dir, keyID string, since time.Time) (Mark, error) {
-	want := Mark{KeyID: keyID, Since: since.UTC().Truncate(time.Second)}
+	want := newMark(keyID, since)
 	block, err := want.block()
 	if err != nil {
 		return Mark{}, err
 	}
+	err = rewrite(dir, func(raw []byte, now Mark, marked bool) ([]byte, error) {
+		switch {
+		case marked && now.KeyID != keyID:
+			return nil, ErrOtherMark
+		case marked:
+			want = now // written again: the last time may not have reached the disk
+			return raw, nil
+		}
+		return withMark(raw, block, want)
+	})
+	if err != nil {
+		return Mark{}, err
+	}
+	return want, nil
+}
+
+// ChangeMark replaces the mark for the key from by one for the key to. Another
+// mark, or none, is ErrOtherMark. Otherwise it is as SetMark.
+func ChangeMark(dir, from, to string, since time.Time) error {
+	want := newMark(to, since)
+	block, err := want.block()
+	if err != nil {
+		return err
+	}
+	return rewrite(dir, func(raw []byte, now Mark, marked bool) ([]byte, error) {
+		if !marked || now.KeyID != from {
+			return nil, ErrOtherMark
+		}
+		raw, err := withoutMark(raw)
+		if err != nil {
+			return nil, err
+		}
+		return withMark(raw, block, want)
+	})
+}
+
+// RemoveMark takes the mark for the key from out of the file. Another mark, or
+// none, is ErrOtherMark. Otherwise it is as SetMark.
+func RemoveMark(dir, from string) error {
+	return rewrite(dir, func(raw []byte, now Mark, marked bool) ([]byte, error) {
+		if !marked || now.KeyID != from {
+			return nil, ErrOtherMark
+		}
+		return withoutMark(raw)
+	})
+}
+
+// rewrite replaces identity.pem in dir by what edit makes of its content and of
+// the mark in it. A mark that cannot be read is an error.
+//
+// The file is read and written under LockFile: a renewal does not take
+// PrivacyLock, and writes the same file.
+func rewrite(dir string, edit func(raw []byte, now Mark, marked bool) ([]byte, error)) error {
 	root, err := statedir.OpenRoot(dir, false)
 	if err != nil {
-		return Mark{}, fmt.Errorf("state directory: %w", err)
+		return fmt.Errorf("state directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	files, err := newStateFiles(root)
 	if err != nil {
-		return Mark{}, fmt.Errorf("state directory: %w", err)
+		return fmt.Errorf("state directory: %w", err)
 	}
 	lock, err := files.lock()
 	if err != nil {
-		return Mark{}, fmt.Errorf("state directory: %w", err)
+		return fmt.Errorf("state directory: %w", err)
 	}
 	defer func() { _ = lock.Unlock() }()
 	raw, _, err := files.Read(identityFile, statedir.MaxSetup)
 	if err != nil {
-		return Mark{}, fmt.Errorf("%s: %w", identityFile, err)
+		return fmt.Errorf("%s: %w", identityFile, err)
 	}
 	now, marked, err := parseMark(markBlock(raw))
-	switch {
-	case err != nil:
-		return Mark{}, err
-	case marked && now.KeyID != keyID:
-		return Mark{}, ErrOtherMark
-	case marked:
-		want = now // written again: the last time may not have reached the disk
-	default:
-		raw = append(raw, block...)
-		if now, _, err := parseMark(markBlock(raw)); err != nil || now != want {
-			return Mark{}, fmt.Errorf("%s: %w", identityFile, ErrMark) // the text before it runs into the mark
-		}
+	if err != nil {
+		return err
+	}
+	if raw, err = edit(raw, now, marked); err != nil {
+		return err
 	}
 	_ = clean(files.Dir) // as in write
-	return want, fsutil.Replace(files, identityFile, raw)
+	return fsutil.Replace(files, identityFile, raw)
+}
+
+// withMark returns raw with the block of the mark want behind it.
+func withMark(raw, block []byte, want Mark) ([]byte, error) {
+	raw = slices.Concat(raw, block)
+	if now, _, err := parseMark(markBlock(raw)); err != nil || now != want {
+		return nil, fmt.Errorf("%s: %w", identityFile, ErrMark) // the text before it runs into the mark
+	}
+	return raw, nil
+}
+
+// withoutMark returns raw, which has one good mark, without the lines of the
+// mark. The line ends can be those of an editor on Windows.
+func withoutMark(raw []byte) ([]byte, error) {
+	begin := bytes.Index(raw, []byte("-----BEGIN "+markType+"-----"))
+	end := bytes.Index(raw, []byte("-----END "+markType+"-----"))
+	if begin < 0 || end < begin {
+		return nil, fmt.Errorf("%s: %w", identityFile, ErrMark)
+	}
+	_, after, _ := bytes.Cut(raw[end:], []byte("\n"))
+	raw = slices.Concat(raw[:begin], after)
+	if len(markBlock(raw)) != 0 {
+		return nil, fmt.Errorf("%s: %w", identityFile, ErrMark)
+	}
+	return raw, nil
+}
+
+func newMark(keyID string, since time.Time) Mark {
+	return Mark{KeyID: keyID, Since: since.UTC().Truncate(time.Second)}
 }
 
 // markContent is the JSON in the block.

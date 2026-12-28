@@ -97,28 +97,52 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 	case !set:
 		return privacy.Policy{}, plain("this collector is set up for metadata-only mode, but " + envPrivacyMode + "=" + modeMetadataOnly + " is missing in its settings: add it; nothing is collected or sent")
 	case !marked:
-		return privacy.Policy{}, plain(envPrivacyMode + " is " + modeMetadataOnly + ", but this collector is not set up for metadata-only mode: nothing is collected or sent")
+		return privacy.Policy{}, plain(envPrivacyMode + " is " + modeMetadataOnly + ", but this collector is not set up for metadata-only mode: run \"meiscope-collector privacy init\", or remove the setting to send host names as they are; nothing is collected or sent")
 	}
 	key, err := hostnameKey(ctx, getenv)
 	if err != nil {
 		return privacy.Policy{}, err
 	}
 	if id := key.ID(); id != mark.KeyID {
-		return privacy.Policy{}, tell("the hostname key is not the one this collector was set up with: put the right key back from your backup; nothing is collected or sent",
-			fmt.Errorf("the hostname key is not the one this collector was set up with (expected id %s, found %s): put the right key back from your backup; nothing is collected or sent", mark.KeyID, id))
+		if rotationBegun(getenv, mark.KeyID) {
+			return privacy.Policy{}, plain("the change of the hostname key was begun and not finished. Run \"meiscope-collector privacy rotate\" again; nothing is collected or sent")
+		}
+		return privacy.Policy{}, tell("the hostname key is not the one this collector was set up with: put the right key back from your backup"+orKeyLost+"; nothing is collected or sent",
+			fmt.Errorf("the hostname key is not the one this collector was set up with (expected id %s, found %s): put the right key back from your backup%s; nothing is collected or sent", mark.KeyID, id, orKeyLost))
 	}
 	return privacy.MetadataOnly(key)
 }
 
+// orKeyLost is the way on for a collector whose key nobody has any more.
+const orKeyLost = ", or, if it is lost for good, run \"meiscope-collector privacy rotate --key-lost\": every host then gets a new name"
+
+// rotationBegun reports whether "privacy rotate" has to run again: it ended between
+// its steps, or it ran without the settings of the service and has not changed the
+// key in the file that they name. A place that cannot be read is told by whoever
+// needs it.
+func rotationBegun(getenv func(string) string, markID string) bool {
+	src, elsewhere, err := credentialFiles(getenv)
+	if err != nil {
+		return false
+	}
+	used, _ := placeOf(src)
+	if !elsewhere {
+		return used.begun(markID)
+	}
+	other, _ := placeOf(defaultFiles(getenv))
+	return used.begun(markID) || other.begun(markID) ||
+		used.key.Valid() && carriedOn([]*place{&used, &other}, markID) != nil
+}
+
 // errSetupNotFinished names the state in which the hostname key is there and the
 // mark is not.
-var errSetupNotFinished = plain("the setup of metadata-only mode was begun and not finished: this collector has a hostname key, but no mark in identity.pem. Run \"meiscope-collector privacy init\" again; nothing is collected or sent")
+var errSetupNotFinished = plain("the setup of metadata-only mode was begun and not finished: this collector has a hostname key, but no mark in identity.pem. Run \"meiscope-collector privacy init\" again to finish it, or \"meiscope-collector privacy disable\" to go on without this mode; nothing is collected or sent")
 
 // keyWithoutMark is asked when there is no mark. It returns errSetupNotFinished
 // when the hostname key is there all the same: "privacy init" ended between its
-// two steps, or the host was enrolled again. Somebody has asked for the mode
-// then, so host names are not sent. A credential file that is there and cannot be
-// read may hold the key, and is an error too.
+// two steps or "privacy disable" between its own, or the host was enrolled again.
+// Somebody has asked for the mode then, so host names are not sent. A credential
+// file that is there and cannot be read may hold the key, and is an error too.
 //
 // The state directory is always looked at, also when settings name another place:
 // a command that a person runs does not see the settings of the service, and
@@ -135,7 +159,7 @@ func keyWithoutMark(getenv func(string) string) error {
 			key, _, err = keyIn(place)
 		}
 		if err != nil && !errors.Is(err, credential.ErrVaultNames) { // the values are there all the same
-			return tell("nobody can tell whether host names may be sent, so nothing is collected or sent: a credential file cannot be read. Put it and its key file back from your backup, or move both away if no credential is needed, but only if metadata-only mode was never asked for on this collector",
+			return tell("nobody can tell whether host names may be sent, so nothing is collected or sent: a credential file cannot be read. Put it and its key file back from your backup, or move both away. If the setup of metadata-only mode was begun on this collector, then run \"meiscope-collector privacy init\" before you start it: host names are sent otherwise",
 				fmt.Errorf("nobody can tell whether host names may be sent, so nothing is collected or sent: %w", err))
 		}
 		err = nil
@@ -171,12 +195,12 @@ func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, 
 		text, err = src.Get(ctx, credential.RefHostnameKey)
 	}
 	if err != nil {
-		return privacy.Key{}, tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup; nothing is collected or sent",
-			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup; nothing is collected or sent", credential.RefHostnameKey, err))
+		return privacy.Key{}, tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent",
+			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup%s; nothing is collected or sent", credential.RefHostnameKey, err, orKeyLost))
 	}
 	key, err := privacy.ParseKey(text.Reveal())
 	if err != nil {
-		return privacy.Key{}, fmt.Errorf("credential %s: %w; nothing is collected or sent", credential.RefHostnameKey, err)
+		return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent", err)
 	}
 	return key, nil
 }

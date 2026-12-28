@@ -109,8 +109,24 @@ func (s *CursorStore) Get(name string) Cursor {
 func (s *CursorStore) Set(name string, c Cursor) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save(func() { s.m[name] = c })
+}
+
+// Reset forgets every cursor, durably and in the present epoch, so that each
+// instance is read again from the beginning. It comes before observations are
+// dropped that the cursors count as read: also when the mode is changed back later,
+// the cursors from before do not count again.
+func (s *CursorStore) Reset() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.save(func() { clear(s.m) })
+}
+
+// save makes change and writes the file. After an error of the look at the file
+// nothing is changed.
+func (s *CursorStore) save(change func()) error {
 	if s.path == "" {
-		s.m[name] = c
+		change()
 		return nil
 	}
 	_, of, err := readCursors(s.path)
@@ -120,7 +136,7 @@ func (s *CursorStore) Set(name string, c Cursor) error {
 	if of != "" && of != s.epoch && of != s.loaded {
 		return ErrOtherEpoch
 	}
-	s.m[name] = c
+	change()
 	var file any = s.m
 	if s.epoch != firstEpoch {
 		file = cursorFile{Epoch: s.epoch, Cursors: s.m}

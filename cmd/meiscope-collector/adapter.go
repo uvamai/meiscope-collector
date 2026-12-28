@@ -25,7 +25,6 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
-	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
@@ -375,24 +374,41 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		if err != nil {
 			return err
 		}
+	} else {
+		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
+		stateFile = ""
+	}
+	loadCursors := func() (*adapter.CursorStore, error) {
+		c, err := adapter.LoadCursors(stateFile, policy.Epoch())
+		if err == nil && c.Changed() {
+			log.Warn(cursorsRestartMessage)
+		}
+		return c, err
+	}
+	if sub != nil {
 		if dir := getenv("MEISCOPE_BUFFER_DIR"); dir != "" {
-			if buf, err = openBuffer(ctx, dir, getenv, creds, policy, deps.clk, log); err != nil {
+			if buf, err = openBuffer(ctx, getenv, creds, buffer.Options{
+				Dir: dir, Policy: policy, Owner: bufferOwner(store), Clock: deps.clk, Log: log,
+				BeforeDiscard: func() error {
+					c, err := loadCursors()
+					if err != nil {
+						return err
+					}
+					return c.Reset()
+				},
+			}); err != nil {
 				return err
 			}
 			defer func() { _ = buf.Close() }()
 		} else {
 			log.Warn("MEISCOPE_BUFFER_DIR is not set: observations are not buffered while the core is unreachable")
 		}
-	} else {
-		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
-		stateFile = ""
 	}
-	cursors, err := adapter.LoadCursors(stateFile, policy.Epoch())
+	// Only now that nobody else has the buffer: a run that ends before that saves
+	// cursors that count.
+	cursors, err := loadCursors()
 	if err != nil {
 		return err
-	}
-	if cursors.Changed() {
-		log.Warn(cursorsRestartMessage)
 	}
 	// Observations held by an earlier run: the core had them switched off.
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
@@ -468,7 +484,18 @@ func notTheBufferKey(getenv func(string) string, name string, v credential.Secre
 	return fmt.Errorf("the value of %s has the form of the key for the local buffer, and without that key data that waits on this host is lost; nothing was changed. Run the command with %s set as in the settings of the service, or to %s if the service does not set it", name, envBufferKeyRef, DefaultBufferKeyRef)
 }
 
-func openBuffer(ctx context.Context, dir string, getenv func(string) string, creds credential.Source, policy privacy.Policy, clk clock.Clock, log *slog.Logger) (*buffer.Buffer, error) {
+// bufferOwner names the collector whose observations wait in a buffer. Another one
+// that uses the same directory by mistake has cursors of its own, so it must
+// neither send nor drop them. It is empty without an identity.
+func bufferOwner(store *identity.Store) string {
+	if store == nil {
+		return ""
+	}
+	return store.CoreURL() + "\n" + store.CollectorID()
+}
+
+// openBuffer opens the buffer of o with the key that the credentials have for it.
+func openBuffer(ctx context.Context, getenv func(string) string, creds credential.Source, o buffer.Options) (*buffer.Buffer, error) {
 	ref := bufferKeyRef(getenv)
 	s, err := credential.Own(ctx, creds, ref)
 	if err != nil {
@@ -478,7 +505,8 @@ func openBuffer(ctx context.Context, dir string, getenv func(string) string, cre
 	if !ok {
 		return nil, fmt.Errorf("buffer key (credential %s): want %d bytes, base64-encoded", ref, buffer.KeySize)
 	}
-	return buffer.Open(buffer.Options{Dir: dir, Key: credential.NewSecret(string(key)), Policy: policy, Clock: clk, Log: log})
+	o.Key = credential.NewSecret(string(key))
+	return buffer.Open(o)
 }
 
 // adapterCycle runs every instance once, then flushes the buffer. One
