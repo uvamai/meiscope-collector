@@ -42,6 +42,7 @@ Commands:
   ct-baseline --domain D  coverage of the CT poller against the crt.sh baseline
   receiver run         run the optional log-push receiver (disabled by default; docs/install.md)
   credential init|set|delete|list  manage the age-encrypted credential file (docs/install.md)
+  privacy init         set up metadata-only mode, which this version does not offer yet
   adapter list|run     run read-only adapters such as osquery (docs/adapters.md)
 
 Observations are sent to the core only from an enrolled host, with the collector certificate over the
@@ -90,6 +91,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		err = receiverCmd(ctx, args[1:], stderr, getenv, defaultAdapterDeps())
 	case "credential":
 		err = credentialCmd(ctx, args[1:], os.Stdin, stdout, stderr, getenv)
+	case "privacy":
+		err = privacyCmd(ctx, args[1:], os.Stdin, stdout, stderr, getenv)
 	case "adapter":
 		err = adapterCmd(ctx, args[1:], stdout, stderr, getenv, defaultAdapterDeps())
 	case "help", "-h", "--help":

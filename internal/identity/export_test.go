@@ -119,3 +119,15 @@ func OnSync(f func(name string) error) (restore func()) {
 	syncName = func(_ fsutil.FS, name string) error { return f(name) }
 	return func() { syncName = prev }
 }
+
+// BeforeRename has a call of before, with the final name, in front of every
+// rename that gives an identity file that name, until the returned function is
+// called. Tests that use it must not run in parallel.
+func BeforeRename(before func(name string)) (restore func()) {
+	prev := renameIn
+	renameIn = func(s stateFiles, oldname, newname string) error {
+		before(newname)
+		return prev(s, oldname, newname)
+	}
+	return func() { renameIn = prev }
+}

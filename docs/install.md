@@ -545,7 +545,14 @@ of this host. `state_directory_locked` means that the service does not have the
 lock of the state directory ("Locks in the state directory" below).
 `privacy_mode` means that `MEISCOPE_PRIVACY_MODE` or a mark in `identity.pem`
 asks for metadata-only mode. This version has no such mode, so it collects
-nothing rather than send host names; the log says what it found. The certificate
+nothing rather than send host names; the log says what it found. The same
+happens when the credential file holds a `hostname_key` without that mark, or is
+there and cannot be read, because it may hold one. The service looks at the file
+that its settings name and at `credentials.age` in the state directory. If
+`privacy init` ends with an error or is interrupted, then in a version that
+offers this mode do not start the service before the command has worked: the
+key may be in a place that the service does not know, and host names would then
+be sent. The certificate
 is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
 `ct-baseline` and `receiver run` then stop with the same message. The service
 looks once, at its start: restart it after a change.
@@ -864,8 +871,8 @@ every value that has the form of one, 32 bytes in base64, and says how to go
 on.
 
 If the credential file "cannot be decrypted with the identity file", put both
-files back from the same backup. Without a backup start again: move both files
-away, run `credential init`, and store the credentials again. Data that waits
+files back from the same backup. Without a backup, and only if metadata-only mode
+was never asked for on this collector, start again: move both files away, run `credential init`, and store the credentials again. Data that waits
 on the host under the old `buffer_key` is then lost.
 
 Keep the identity file and the credential file apart in backups. The values
