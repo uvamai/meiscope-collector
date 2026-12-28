@@ -32,6 +32,7 @@ type Options struct {
 	Roots    *x509.CertPool // default the system roots
 	Logger   *slog.Logger   // default slog.Default()
 	Workers  int            // default DefaultWorkers
+	Deny     *probe.Deny    // internal deny list (MEISCOPE_INTERNAL_DENY)
 }
 
 // Runner probes the targets of verified scopes. Pause stops every scope's
@@ -95,8 +96,8 @@ type Report struct {
 func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Observation)) (Report, error) {
 	jobs, denied := Plan(sc)
 	rep := Report{Planned: len(jobs), Denied: len(denied), Outcomes: map[string]int{}, DryRun: sc.Policy.DryRun}
-	for _, t := range denied {
-		r.o.Logger.InfoContext(ctx, "target on the deny list, not probed", "scope", sc.ID, "host", t.Host, "port", t.Port)
+	if len(denied) > 0 {
+		r.o.Logger.InfoContext(ctx, "targets on the deny list, not probed", "scope", sc.ID, "count", len(denied))
 	}
 	if sc.Policy.DryRun {
 		for _, j := range jobs {
@@ -227,6 +228,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			Now:      r.o.Clock.Now,
 			Logger:   r.o.Logger,
 			Allow:    allow,
+			Deny:     r.o.Deny,
 			Pace: func(ctx context.Context, a netip.Addr) error {
 				// Only a wait that ended in a dial is fed back to the
 				// pacer: a cancelled wait is not a network timeout.
@@ -248,6 +250,15 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 		outcome := probe.Outcome(err)
 		if outcome == "" {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {
+				notRun(len(j.SNIs) - i)
+				return
+			}
+			// A refusal by address (the collector's internal deny list or the
+			// always-refused block) is the same for every server name on this
+			// target, so it is reported once for the whole target with a count,
+			// never once per name.
+			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) {
+				r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "count", len(j.SNIs)-i, "error", err)
 				notRun(len(j.SNIs) - i)
 				return
 			}

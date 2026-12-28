@@ -216,6 +216,7 @@ type enrolledRuntime struct {
 	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
 	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
 	policyErr error          // why there is none
+	denyErr   error          // why the internal deny line cannot be read: every scan is refused
 	expired   bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
@@ -314,12 +315,22 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if err != nil {
 		return nil, err
 	}
+	deny, err := loadInternalDeny(getenv)
+	if err != nil {
+		// An unreadable deny line must not end the service: its certificate
+		// would no longer be renewed. The schedule then refuses every scan as
+		// a whole, and /status says why, while renewal and the scope fetch go
+		// on.
+		rt.denyErr = err
+		deny = nil
+		rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
+	}
 	rt.sched = newSchedule(func() ([]scope.Signed, error) {
-		if !rt.mayCollect() {
+		if !rt.mayCollect() || rt.denyErr != nil {
 			return nil, nil
 		}
 		return rt.scopes.Signed(), nil
-	}, keys, schedTracker, log)
+	}, keys, schedTracker, log, deny)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
 	send := submitTo(mode, sub, log)
@@ -562,6 +573,14 @@ const blockedByLock = "state_directory_locked"
 // blockedByMode: the mode does not allow it (loadMode). The log has the cause.
 const blockedByMode = "privacy_mode"
 
+// blockedByDeny: the internal deny line cannot be read. Scanning is refused as
+// a whole; the certificate is still renewed and scopes are still fetched.
+const blockedByDeny = "deny_line"
+
+// blockedByDenyMessage is logged when the internal deny line cannot be read:
+// the service keeps running, but every scan is refused until the line is fixed.
+const blockedByDenyMessage = "nothing is scanned: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
+
 type certificateState struct {
 	State     string              `json:"state"` // valid, renewal_failing, refused or expired
 	NotBefore time.Time           `json:"not_before"`
@@ -617,6 +636,8 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		st.Blocked = blockedByLock
 	case rt.policyErr != nil:
 		st.Blocked = blockedByMode
+	case rt.denyErr != nil:
+		st.Blocked = blockedByDeny
 	}
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.ctErr}
 	if rt.ctPoll != nil {
