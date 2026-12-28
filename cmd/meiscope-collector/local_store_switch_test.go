@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/buffer"
+
 	"github.com/uvamai/meiscope-collector/internal/adapter"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
@@ -245,7 +247,7 @@ func TestHeldObservationsDoNotBlockTheBuffer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err := openBuffer(context.Background(), filepath.Join(s.state, "buffer"), s.env, creds, privacy.Full(), nil, s.deps.clk, quietLog())
+			b, err := openBuffer(context.Background(), s.env, creds, buffer.Options{Dir: filepath.Join(s.state, "buffer"), Policy: privacy.Full(), Owner: ownerIn(t, stateDir(s.env)), Clock: s.deps.clk, Log: quietLog()})
 			if err != nil {
 				t.Fatal(err)
 			}

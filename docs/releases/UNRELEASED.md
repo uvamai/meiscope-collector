@@ -71,6 +71,9 @@ This file is renamed to the version at its release.
   another hostname key are dropped by the next `adapter run`, which counts them in
   the log and reads every source again from the beginning. Before, the command
   stopped with an error.
+- The local buffer belongs to the collector that filled it. `adapter run` of another
+  collector that uses the same `MEISCOPE_BUFFER_DIR` while something waits there is
+  refused: give each collector a directory of its own.
 - `credential set` without a credential file and a key file says to run
   `credential init` first, and no longer to look for a backup.
 - The files with the progress of CT polls and adapters belong to one privacy mode

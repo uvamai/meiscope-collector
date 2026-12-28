@@ -7,6 +7,10 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -265,5 +269,273 @@ func TestDiscardThatFails(t *testing.T) {
 		if err := onlyTheNew(true, d, clk, otherMode); err != nil {
 			t.Errorf("%s: %v", op, err)
 		}
+	}
+}
+
+// mixedDisk has readable observations in four parts, 36 of which wait, and a switch
+// to theMode that was cut at the n-th operation: a stream can have segments of both.
+func mixedDisk(clk clock.Clock, n int) (d *powerloss.Disk, over bool, _ error) {
+	d = powerloss.New()
+	b, err := Open(modes(true, d, clk, &bytes.Buffer{}, privacy.Full()))
+	if err != nil {
+		return nil, false, err
+	}
+	if err := fourPartsOf(b, whole); err != nil {
+		return nil, false, err
+	}
+	if _, err := b.Flush(ctx, &core{calls: 1}, 4); err == nil || b.Depth() != 6 {
+		return nil, false, fmt.Errorf("%d wait: %w", b.Depth(), err)
+	}
+	if err := b.Close(); err != nil {
+		return nil, false, err
+	}
+	d.LoseAt(n)
+	if b, err := Open(modes(true, d, clk, &bytes.Buffer{}, theMode)); err == nil {
+		_ = b.Close()
+	}
+	over = !d.Lost()
+	return d.After(rand.New(rand.NewPCG(uint64(n), 1))), over, nil //nolint:gosec // reproducible on purpose
+}
+
+var counted = regexp.MustCompile(`stream=\S+ observations=(\d+)`)
+
+// TestDiscardBesideReadableOnes: a switch to the mode was cut, and then the key was
+// changed. In the same stream some segments are dropped and others brought into the
+// present form. Each observation is one or the other, the dropped ones are counted
+// once and not as damage, and what stays is sent in its order.
+func TestDiscardBesideReadableOnes(t *testing.T) {
+	clk := newClock()
+	mixed := 0 // times that one stream had both
+	for n, over := 1, false; !over; n++ {
+		d, last, err := mixedDisk(clk, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		over = last
+		kinds := kindsOn(t, d)
+		before, keys := segmentsOn(d), fmt.Sprint(keysOn(d))
+		var log bytes.Buffer
+		o := modes(true, d, clk, &log, otherMode)
+		o.BeforeDiscard = func() error {
+			// Not even a key for the readable ones, or each start that fails leaves one.
+			if segmentsOn(d) != before || fmt.Sprint(keysOn(d)) != keys || fmt.Sprint(kindsOn(t, d)) != fmt.Sprint(kinds) {
+				t.Errorf("operation %d: something was changed before the caller was asked", n)
+			}
+			return nil
+		}
+		b, err := Open(o)
+		if err != nil {
+			t.Fatalf("operation %d: %v", n, err)
+		}
+		waiting, dropped := 0, 0
+		for _, s := range b.everyStream() {
+			waiting += len(s.pending)
+			if s.corrupt != 0 {
+				t.Errorf("operation %d: %s: %d taken for damage", n, s.name, s.corrupt)
+			}
+		}
+		told := log.String()
+		for _, line := range strings.Split(told, "\n") {
+			if m := counted.FindStringSubmatch(line); m != nil && strings.Contains(line, DiscardedMessage) {
+				k, _ := strconv.Atoi(m[1])
+				dropped += k
+			}
+		}
+		if waiting+dropped != 36 || strings.Contains(told, "level=ERROR") {
+			t.Errorf("operation %d: %d wait and %d were dropped, want 36 together\n%s", n, waiting, dropped, told)
+		}
+		for _, k := range kinds {
+			if k == "both" {
+				mixed++
+			}
+		}
+		c := &core{ordered: true, number: func(o submit.Observation) int {
+			if otherMode.Check([]submit.Observation{o}) != nil {
+				return -1
+			}
+			return otherNumber(o)
+		}}
+		if err := drain(b, c); err != nil || slices.Contains(c.got, -1) || len(c.got) != waiting {
+			t.Errorf("operation %d: %d sent of %d: %v", n, len(c.got), waiting, err)
+		}
+	}
+	if mixed == 0 {
+		t.Error("no stream had both kinds, so this shows nothing")
+	}
+}
+
+// otherNumber is modeNumber for otherMode.
+var otherNumber = func() func(submit.Observation) int {
+	numbers := map[string]int{}
+	for i, o := range whole(0, 100) {
+		masked, _, err := otherMode.Apply([]submit.Observation{o})
+		if err != nil || len(masked) != 1 {
+			panic(err)
+		}
+		numbers[masked[0].Target.Path] = i
+	}
+	return func(o submit.Observation) int {
+		if n, ok := numbers[o.Target.Path]; ok {
+			return n
+		}
+		return -1
+	}
+}()
+
+// kindsOn says for each stream whether its segments are readable, hashed or both.
+func kindsOn(t *testing.T, d *powerloss.Disk) map[string]string {
+	t.Helper()
+	b := &Buffer{opts: Options{Dir: dirOnDisk}, fs: d, keys: map[uint32]key{}}
+	if _, _, err := b.readKeys(); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]string{}
+	for name, content := range d.Files() {
+		if !strings.HasSuffix(name, segmentSuffix) {
+			continue
+		}
+		h, err := openHeader(b.keys, segmentText, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind := "hashed"
+		if h.epoch == clearEpoch {
+			kind = "readable"
+		}
+		if was := kinds[h.stream]; was != "" && was != kind {
+			kind = "both"
+		}
+		kinds[h.stream] = kind
+	}
+	return kinds
+}
+
+// TestDiscardKeepsThePosition: what comes next is numbered on from the last record
+// that was delivered, and not from the beginning again.
+func TestDiscardKeepsThePosition(t *testing.T) {
+	clk := newClock()
+	d, err := hashedDisk(true, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(modes(true, d, clk, &bytes.Buffer{}, theMode))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acked := b.acked
+	if err := b.Close(); err != nil || acked < 4 {
+		t.Fatalf("delivered up to %d, %v", acked, err)
+	}
+	o := modes(true, d, clk, &bytes.Buffer{}, otherMode)
+	o.BeforeDiscard = func() error { return nil }
+	for range 2 {
+		if b, err = Open(o); err != nil {
+			t.Fatal(err)
+		}
+		if b.acked != acked || b.next != acked+1 {
+			t.Errorf("delivered up to %d and next %d, want %d and %d", b.acked, b.next, acked, acked+1)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestDiscardOfASegmentInTheWrongPlace: it is of the other key too, so it goes, but
+// nobody can say what of it waited.
+func TestDiscardOfASegmentInTheWrongPlace(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		clk := newClock()
+		d, err := hashedDisk(own, clk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range d.Files() {
+			if strings.HasSuffix(name, segmentSuffix) && path.Base(path.Dir(name)) == mainStream {
+				d.Put(path.Join(dirOnDisk, "ct", segmentName(900)), content)
+			}
+		}
+		var log bytes.Buffer
+		o := modes(own, d, clk, &log, otherMode)
+		o.BeforeDiscard = func() error { return nil }
+		b, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := segmentsOn(d); n != 0 {
+			t.Errorf("own keys %v: %d segments are left", own, n)
+		}
+		if s := log.String(); !strings.Contains(s, "stream=ct observations=10\n") || strings.Contains(s, "level=ERROR") {
+			t.Errorf("own keys %v: %s", own, s)
+		}
+		if err := errors.Join(b.Close(), onlyTheNew(own, d, clk, otherMode)); err != nil {
+			t.Errorf("own keys %v: %v", own, err)
+		}
+	}
+}
+
+// TestDiscardCountsObservationsOnly: a record whose observation was dropped before,
+// because it has no form in the mode, is not dropped once more.
+func TestDiscardCountsObservationsOnly(t *testing.T) {
+	clk, d := newClock(), powerloss.New()
+	b, err := Open(modes(true, d, clk, &bytes.Buffer{}, privacy.Full()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := whole(0, 7)
+	obs[2].Outcome, obs[5].Outcome = "unknown", "unknown"
+	if err := errors.Join(b.Enqueue(ctx, obs), b.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = Open(modes(true, d, clk, &bytes.Buffer{}, theMode)); err != nil || b.Depth() != 5 {
+		t.Fatalf("%v, %d wait", err, b.Depth())
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	o := modes(true, d, clk, &log, otherMode)
+	o.BeforeDiscard = func() error { return nil }
+	if _, err := Open(o); err != nil || !strings.Contains(log.String(), "stream=main observations=5\n") {
+		t.Errorf("%v: %s", err, log.String())
+	}
+}
+
+// TestDiscardThatCannotRead: any read that fails stops the start before the first
+// deletion, so that no count is too low without a word.
+func TestDiscardThatCannotRead(t *testing.T) {
+	clk := newClock()
+	failed := 0
+	for n := 1; ; n++ {
+		d, err := hashedDisk(true, clk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, reads := segmentsOn(d), 0
+		d.Hook = func(op, name string) error {
+			if op == "read" && strings.HasSuffix(name, segmentSuffix) {
+				if reads++; reads == n {
+					return errors.New("no")
+				}
+			}
+			return nil
+		}
+		asked := false
+		o := modes(true, d, clk, &bytes.Buffer{}, otherMode)
+		o.BeforeDiscard = func() error { asked = true; return nil }
+		_, err = Open(o)
+		if reads < n {
+			if err != nil {
+				t.Errorf("nothing failed: %v", err)
+			}
+			break
+		}
+		failed++
+		if err == nil || asked || segmentsOn(d) != before {
+			t.Fatalf("read %d: %v, asked %v, %d of %d segments left", n, err, asked, segmentsOn(d), before)
+		}
+	}
+	if failed < 30 {
+		t.Errorf("only %d reads failed", failed)
 	}
 }

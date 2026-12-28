@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/adapter"
+	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/ct"
@@ -73,7 +74,7 @@ func TestEachPartAsksInItsOwnName(t *testing.T) {
 			return nil
 		},
 		"own spool_key": func(s userSource) error {
-			_, err := openBuffer(ctx, t.TempDir(), envOf(map[string]string{envBufferKeyRef: "spool_key"}), s, privacy.Full(), nil, clk, nil)
+			_, err := openBuffer(ctx, envOf(map[string]string{envBufferKeyRef: "spool_key"}), s, buffer.Options{Dir: t.TempDir(), Policy: privacy.Full(), Clock: clk})
 			return err
 		},
 	} {

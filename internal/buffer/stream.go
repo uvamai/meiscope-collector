@@ -93,7 +93,11 @@ type found struct {
 	position      *uint64 // nil: there is none, or it cannot be used
 	positionKey   uint32
 	temps         []string
+	gone          []span // what discard has deleted
 }
+
+// span is the records from the first up to the one before end.
+type span struct{ first, end uint64 }
 
 // survey reads the beginning of every file below the buffer's directory and
 // changes nothing. An error means that the buffer must not be used: a file
@@ -250,9 +254,12 @@ func (b *Buffer) discard(all []found) error {
 			continue
 		}
 		dir := filepath.Join(b.opts.Dir, f.name)
-		for _, seg := range f.segs {
+		for j, seg := range f.segs {
 			if !seg.other {
 				continue
+			}
+			if j+1 < len(f.segs) { // behind the last one nothing can be missing
+				f.gone = append(f.gone, span{seg.number, f.segs[j+1].number})
 			}
 			if err := b.fs.Remove(filepath.Join(dir, segmentName(seg.number))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -385,6 +392,11 @@ func (s *Stream) load(f found) error {
 		s.segs = append(s.segs, seg)
 		*s.used() += seg.size
 		s.next = max(s.next, seg.end)
+	}
+	for _, g := range f.gone { // dropped and told already, not damaged
+		if first, end := max(g.first, acked+1), min(g.end, s.next); first < end {
+			s.dropped += end - first
+		}
 	}
 	if lost := s.next - acked - 1 - uint64(len(s.pending)) - s.dropped + unknown; lost > 0 {
 		s.corrupt = int(lost) //nolint:gosec // a number of records
