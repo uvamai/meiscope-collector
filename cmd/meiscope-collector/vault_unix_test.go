@@ -89,6 +89,7 @@ func TestRootSetsUpCredentialsForTheService(t *testing.T) {
 
 // TestRootSetsUpTheModeForTheService: what "sudo ... privacy init" writes, and then
 // rotate and disable, belongs to the service, which could not read its key otherwise.
+// What "privacy export" writes belongs to root, and the service cannot read it.
 func TestRootSetsUpTheModeForTheService(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: run by the root step of the unit job in .github/workflows/pr.yml")
@@ -114,6 +115,22 @@ func TestRootSetsUpTheModeForTheService(t *testing.T) {
 		}
 		if (markIn(t, dir) == "") != (args[0] == "disable") {
 			t.Errorf("%s: mark %q", args[0], markIn(t, dir))
+		}
+		if args[0] != "disable" {
+			file := filepath.Join(t.TempDir(), "key")
+			if _, err := exportTo(t, map[string]string{envStateDir: dir}, file); err != nil {
+				t.Fatal(err)
+			}
+			st, err := os.Stat(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := st.Sys().(*syscall.Stat_t); s.Uid != 0 || st.Mode() != 0o600 || contentOf(t, file) != storedKey(t, dir).Text()+"\n" {
+				t.Errorf("%s: the exported file: %d %v", args[0], s.Uid, st.Mode())
+			}
+			if out, err := privacyRun(t, map[string]string{envStateDir: dir, envPrivacyMode: modeMetadataOnly}, nil, "status"); err != nil || !strings.HasPrefix(out, "Mode: metadata-only: host names are sent as hashes") {
+				t.Errorf("%s: status: %v, %s", args[0], err, out)
+			}
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil || len(entries) < 9 { // four files of the identity, two for the key, three locks

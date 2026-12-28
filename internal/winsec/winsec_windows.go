@@ -337,6 +337,33 @@ func Create(root *os.Root, name string, r Rule) (*os.File, error) {
 	return f, nil
 }
 
+// CreatePrivate makes a new file in root that only SYSTEM, Administrators and the
+// user who runs this command can open, whatever the directory hands down. It never
+// opens what exists. The open file is looked at before it is returned; one that is
+// not right, as in a file system without rights, is removed.
+func CreatePrivate(root *os.Root, name string) (*os.File, error) {
+	who, err := user()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl(who, wantedPrivate(who)))
+	if err != nil {
+		return nil, err
+	}
+	f, err := openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE, sd)
+	if err != nil {
+		return nil, err
+	}
+	o, err := lookAt(f)
+	if err == nil {
+		err = o.private(who)
+	}
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("%s: %w", filepath.Join(root.Name(), name), err), remove(f), f.Close())
+	}
+	return f, nil
+}
+
 // remove removes the open file itself, whatever its name is now. It is gone
 // when the last handle is closed.
 func remove(f *os.File) error {

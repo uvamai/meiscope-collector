@@ -28,6 +28,7 @@ internal/egress TestSquidProxy # needs a Linux container
 # Test files that a build constraint leaves out. None of their tests runs on
 # Windows; skipcheck prints how many there are.
 cmd/meiscope-collector enrol_handover_unix_test.go # handing files over to another POSIX user, modes; Windows: enrol_windows_test.go
+cmd/meiscope-collector keyfile_unix_test.go # POSIX modes, owners and symbolic links; Windows: keyfile_windows_test.go
 cmd/meiscope-collector memory_linux_test.go # a switch of the Linux kernel
 cmd/meiscope-collector terminal_linux_test.go # a pseudo-terminal of Linux
 cmd/meiscope-collector tokenfile_fifo_test.go # named pipes in the file system

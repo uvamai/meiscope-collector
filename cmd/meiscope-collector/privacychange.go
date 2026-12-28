@@ -492,6 +492,7 @@ func rotatedText(n rotation, dropped []string, unused map[string]bool, places []
 		"   Meiscope does not have the key and cannot restore it.\n" +
 		"2. Change to the same key on every other collector that had the old one, with\n" +
 		"   privacy rotate --confirm-new-names --key-file -\n" +
+		"   (privacy export writes the key for them)\n" +
 		"3. Start the service.\n\n" +
 		names + "Locations under the old names stay in Meiscope until\n" +
 		"somebody retires them there. Results that waited on this host are dropped at the next\n" +

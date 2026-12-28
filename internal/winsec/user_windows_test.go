@@ -231,3 +231,40 @@ func TestEraseWhatCannotBeOverwritten(t *testing.T) {
 		t.Errorf("still there: %v", err)
 	}
 }
+
+// TestCreatePrivate: whatever the directory hands down, only the system,
+// administrators and the user have rights. The file keeps them with its next name.
+func TestCreatePrivate(t *testing.T) {
+	dir := filepath.Join(base(t), "open")
+	mkdir(t, dir, loose)
+	root, err := OpenDir(dir)
+	check(t, err)
+	defer func() { _ = root.Close() }()
+	f, err := CreatePrivate(root, "temporary")
+	check(t, err)
+	_, err = f.WriteString("content")
+	check(t, errors.Join(err, f.Close()))
+	if _, err := CreatePrivate(root, "temporary"); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a second time: %v", err)
+	}
+	check(t, RenameNew(root, "temporary", "secret"))
+	g, err := OpenPrivate(filepath.Join(dir, "secret"))
+	check(t, err)
+	defer func() { _ = g.Close() }()
+	who, err := user()
+	check(t, err)
+	o, err := lookAt(g)
+	check(t, err)
+	check(t, o.private(who))
+	file(t, filepath.Join(dir, "other"), loose)
+	if err := RenameNew(root, "other", "secret"); !errors.Is(err, os.ErrExist) {
+		t.Errorf("over a file: %v", err)
+	}
+	if b, err := io.ReadAll(g); err != nil || string(b) != "content" {
+		t.Errorf("%q, %v", b, err)
+	}
+	for _, name := range []string{"a:b", `a\b`, "a.", "a "} {
+		_, err := CreatePrivate(root, name)
+		refused(t, name, err, "not a plain file name")
+	}
+}

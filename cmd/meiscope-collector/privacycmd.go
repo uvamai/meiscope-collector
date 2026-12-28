@@ -18,10 +18,13 @@ import (
 
 const privacyUsage = `Usage: meiscope-collector privacy init [--key-file -]
        meiscope-collector privacy rotate --confirm-new-names [--key-lost] [--key-file -]
+       meiscope-collector privacy export --out FILE|-
+       meiscope-collector privacy status
        meiscope-collector privacy disable --confirm-clear-names [--key-lost] [--delete-key]
 
-Changes how this collector is set up for metadata-only mode. Stop the service and
-every other command of the collector first.
+Shows or changes how this collector is set up for metadata-only mode. Before init,
+rotate and disable stop the service and every other command of the collector. The
+service can go on during export and status.
 
 init sets the mode up.
   --key-file -            use the key of another collector, read from standard input
@@ -35,6 +38,14 @@ another run would give every host another name once more.
                           good
   --key-file -            use the new key of another collector, read from standard input
 
+export writes the hostname key for your other collectors. Whoever has the key can find
+out host names from their hashes. It is never shown on a terminal.
+  --out FILE              make this file, readable for you only; it must not exist
+  --out -                 write to standard output, into a pipe
+
+status shows how the mode is set up, without any key. It ends with an error when
+nothing would be collected.
+
 disable ends the mode. From the next start host names are sent as they are.
   --confirm-clear-names   required
   --key-lost              only when the command asks for it: the present key is lost for
@@ -47,7 +58,7 @@ disable ends the mode. From the next start host names are sent as they are.
 // processes that collect. A variable for tests.
 var setupWait = statedir.LockWait
 
-// privacyCmd changes how this collector is set up for metadata-only mode. No
+// privacyCmd shows or changes how this collector is set up for metadata-only mode. No
 // error of it holds a path, a host name, or anything that was typed: a person
 // can put the key itself in a wrong place of the command line.
 func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
@@ -57,7 +68,7 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	flags := flag.NewFlagSet("privacy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // it repeats what was typed
-	var keyFile string
+	var keyFile, out string
 	var confirmed, keyLost, deleteKey bool
 	var usage error
 	switch command {
@@ -74,8 +85,13 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		flags.BoolVar(&confirmed, "confirm-clear-names", false, "")
 		flags.BoolVar(&keyLost, "key-lost", false, "")
 		flags.BoolVar(&deleteKey, "delete-key", false, "")
+	case "export":
+		usage = plain("usage: privacy export --out FILE, or --out - for a pipe; nothing was written")
+		flags.StringVar(&out, "out", "", "")
+	case "status":
+		usage = plain("usage: privacy status")
 	default:
-		return plain("usage: privacy init, privacy rotate or privacy disable; --help after one of them says more")
+		return plain("usage: privacy init, privacy rotate, privacy export, privacy status or privacy disable; --help after one of them says more")
 	}
 	err := flags.Parse(args)
 	readKey := false
@@ -84,7 +100,7 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stderr, privacyUsage)
 		return err
-	case err != nil || flags.NArg() != 0:
+	case err != nil || flags.NArg() != 0 || command == "export" && out == "":
 		return usage
 	case readKey && keyFile != "-": // also when it is empty, as an unset variable of a shell
 		return plain("--key-file can only be -: the key is read from standard input; nothing was changed")
@@ -92,6 +108,10 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	switch command {
 	case "rotate":
 		return privacyRotate(ctx, confirmed, keyLost, readKey, stdin, stdout, stderr, getenv)
+	case "export":
+		return privacyExport(ctx, out, stdout, stderr, getenv)
+	case "status":
+		return privacyShow(ctx, stdout, getenv)
 	case "disable":
 		return privacyDisable(ctx, confirmed, keyLost, deleteKey, stdout, stderr, getenv)
 	}
@@ -322,5 +342,6 @@ func setUpText(keyID string, elsewhere bool) string {
 		"2. Add this line to the settings of the service (collector.env):\n" +
 		"   " + envPrivacyMode + "=" + modeMetadataOnly + "\n" +
 		"3. Start the service.\n\n" +
+		"Your other collectors need the same key: privacy export writes it for them.\n" +
 		"Certificates are still sent as they are, with the names in them.\n"
 }

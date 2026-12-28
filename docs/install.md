@@ -616,6 +616,57 @@ service has started, they belong to the service's user: the command must
 then run as that user, and as root it stops with "… is owned by uid …, not
 by the collector's user (uid 0) or root".
 
+### Show how metadata-only mode is set up
+
+This version does not offer metadata-only mode. `privacy status` works all the same
+and changes nothing; the service can go on. Like the next two commands it does not
+see the settings of the service unless they are loaded first:
+
+```sh
+sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector privacy status'
+```
+
+It shows the mode, the reason when nothing is collected, the mark in `identity.pem`,
+the setting, and the ids of the hostname keys in the credential files. The keys
+themselves are never shown. The exit code is 0 when the collector would collect
+with this setup, and 1 when it would not or when that cannot be told. The service
+reads its mode only when it starts: what it does now is in `GET /status`.
+
+If the setting `MEISCOPE_PRIVACY_MODE` is "not visible here", it is not set, or the
+settings were not loaded.
+
+### Copy the hostname key to another collector
+
+For a collector that is set up for metadata-only mode. All collectors of a company
+need the same hostname key; otherwise the same host has another name on each of them.
+**Whoever has the key can find out host names from their hashes.**
+
+```sh
+sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector privacy export --out /root/hostname-key'
+```
+
+The file is new, and only the user who runs the command can read it, on Windows also
+administrators. A file that exists is never replaced, and the state directory is
+refused. A file system that cannot keep a file from other users, such as FAT, is
+refused too. On Windows the file must be in a folder on a fixed drive.
+
+With `--out -` the key goes to standard output, for a pipe into the command of your
+vault, so that no readable file is made. A terminal and a file behind `>` are
+refused.
+
+1. Move the key through your vault to the other collectors.
+2. Stop the service there. Run `privacy init --key-file -` with the key on standard
+   input, or `privacy rotate --confirm-new-names --key-file -` if that collector had
+   another key until now. Load the settings of the service first, as above.
+3. Compare the key id that both commands print.
+4. Delete the file here and there. A disk, a snapshot or a backup can keep a copy.
+
+If the command is interrupted, a file with a name such as
+`.hostname-key.meiscope-key-…` can stay in that directory, with the key in it,
+readable for the same user only. The same command removes it when it runs again;
+or delete it yourself. If the change of a key was begun and not finished, the
+command refuses until `privacy rotate` has worked.
+
 ### End metadata-only mode
 
 `privacy disable` takes a collector out of metadata-only mode, or out of a setup

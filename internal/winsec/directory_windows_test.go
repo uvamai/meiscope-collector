@@ -344,6 +344,15 @@ func TestADriveWithoutRights(t *testing.T) {
 	_, err = OpenRoot(there, ServiceWrites)
 	refused(t, "OpenRoot", err, "")
 	t.Logf("OpenRoot: %v", err)
+	d, err := OpenDir(there) // of which nothing is checked
+	check(t, err)
+	f, err := CreatePrivate(d, "secret")
+	refused(t, "CreatePrivate", err, "")
+	t.Logf("CreatePrivate: %v, %v", f, err)
+	left, err := os.ReadDir(there)
+	if err := errors.Join(err, d.Close()); err != nil || len(left) != 0 {
+		t.Errorf("CreatePrivate: %v is left, %v", left, err)
+	}
 	err = MakeDir(letter+`:\made`, ServiceWrites)
 	refused(t, "MakeDir", err, "")
 	t.Logf("MakeDir: %v", err)

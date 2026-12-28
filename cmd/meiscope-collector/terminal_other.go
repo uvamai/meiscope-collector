@@ -25,3 +25,9 @@ func hideInput(f *os.File, _ func()) (restore func(), err error) {
 	}
 	return nil, nil
 }
+
+// onScreen reports whether what is written to f can be seen, or nobody can tell.
+func onScreen(f *os.File) bool {
+	st, err := f.Stat()
+	return err != nil || st.Mode()&os.ModeCharDevice != 0
+}
