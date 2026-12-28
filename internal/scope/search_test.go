@@ -162,7 +162,7 @@ func TestSearchHashedRemainder(t *testing.T) {
 	if err := checkHashedRemainder(small, ex2, true); err != nil {
 		t.Fatalf("a /28 with two excluded (14 left): %v", err)
 	}
-	ex3 := append(ex2, netip.MustParsePrefix("10.20.0.3/32"))
+	ex3 := append(append([]netip.Prefix{}, ex2...), netip.MustParsePrefix("10.20.0.3/32"))
 	if err := checkHashedRemainder(small, ex3, true); err == nil || err.Error() != "leave this block out, or search more of it" {
 		t.Fatalf("a /28 with three excluded (13 left): %v", err)
 	}
