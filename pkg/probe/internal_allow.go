@@ -35,33 +35,41 @@ func (e *NotInternalAllowedError) Unwrap() error { return ErrNotInternalAllowed 
 // metadata-only mode.
 func (e *NotInternalAllowedError) NoName() string { return ErrNotInternalAllowed.Error() }
 
-// privateRanges are the private ranges the internal allow list covers:
+// defaultPrivateRanges are the private ranges the internal allow list covers:
 // 10/8, 172.16/12, 192.168/16 and fc00::/7. A private address outside these
-// ranges does not exist; everything else is not gated by the list. It is a
-// variable so a test can point it at loopback (SetInternalAllowPrivateRanges).
-var privateRanges = []netip.Prefix{
+// ranges does not exist; everything else is not gated by the list.
+var defaultPrivateRanges = []netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"),
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"),
 	netip.MustParsePrefix("fc00::/7"),
 }
 
+// privateRanges are the ranges in force. A test points them at loopback
+// (SetInternalAllowPrivateRanges) so it can use loopback addresses as private
+// ones without dialling a real private network.
+var privateRanges = slices.Clone(defaultPrivateRanges)
+
 func privatePrefixes() []netip.Prefix {
 	return privateRanges
 }
 
 // SetInternalAllowPrivateRanges replaces the private ranges for the rest of
-// the process. It exists only for tests: a test cannot dial a real private
-// network, so it points the ranges at loopback and uses loopback addresses as
-// private ones.
+// the process; nil restores the default ranges. It exists only for tests: a
+// test cannot dial a real private network, so it points the ranges at loopback
+// and uses loopback addresses as private ones.
 func SetInternalAllowPrivateRanges(r []netip.Prefix) {
+	if r == nil {
+		privateRanges = slices.Clone(defaultPrivateRanges)
+		return
+	}
 	privateRanges = slices.Clone(r)
 }
 
 // InternalAllow is the collector's internal allow list: the private addresses
-// and blocks the collector may contact. It is the counterpart of Deny: a
-// private address not listed here is refused, whatever a scope says, while a
-// public address is not gated by it at all.
+// and blocks the collector may scan. It is the counterpart of Deny: a private
+// address not listed here is refused, whatever a scope says, while a public
+// address is not gated by it at all.
 type InternalAllow struct {
 	prefixes []netip.Prefix
 }
