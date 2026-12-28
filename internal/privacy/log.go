@@ -72,7 +72,7 @@ func (h *logHandler) WithGroup(name string) slog.Handler {
 // logTexts are the keys whose texts the collector chooses itself, or that are
 // ids and names of keys which the core has chosen.
 var logTexts = []string{
-	"adapter", "component", "ct_interval", "lock", "max_age", "mode", "retry_in",
+	"adapter", "advice", "component", "ct_interval", "lock", "max_age", "mode", "retry_in",
 	"scope_refresh", "source", "starttls", "stream", "switches", "trusts", "version",
 }
 

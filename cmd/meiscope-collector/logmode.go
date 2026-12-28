@@ -297,6 +297,7 @@ var knownErrors = []struct {
 	{err: probe.ErrInvalidPort},
 	{err: probe.ErrForbiddenTarget},
 	{err: probe.ErrDenied},
+	{err: probe.ErrNotInternalAllowed},
 	{err: probe.ErrInvalidTimeout},
 	{err: probe.ErrInvalidSTARTTLS},
 	{err: probe.ErrDialGuard},

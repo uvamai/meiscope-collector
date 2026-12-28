@@ -80,10 +80,10 @@ func (d *Deny) String() string {
 	return strings.Join(parts, ",")
 }
 
-// contains reports whether a is in the deny list. IPv4-mapped and NAT64 forms
+// Contains reports whether a is in the deny list. IPv4-mapped and NAT64 forms
 // are judged by the IPv4 address they carry, so they cannot get around an
 // IPv4 entry.
-func (d *Deny) contains(a netip.Addr) bool {
+func (d *Deny) Contains(a netip.Addr) bool {
 	if d == nil {
 		return false
 	}

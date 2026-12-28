@@ -155,7 +155,7 @@ func TestInternalDenyWiredThroughTheSchedule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newSchedule(scopeFileSource(f.scopeFile), func() (scope.Keyring, error) { return loadKeyring(f.keysFile) }, tr, quietLog(), d)
+	s := newSchedule(scopeFileSource(f.scopeFile), func() (scope.Keyring, error) { return loadKeyring(f.keysFile) }, tr, quietLog(), d, nil, false)
 	s.submit = func(context.Context, []submit.Observation) error { return nil }
 	s.tick(context.Background())
 	s.wg.Wait()

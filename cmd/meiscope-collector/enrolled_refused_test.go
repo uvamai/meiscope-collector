@@ -84,6 +84,9 @@ func newRefusedFixture(t *testing.T) *refusedFixture {
 	t.Helper()
 	clk := clock.NewFake(time.Now().Truncate(time.Second))
 	f := &refusedFixture{enrolledFixture: newEnrolledFixture(t, clk, 0), clk: clk, runs: newFakeRuns(), log: &logBuffer{}, ctHits: &atomic.Int64{}}
+	// A valid allow line keeps the missing-line warning out of these tests: they
+	// are about the core's refusal, not the allow line.
+	f.env[envInternalAllow] = "10.0.0.0/8"
 	ctService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		f.ctHits.Add(1)
 		_, _ = w.Write([]byte("[]"))
