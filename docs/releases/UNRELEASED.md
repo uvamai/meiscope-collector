@@ -42,6 +42,10 @@ This file is renamed to the version at its release.
   a second `enrol` at the same time stops before its code is used.
 - The service and the commands that collect share a second lock,
   `privacy.lock`, on an enrolled host. While another command changes the setup of
+- The service looks at least once an hour whether its certificate must be renewed.
+  A corrected clock or a host that stood still no longer makes a renewal late. A
+  clock that is past the end of the certificate for less than an hour no longer
+  stops the collector.
   the collector, nothing is scanned or polled; `GET /status` then shows
   `"blocked": "state_directory_locked"` (docs/install.md, "Locks in the state
   directory"). The same happens on a state directory in which the service cannot
