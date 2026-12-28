@@ -327,6 +327,25 @@ func (l *Locked) Set(ref, value string) error {
 	})
 }
 
+// ErrOtherHostnameKey is returned by KeepHostnameKey when the file has another key.
+var ErrOtherHostnameKey = errors.New("the credential file has another hostname key already, which was not replaced")
+
+// KeepHostnameKey stores the hostname key, which Set refuses. A key that is there
+// is never replaced by another one: every host would get a new name. The caller
+// holds statedir.PrivacyLock alone.
+func (l *Locked) KeepHostnameKey(text string) error {
+	if text == "" {
+		return errors.New("empty credential value")
+	}
+	return l.change(true, func(m map[string]string) error {
+		if old := m[RefHostnameKey]; old != "" && old != text {
+			return ErrOtherHostnameKey
+		}
+		m[RefHostnameKey] = text
+		return nil
+	})
+}
+
 // Delete removes ref. The keys the collector itself needs are refused: without
 // them, data that waits on this host cannot be read any more.
 func (l *Locked) Delete(ref string) error {

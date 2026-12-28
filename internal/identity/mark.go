@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // Mark in identity.pem says that this collector is set up for metadata-only
@@ -40,6 +43,77 @@ func ReadMark(dir string) (m Mark, marked bool, err error) {
 		return Mark{}, false, err
 	}
 	return parseMark(block)
+}
+
+// ErrOtherMark is returned by SetMark when the mark names another key.
+var ErrOtherMark = errors.New("this collector is set up for metadata-only mode with another key")
+
+// SetMark puts the mark for the key keyID into identity.pem in dir, or keeps the
+// one that is there for the same key, and returns it. Everything else in the file
+// stays as it is. The caller holds statedir.PrivacyLock alone.
+//
+// The file is read and written under LockFile: a renewal does not take
+// PrivacyLock, and writes the same file.
+func SetMark(dir, keyID string, since time.Time) (Mark, error) {
+	want := Mark{KeyID: keyID, Since: since.UTC().Truncate(time.Second)}
+	block, err := want.block()
+	if err != nil {
+		return Mark{}, err
+	}
+	root, err := statedir.OpenRoot(dir, false)
+	if err != nil {
+		return Mark{}, fmt.Errorf("state directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	files, err := newStateFiles(root)
+	if err != nil {
+		return Mark{}, fmt.Errorf("state directory: %w", err)
+	}
+	lock, err := files.lock()
+	if err != nil {
+		return Mark{}, fmt.Errorf("state directory: %w", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+	raw, _, err := files.Read(identityFile, statedir.MaxSetup)
+	if err != nil {
+		return Mark{}, fmt.Errorf("%s: %w", identityFile, err)
+	}
+	now, marked, err := parseMark(markBlock(raw))
+	switch {
+	case err != nil:
+		return Mark{}, err
+	case marked && now.KeyID != keyID:
+		return Mark{}, ErrOtherMark
+	case marked:
+		want = now // written again: the last time may not have reached the disk
+	default:
+		raw = append(raw, block...)
+		if now, _, err := parseMark(markBlock(raw)); err != nil || now != want {
+			return Mark{}, fmt.Errorf("%s: %w", identityFile, ErrMark) // the text before it runs into the mark
+		}
+	}
+	_ = clean(files.Dir) // as in write
+	return want, fsutil.Replace(files, identityFile, raw)
+}
+
+// markContent is the JSON in the block.
+type markContent struct {
+	Version int       `json:"version"`
+	KeyID   string    `json:"key_id"`
+	Since   time.Time `json:"since"`
+}
+
+// block returns the PEM block of the mark.
+func (m Mark) block() ([]byte, error) {
+	b, err := json.Marshal(markContent{markVersion, m.KeyID, m.Since})
+	if err != nil {
+		return nil, err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: markType, Bytes: b})
+	if _, _, err := parseMark(block); err != nil {
+		return nil, errors.New("a mark needs the id of a hostname key and a time")
+	}
+	return block, nil
 }
 
 func readMarkBlock(dir string) ([]byte, error) {
@@ -81,11 +155,7 @@ func parseMark(block []byte) (Mark, bool, error) {
 	if b == nil || len(rest) != 0 {
 		return Mark{}, false, ErrMark
 	}
-	var v struct {
-		Version int       `json:"version"`
-		KeyID   string    `json:"key_id"`
-		Since   time.Time `json:"since"`
-	}
+	var v markContent
 	if json.Unmarshal(b.Bytes, &v) != nil || v.Version != markVersion || !markKeyID.MatchString(v.KeyID) || v.Since.IsZero() {
 		return Mark{}, false, ErrMark
 	}
