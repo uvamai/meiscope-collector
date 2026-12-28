@@ -104,7 +104,7 @@ func TestLoadPrivacy(t *testing.T) {
 		"damaged mark":                {"x", "metadata_only", nil, none, "damaged"},
 		"damaged mark, no setting":    {"x", "", nil, none, "damaged"},
 		"the credential file is gone": {key.ID(), "metadata_only", func() { _ = os.Remove(cred) }, none, "the credential file does not exist"},
-		"its key is gone":             {key.ID(), "metadata_only", func() { _ = os.Remove(filepath.Join(dir, credential.DefaultKeyFile)) }, none, "credentials-key.txt does not exist"},
+		"its key is gone":             {key.ID(), "metadata_only", func() { _ = os.Remove(filepath.Join(dir, credential.DefaultKeyFile)) }, none, "credentials-key.txt: the key file of the credential file does not exist"},
 		"both files are gone":         {key.ID(), "metadata_only", func() { _, _ = os.Remove(cred), os.Remove(filepath.Join(dir, credential.DefaultKeyFile)) }, none, "from your backup"},
 		"no key in the file":          {key.ID(), "metadata_only", func() { storeHostnameKey(t, dir, "") }, none, "from your backup"},
 		"a mistyped key":              {key.ID(), "metadata_only", func() { storeHostnameKey(t, dir, key.Text()+"x") }, none, "this is not a hostname key"},

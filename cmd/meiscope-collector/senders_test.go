@@ -116,7 +116,7 @@ var senders = map[string]func(t *testing.T, mode modeSource, log *slog.Logger) s
 		ctx := context.Background()
 		key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, buffer.KeySize))
 		return sender{core: core, marker: markedName, send: func() error {
-			buf, err := openBuffer(ctx, t.TempDir(), envOf(nil), staticCreds{DefaultBufferKeyRef: key}, mode(), clock.System{}, log)
+			buf, err := openBuffer(ctx, envOf(nil), staticCreds{DefaultBufferKeyRef: key}, buffer.Options{Dir: t.TempDir(), Policy: mode(), Clock: clock.System{}, Log: log})
 			if err != nil {
 				return err
 			}

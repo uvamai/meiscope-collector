@@ -58,7 +58,11 @@ var ErrIdentityPermissions = errors.New("the identity file must not be accessibl
 
 // What can be wrong with the two files. The texts are constant; where one is
 // returned, the file is named beside it.
-const startAgain = ` Put both files back from the same backup. Without one, and only if metadata-only mode was never asked for on this collector, start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault`
+//
+// The last sentence is for a collector whose hostname key was in the file. Without
+// the mark of the mode, which only the end of its setup writes, nothing else stops
+// such a collector from sending host names.
+const startAgain = ` Put both files back from the same backup. Without one, start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault. If this collector was set up for metadata-only mode, or that setup was interrupted, its hostname key is lost too: do not start the service before "privacy rotate --key-lost" has worked, or "privacy init" if the setup was never finished`
 
 var (
 	// ErrNoKeyFile is returned when the credential file is there and its key file is not.
@@ -71,6 +75,8 @@ var (
 	ErrFileDamaged = errors.New("the credential file is damaged or not complete." + startAgain)
 	// ErrFileContent is returned for a credential file that can be decrypted, but holds something else.
 	ErrFileContent = errors.New("the credential file does not hold a reference map, so the collector did not write it." + startAgain)
+	// ErrNotBegun is returned when something is to be stored and neither file is there.
+	ErrNotBegun = errors.New(`there is no credential file and no key file for one yet: run "meiscope-collector credential init" first`)
 )
 
 // Get returns the credential for ref or ErrNotFound.
@@ -191,7 +197,7 @@ func readFile(path string) ([]byte, fs.FileMode, error) {
 func (f FileSource) identities() ([]age.Identity, error) {
 	b, mode, err := readFile(f.IdentityPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the credential identity %s does not exist: put it back from your backup, or run \"meiscope-collector credential init\" if nothing was stored yet: %w", f.IdentityPath, ErrNoKeyFile)
+		return nil, fmt.Errorf("the credential identity %s: %w", f.IdentityPath, ErrNoKeyFile)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
@@ -375,6 +381,32 @@ func (l *Locked) KeepHostnameKey(text string) error {
 	})
 }
 
+// HostnameKeys are the two keys for host names in the file. An empty one is not
+// there.
+type HostnameKeys struct {
+	Key      Secret // host names are hashed with it
+	Previous Secret // was Key before; only for looking up old names
+}
+
+// ChangeHostnameKeys stores what edit makes of the two keys, and everything else
+// as it is. create allows a file that does not exist yet. The caller holds
+// statedir.PrivacyLock alone and has set aside, or been told to drop, what edit
+// removes: without its key no old name can be looked up.
+func (l *Locked) ChangeHostnameKeys(create bool, edit func(*HostnameKeys)) error {
+	return l.change(create, func(m map[string]string) error {
+		k := HostnameKeys{NewSecret(m[RefHostnameKey]), NewSecret(m[RefHostnameKeyPrevious])}
+		edit(&k)
+		for ref, v := range map[string]Secret{RefHostnameKey: k.Key, RefHostnameKeyPrevious: k.Previous} {
+			if v.Empty() {
+				delete(m, ref)
+			} else {
+				m[ref] = v.Reveal()
+			}
+		}
+		return nil
+	})
+}
+
 // Delete removes ref. The keys the collector itself needs are refused: without
 // them, data that waits on this host cannot be read any more.
 func (l *Locked) Delete(ref string) error {
@@ -432,7 +464,8 @@ func (l *Locked) load() (map[string]string, error) {
 // the identity's recipient. create allows a file that does not exist yet.
 func (l *Locked) change(create bool, edit func(m map[string]string) error) error {
 	m, err := l.load()
-	if create && errors.Is(err, ErrNoFile) {
+	none := errors.Is(err, ErrNoFile)
+	if create && none {
 		m, err = map[string]string{}, nil
 	}
 	if err != nil {
@@ -442,6 +475,9 @@ func (l *Locked) change(create bool, edit func(m map[string]string) error) error
 		return err
 	}
 	ids, err := l.file.identities()
+	if none && errors.Is(err, ErrNoKeyFile) {
+		return fmt.Errorf("credential identity %s: %w", l.file.IdentityPath, ErrNotBegun)
+	}
 	if err != nil {
 		return err
 	}

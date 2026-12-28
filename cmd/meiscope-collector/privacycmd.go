@@ -17,11 +17,27 @@ import (
 )
 
 const privacyUsage = `Usage: meiscope-collector privacy init [--key-file -]
+       meiscope-collector privacy rotate --confirm-new-names [--key-lost] [--key-file -]
+       meiscope-collector privacy disable --confirm-clear-names [--delete-key]
 
-Sets this collector up for metadata-only mode. Stop the service and every other
-command of the collector first.
+Changes how this collector is set up for metadata-only mode. Stop the service and
+every other command of the collector first.
 
-  --key-file -   use the key of another collector, read from standard input
+init sets the mode up.
+  --key-file -            use the key of another collector, read from standard input
+
+rotate replaces the hostname key. Every host gets a new name. Only the key before the
+new one is kept, for looking up old names. If the command ends without its last
+message, start the service first: if it collects, the change is complete, and
+another run would give every host another name once more.
+  --confirm-new-names     required
+  --key-lost              the present key is lost for good
+  --key-file -            use the new key of another collector, read from standard input
+
+disable ends the mode. From the next start host names are sent as they are.
+  --confirm-clear-names   required
+  --delete-key            also delete the hostname key and the one before it. Without
+                          a backup nobody can look up the old names any more
 `
 
 // setupWait is how long a command that changes the mode waits for the
@@ -32,23 +48,48 @@ var setupWait = statedir.LockWait
 // error of it holds a path, a host name, or anything that was typed: a person
 // can put the key itself in a wrong place of the command line.
 func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
-	if len(args) == 0 || args[0] != "init" {
-		return plain("usage: privacy init [--key-file -]")
+	command := ""
+	if len(args) != 0 {
+		command, args = args[0], args[1:]
 	}
-	flags := flag.NewFlagSet("privacy init", flag.ContinueOnError)
+	flags := flag.NewFlagSet("privacy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // it repeats what was typed
-	keyFile := flags.String("key-file", "", "")
-	err := flags.Parse(args[1:])
+	var keyFile string
+	var confirmed, keyLost, deleteKey bool
+	var usage error
+	switch command {
+	case "init":
+		usage = plain("usage: privacy init [--key-file -]; nothing was changed")
+		flags.StringVar(&keyFile, "key-file", "", "")
+	case "rotate":
+		usage = plain("usage: privacy rotate --confirm-new-names [--key-lost] [--key-file -]; nothing was changed")
+		flags.StringVar(&keyFile, "key-file", "", "")
+		flags.BoolVar(&confirmed, "confirm-new-names", false, "")
+		flags.BoolVar(&keyLost, "key-lost", false, "")
+	case "disable":
+		usage = plain("usage: privacy disable --confirm-clear-names [--delete-key]; nothing was changed")
+		flags.BoolVar(&confirmed, "confirm-clear-names", false, "")
+		flags.BoolVar(&deleteKey, "delete-key", false, "")
+	default:
+		return plain("usage: privacy init, privacy rotate or privacy disable; --help after one of them says more")
+	}
+	err := flags.Parse(args)
 	readKey := false
-	flags.Visit(func(*flag.Flag) { readKey = true })
+	flags.Visit(func(f *flag.Flag) { readKey = readKey || f.Name == "key-file" })
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stderr, privacyUsage)
 		return err
 	case err != nil || flags.NArg() != 0:
-		return plain("usage: privacy init [--key-file -]; nothing was changed")
-	case readKey && *keyFile != "-": // also when it is empty, as an unset variable of a shell
+		return usage
+	case readKey && keyFile != "-": // also when it is empty, as an unset variable of a shell
 		return plain("--key-file can only be -: the key is read from standard input; nothing was changed")
+	}
+	switch command {
+	case "rotate":
+		return privacyRotate(ctx, confirmed, keyLost, readKey, stdin, stdout, stderr, getenv)
+	case "disable":
+		return privacyDisable(ctx, confirmed, deleteKey, stdout, getenv)
 	}
 	return privacyInit(ctx, readKey, stdin, stdout, stderr, getenv)
 }
@@ -61,43 +102,28 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 	if !metadataOnlyOffered {
 		return because("nothing was changed", errModeNotOffered)
 	}
-	dir := stateDir(getenv)
-	// Before the lock, so that no lock file is left where no collector is.
-	if enrolled, err := identity.Exists(dir); err != nil {
-		return because("the state directory could not be read: run the command as root or as the user of the service, or check MEISCOPE_STATE_DIR; nothing was changed", err)
-	} else if !enrolled {
-		return plain("this collector is not enrolled: run enrol first; nothing was changed")
-	}
-	src, elsewhere, err := credentialFiles(getenv)
+	src, elsewhere, err := enrolledFiles(getenv)
 	if err != nil {
-		return because("set both "+envCredentialFile+" and "+envCredentialKey+", or neither; nothing was changed", err)
+		return err
 	}
-	var given privacy.Key
-	if readKey {
-		text, err := readValue(stdin, stderr, "hostname key")
-		if err != nil {
-			return because("the hostname key could not be read from standard input; nothing was changed", err)
-		}
-		if given, err = privacy.ParseKey(text); err != nil {
-			return because("nothing was changed", err)
-		}
+	given, err := givenKey(readKey, stdin, stderr)
+	if err != nil {
+		return err
 	}
-
+	dir := stateDir(getenv)
 	lock, err := lockSetup(ctx, dir)
 	if err != nil {
 		return err
 	}
 	defer giveBack(lock)
-	// Only now: until the lock was there another command could change both.
-	if _, err := identity.Inspect(dir); err != nil {
-		return because("the identity in the state directory cannot be used; nothing was changed", err)
-	}
-	mark, marked, err := identity.ReadMark(dir)
+	mark, marked, err := setupIn(dir)
 	if err != nil {
-		return because("nothing was changed", err)
+		return err
 	}
 	if !marked {
 		mark = identity.Mark{}
+	} else if rotationBegun(getenv, mark.KeyID) {
+		return plain("the change of the hostname key was begun and not finished: run privacy rotate again to finish it, or privacy disable to go on without this mode; nothing was changed")
 	}
 	var waiting credential.Secret
 	if elsewhere {
@@ -114,6 +140,48 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 	}
 	fmt.Fprint(stdout, setUpText(key.ID(), elsewhere))
 	return nil
+}
+
+// enrolledFiles returns the credential file that the settings name, or else the one
+// in the state directory, when this host is enrolled. It is asked before the lock,
+// so that no lock file is left where no collector is.
+func enrolledFiles(getenv func(string) string) (src credential.FileSource, elsewhere bool, err error) {
+	if enrolled, err := identity.Exists(stateDir(getenv)); err != nil {
+		return src, false, because("the state directory could not be read: run the command as root or as the user of the service, or check MEISCOPE_STATE_DIR; nothing was changed", err)
+	} else if !enrolled {
+		return src, false, plain("this collector is not enrolled: run enrol first; nothing was changed")
+	}
+	if src, elsewhere, err = credentialFiles(getenv); err != nil {
+		return src, false, because("set both "+envCredentialFile+" and "+envCredentialKey+", or neither; nothing was changed", err)
+	}
+	return src, elsewhere, nil
+}
+
+// givenKey reads the key from standard input when read is true.
+func givenKey(read bool, stdin io.Reader, stderr io.Writer) (key privacy.Key, err error) {
+	if !read {
+		return key, nil
+	}
+	text, err := readValue(stdin, stderr, "hostname key")
+	if err != nil {
+		return key, because("the hostname key could not be read from standard input; nothing was changed", err)
+	}
+	if key, err = privacy.ParseKey(text); err != nil {
+		return key, because("nothing was changed", err)
+	}
+	return key, nil
+}
+
+// setupIn returns the mark in dir. The caller holds the lock of lockSetup: until
+// then another command could change it, and the identity too.
+func setupIn(dir string) (mark identity.Mark, marked bool, err error) {
+	if _, err := identity.Inspect(dir); err != nil {
+		return mark, false, because("the identity in the state directory cannot be used; nothing was changed", err)
+	}
+	if mark, marked, err = identity.ReadMark(dir); err != nil {
+		return mark, false, because("put the files of the identity back from your backup, or enrol this collector again; nothing was changed", err)
+	}
+	return mark, marked, nil
 }
 
 // lockSetup takes statedir.PrivacyLock alone, so that nothing collects and no
@@ -190,7 +258,10 @@ func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiti
 	if !stored.Empty() {
 		var err error
 		if key, err = privacy.ParseKey(stored.Reveal()); err != nil {
-			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file", err)
+			if markID == "" {
+				return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup, or run privacy disable, which removes the damaged key, and then this command again", err)
+			}
+			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+orKeyLost, err)
 		}
 		if given.Valid() && given.ID() != key.ID() {
 			return privacy.Key{}, credential.ErrOtherHostnameKey
@@ -198,9 +269,9 @@ func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiti
 	}
 	switch {
 	case markID != "" && !key.Valid():
-		return privacy.Key{}, plain("this collector is set up for metadata-only mode, but its key is gone: put the credential file and its key file back from your backup, or give the key with --key-file -")
+		return privacy.Key{}, plain("this collector is set up for metadata-only mode, but its key is gone: put the credential file and its key file back from your backup, or give the key with --key-file -" + orKeyLost)
 	case markID != "" && key.ID() != markID:
-		return privacy.Key{}, plain("this is not the hostname key that this collector was set up with")
+		return privacy.Key{}, plain("this is not the hostname key that this collector was set up with: put the right one back from your backup" + orKeyLost)
 	case !key.Valid():
 		return privacy.NewKey(), nil
 	}
@@ -224,17 +295,24 @@ func because(what string, err error) error {
 	return &toldError{text: what, noName: what, err: err}
 }
 
+// keyFilesText says where the hostname key is, without a path.
+func keyFilesText(elsewhere bool) string {
+	if elsewhere {
+		return "the files named by " + envCredentialFile + " and " + envCredentialKey
+	}
+	return credential.DefaultFile + " and " + credential.DefaultKeyFile + " in the state directory"
+}
+
 func setUpText(keyID string, elsewhere bool) string {
-	files := credential.DefaultFile + " and " + credential.DefaultKeyFile + " in the state directory"
 	note := "   If the service has the settings " + envCredentialFile + " and " + envCredentialKey + ",\n" +
 		"   it looks for the key elsewhere and will not start to collect.\n"
 	if elsewhere {
-		files, note = "the files named by "+envCredentialFile+" and "+envCredentialKey, ""
+		note = ""
 	}
 	return "This collector is set up for metadata-only mode.\n" +
 		"Key id: " + keyID + " (the same on every collector that has the same key)\n\n" +
 		"Do this now, before you start the service:\n" +
-		"1. Back up the key: " + files + ", both together.\n" +
+		"1. Back up the key: " + keyFilesText(elsewhere) + ", both together.\n" +
 		"   Meiscope does not have the key and cannot restore it. With a new key every host\n" +
 		"   gets a new name.\n" + note +
 		"2. Add this line to the settings of the service (collector.env):\n" +

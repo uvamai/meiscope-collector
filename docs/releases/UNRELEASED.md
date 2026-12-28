@@ -29,8 +29,8 @@ This file is renamed to the version at its release.
   whose credential file is there but cannot be read, for example because its key
   file is lost, now collects and sends nothing: the file may hold a key that asks
   for metadata-only mode. The certificate is still renewed. Put both files back,
-  or, only if metadata-only mode was never asked for on this collector, move both
-  away and store the credentials again. Without a credential file nothing
+  or move both away and store the credentials again. A collector on which the
+  setup of metadata-only mode was begun needs that setup again before it starts. Without a credential file nothing
   changes. The collector also looks at `credentials.age` in the state directory
   when the settings name another file.
 
@@ -66,7 +66,21 @@ This file is renamed to the version at its release.
   `"blocked": "privacy_mode"` (docs/install.md). A renewal keeps the mark of this
   mode in `identity.pem`.
 - The new command `privacy init` prepares metadata-only mode. In this version it
-  only says that the mode is not available, and changes nothing.
+  only says that the mode is not available, and changes nothing. The same holds
+  for `privacy rotate`, which replaces the key that host names are hashed with.
+- The new command `privacy disable` ends metadata-only mode, or a setup of it that
+  was not finished, and works in this version. `--delete-key` also deletes the
+  hostname key; without a backup nobody can then look up the names that were sent
+  with it (docs/install.md, "End metadata-only mode").
+- Observations that wait in the local buffer from another privacy mode or with
+  another hostname key are dropped by the next `adapter run`, which counts them in
+  the log and reads every source again from the beginning. Before, the command
+  stopped with an error.
+- The local buffer belongs to the collector that filled it. `adapter run` of another
+  collector that uses the same `MEISCOPE_BUFFER_DIR` while something waits there is
+  refused: give each collector a directory of its own.
+- `credential set` without a credential file and a key file says to run
+  `credential init` first, and no longer to look for a backup.
 - The files with the progress of CT polls and adapters belong to one privacy mode
   and key; a file of an earlier version is used on. After a change of either, the
   sources are read again from the beginning, and the log says so. The logs in
