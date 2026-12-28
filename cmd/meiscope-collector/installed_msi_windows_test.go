@@ -68,29 +68,37 @@ func TestInstalledProgramAtItsPlace(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	const rights = "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;" + winsec.ServiceSID + ")"
-	base := "MEISCOPE_CT_DOMAINS=file.example\nMEISCOPE_CT_CRTSH_FALLBACK=false\nMEISCOPE_CT_CERTSPOTTER_URL=https://" + service.addr + "\n"
+	const base = "MEISCOPE_CT_DOMAINS=file.example\nMEISCOPE_CT_CRTSH_FALLBACK=false\nMEISCOPE_CT_CERTSPOTTER_URL=https://"
 	for name, c := range map[string]struct {
-		more           string
+		service, more  string
 		called, unused *callCounter
 	}{
-		"a proxy in the file":    {"MEISCOPE_PROXY_URL=http://" + own.addr + "\n", own, service},
-		"no proxy in the file":   {"", service, own},
-		"a refused path":         {envStateDir + "='" + state + "'\n", nil, nil},
-		"the proxy of a machine": {"HTTPS_PROXY=http://" + machine.addr + "\n", nil, nil},
+		"a proxy in the file":    {service.addr, "MEISCOPE_PROXY_URL=http://" + own.addr + "\n", own, service},
+		"no proxy in the file":   {service.addr, "", service, own},
+		"a refused path":         {service.addr, envStateDir + "='" + state + "'\n", nil, nil},
+		"the proxy of a machine": {service.addr, "HTTPS_PROXY=http://" + machine.addr + "\n", nil, nil},
+		// Go never takes the proxy of the machine to this machine itself.
+		"a service elsewhere": {"service.invalid", "", nil, nil},
 	} {
 		file := filepath.Join(outer, settings.File)
 		_ = os.Remove(file)
-		winsectest.File(t, file, rights, base+c.more)
+		winsectest.File(t, file, rights, base+c.service+"\n"+c.more)
 		for _, n := range []*callCounter{own, machine, service} {
 			n.calls.Store(0)
 		}
 		var out, errb bytes.Buffer
-		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		code := run(ctx, []string{"ct-poll"}, &out, &errb, os.Getenv)
 		cancel()
 		text := errb.String()
 		if machine.calls.Load() != 0 {
 			t.Errorf("%s: the proxy of the machine was called", name)
+		}
+		if c.service != service.addr {
+			if own.calls.Load()+service.calls.Load() != 0 || !strings.Contains(text, "service.invalid") {
+				t.Errorf("%s: %s", name, text)
+			}
+			continue
 		}
 		if c.called == nil {
 			if code != 1 || own.calls.Load()+service.calls.Load() != 0 || !strings.Contains(text, file) {
