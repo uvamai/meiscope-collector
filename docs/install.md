@@ -662,7 +662,8 @@ which was not used yet, and keeps the old one. The output has the id of the
 removed key. **After you put `identity.pem` back from a backup that is older than
 the last change of the key, this is wrong:** the new key was used then. In a
 version that offers the mode run `privacy rotate --confirm-new-names` first. It
-finishes with the key that is in use, and no host gets another name. Then run
+finishes with the key that is in use. Its output says that every host gets a new
+name: that happened at the change before, and does not happen again. Then run
 `privacy disable`.
 
 The command changes nothing in these three cases:
