@@ -464,6 +464,16 @@ that has happened: stop the service, delete `/var/lib/meiscope-collector`
 private/meiscope-collector /var/lib/meiscope-collector`; the code used by
 that `enrol` is spent, so ask for a new re-register request.
 
+This matters only on a collector that is set up for metadata-only mode, which
+this version does not offer: a new `identity.pem` has no mark of the mode, so
+nothing is collected until `privacy init` has run again. It keeps the hostname
+key. If a `privacy rotate` was begun and not finished, finish it before you enrol
+again. If it is too late for that, run `privacy init`, not `privacy disable`: both
+keys are still in the credential file, `init` goes on with the new one and keeps
+the old one for looking up old names. `privacy disable` would keep only the new
+one, which no name was sent with. Its output then has the id of the key that it
+removed, and a backup of the credential file from before still has that key.
+
 ### Removing a collector
 
 1. **In the portal first: revoke or retire the collector.** Until then its
@@ -632,9 +642,10 @@ became of the hostname key.
 Without another flag the key stays in the credential file under the name
 `hostname_key_previous`, only for looking up old names. Only one such key is
 kept: if the key had been changed before, the one from before that change is
-removed, and the output says so. Who can read that file and its key file can still
-find out which host an old name in Meiscope belongs to. With `--delete-key` the command deletes this key too, and the one
-before it, in both places:
+removed, and the output says so, with its id. Who can read that file and its key
+file can still find out which host an old name in Meiscope belongs to. With
+`--delete-key` the command deletes this key too, and the one before it, in both
+places:
 
 - Without a backup of the key nobody can find out any more which host an old name
   belongs to, Meiscope included.
@@ -646,10 +657,22 @@ Observations that waited in the local buffer under the old names are dropped at
 the next `adapter run`, and the adapters read everything again. What a source no
 longer has is not sent. The log says how many were dropped.
 
-The command changes nothing in these two cases:
+If a change of the key was begun and not finished, the command removes the new key,
+which was not used yet, and keeps the old one. The output has the id of the
+removed key. **After you put `identity.pem` back from a backup that is older than
+the last change of the key, this is wrong:** the new key was used then. In a
+version that offers the mode run `privacy rotate --confirm-new-names` first. It
+finishes with the key that is in use, and no host gets another name. Then run
+`privacy disable`.
 
+The command changes nothing in these three cases:
+
+- **The hostname key is not there, and no settings name another file.** Run the
+  command as above, with the settings of the service. Only if the service has no
+  `MEISCOPE_CREDENTIAL_FILE` and the key is lost for good, add `--key-lost`.
 - **The mark is damaged.** Put the files of the identity back from your backup, or
-  enrol the collector again.
+  enrol the collector again. If the backup is older than the last change of the
+  key, see above.
 - **A credential file is there and cannot be read.** It may hold the hostname key.
   Put it and its key file back from the same backup. Without a backup, move both
   files away, run the command again, then `credential init`, and store the

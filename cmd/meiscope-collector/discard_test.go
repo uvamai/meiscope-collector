@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -227,6 +228,53 @@ func TestTheBufferOfAnotherCollector(t *testing.T) {
 			}
 			if err := run(one, "one.json", modes[0]); err != nil || one.sent(t) != 125 {
 				t.Errorf("the first collector: %v, %d sent, want 125", err, one.sent(t))
+			}
+		})
+	}
+}
+
+// TestWhoOwnsTheBuffer: at the same core the id of the collector counts, and not how
+// the address of the core is written. In TestTheBufferOfAnotherCollector the ids are
+// the same and the cores are not.
+func TestWhoOwnsTheBuffer(t *testing.T) {
+	const id, core = `("collector_id": ")[^"]*"`, `("core_url": "[^"]*)"`
+	for name, c := range map[string]struct {
+		field, with string
+		same        bool
+	}{
+		"another id at the same core":     {id, `${1}11111111-2222-4333-8444-555555555555"`, false},
+		"the same core, written with a /": {core, `${1}/"`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			deps := adapterTestDeps(staticCreds{DefaultBufferKeyRef: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))})
+			cfg, f := writeConfig(t), newSubmitFixture(t)
+			run := func() error {
+				var out, errb bytes.Buffer
+				return adapterCmd(context.Background(), []string{"run", "--config", cfg}, &out, &errb, f.adapterEnv(map[string]string{
+					"MEISCOPE_BUFFER_DIR": filepath.Join(state, "buffer"), "MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(state, "cursors.json"),
+				}), deps)
+			}
+			f.core.Fail(submit.ObservationsPath, http.StatusServiceUnavailable)
+			if run() == nil {
+				t.Fatal("the core is down")
+			}
+			f.core.Fail(submit.ObservationsPath, 0)
+			file := filepath.Join(f.dir, "identity.json")
+			raw, err := os.ReadFile(file) //nolint:gosec // a file of the test
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := regexp.MustCompile(c.field).ReplaceAll(raw, []byte(c.with))
+			if bytes.Equal(raw, changed) {
+				t.Fatal("the identity was not changed")
+			}
+			if err := os.WriteFile(file, changed, 0o600); err != nil { //nolint:gosec // a file of the test
+				t.Fatal(err)
+			}
+			err = run()
+			if want := map[bool]int{true: 125}[c.same]; errors.Is(err, buffer.ErrOtherOwner) == c.same || c.same && err != nil || f.sent(t) != want {
+				t.Errorf("%v, %d sent, want %d", err, f.sent(t), want)
 			}
 		})
 	}

@@ -71,7 +71,8 @@ This file is renamed to the version at its release.
 - The new command `privacy disable` ends metadata-only mode, or a setup of it that
   was not finished, and works in this version. `--delete-key` also deletes the
   hostname key; without a backup nobody can then look up the names that were sent
-  with it (docs/install.md, "End metadata-only mode").
+  with it (docs/install.md, "End metadata-only mode"). When the key is not found and
+  no settings name another file, the command stops and says so; `--key-lost` goes on.
 - Observations that wait in the local buffer from another privacy mode or with
   another hostname key are dropped by the next `adapter run`, which counts them in
   the log and reads every source again from the beginning. Before, the command

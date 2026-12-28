@@ -18,7 +18,7 @@ import (
 
 const privacyUsage = `Usage: meiscope-collector privacy init [--key-file -]
        meiscope-collector privacy rotate --confirm-new-names [--key-lost] [--key-file -]
-       meiscope-collector privacy disable --confirm-clear-names [--delete-key]
+       meiscope-collector privacy disable --confirm-clear-names [--key-lost] [--delete-key]
 
 Changes how this collector is set up for metadata-only mode. Stop the service and
 every other command of the collector first.
@@ -36,6 +36,7 @@ another run would give every host another name once more.
 
 disable ends the mode. From the next start host names are sent as they are.
   --confirm-clear-names   required
+  --key-lost              the present key is lost for good
   --delete-key            also delete the hostname key and the one before it. Without
                           a backup nobody can look up the old names any more
 `
@@ -67,8 +68,9 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		flags.BoolVar(&confirmed, "confirm-new-names", false, "")
 		flags.BoolVar(&keyLost, "key-lost", false, "")
 	case "disable":
-		usage = plain("usage: privacy disable --confirm-clear-names [--delete-key]; nothing was changed")
+		usage = plain("usage: privacy disable --confirm-clear-names [--key-lost] [--delete-key]; nothing was changed")
 		flags.BoolVar(&confirmed, "confirm-clear-names", false, "")
+		flags.BoolVar(&keyLost, "key-lost", false, "")
 		flags.BoolVar(&deleteKey, "delete-key", false, "")
 	default:
 		return plain("usage: privacy init, privacy rotate or privacy disable; --help after one of them says more")
@@ -89,7 +91,7 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	case "rotate":
 		return privacyRotate(ctx, confirmed, keyLost, readKey, stdin, stdout, stderr, getenv)
 	case "disable":
-		return privacyDisable(ctx, confirmed, deleteKey, stdout, getenv)
+		return privacyDisable(ctx, confirmed, keyLost, deleteKey, stdout, stderr, getenv)
 	}
 	return privacyInit(ctx, readKey, stdin, stdout, stderr, getenv)
 }
