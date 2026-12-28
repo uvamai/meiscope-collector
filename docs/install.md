@@ -276,7 +276,7 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_SCOPE_STATE_FILE` | `<state dir>/scope-versions.json` | the highest scope version accepted per id, so an older signed scope is refused after a restart too |
 | `MEISCOPE_CT_INTERVAL` | `1h` | how often CT is polled; `15m` to `24h`, or `off` |
 | `MEISCOPE_CT_STATE_FILE` | `<state dir>/ct-state.json` | CT progress (public data only); the other `MEISCOPE_CT_*` settings are in [ct.md](ct.md). `MEISCOPE_CT_DOMAINS` is ignored: the owned domains come from the core |
-| `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
+| `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core and to the Certificate Transparency services ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
 | `MEISCOPE_HEALTH_ADDR` | `127.0.0.1:8090` | the local listener of `/healthz` and `/status` ("Local listener" below) |
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer callers that are not on loopback |
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
@@ -987,11 +987,18 @@ written, the service logs that once and tries again within an hour.
 
 ## Proxy
 
-`HTTPS_PROXY`/`NO_PROXY` are honoured; `MEISCOPE_PROXY_URL` (an http or https
-proxy URL without user information) overrides them, and
+`HTTPS_PROXY`/`NO_PROXY` are honoured for calls to the core, to the Certificate
+Transparency services and by the adapters; `MEISCOPE_PROXY_URL` (an http or https
+proxy URL without user information) overrides them, `MEISCOPE_NO_PROXY` lists the
+hosts that are called directly, and
 `MEISCOPE_PROXY_CREDENTIAL` names the credential holding `user:password` for
 proxy authentication. `MEISCOPE_CA_BUNDLE` adds trusted roots for those
-calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment").
+calls (for `enrol` it replaces the built-in bundle instead, see "Enrolment"),
+but not for an enrolled collector's calls to the core, nor for Certificate
+Transparency. If your proxy replaces the certificates of the sites behind it,
+exempt the Certificate Transparency services there, or list them in
+`MEISCOPE_NO_PROXY` and let the collector reach them directly
+([ct.md](ct.md) names them).
 
 ## Log-push receiver (optional, off by default)
 
