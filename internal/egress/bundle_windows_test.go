@@ -27,4 +27,12 @@ func TestBundleThatOthersCanChange(t *testing.T) {
 		}
 		_ = os.Remove(path)
 	}
+	path, link := filepath.Join(dir, "target.pem"), filepath.Join(dir, "link.pem")
+	winsectest.File(t, path, strings.ReplaceAll(winsectest.Admin, "OICI", ""), testpki.PEM(ca.Cert))
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := egress.Transport(egress.Config{CABundle: link}, nil, egress.Options{}); err == nil {
+		t.Error("a link to a good file is followed")
+	}
 }

@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
@@ -75,16 +74,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	if args[0] != "version" && args[0] != "help" && args[0] != "-h" && args[0] != "--help" {
 		// What Go itself reads is in the process, wherever the settings are.
 		err := errors.Join(devCredentialGuard(), httpDebugGuard(getenv), crashReportGuard(runtime.GOOS, getenv))
-		var unused []string
+		var warnings []string
 		if err == nil {
-			getenv, unused, err = settingsFrom(getenv)
+			getenv, warnings, err = settingsFrom(getenv)
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "meiscope-collector: %v\n", err)
 			return 1
 		}
-		if len(unused) > 0 {
-			fmt.Fprintf(stderr, "meiscope-collector: warning: these settings of the environment are not used: %s. Write them into the settings file\n", strings.Join(unused, ", "))
+		for _, w := range warnings {
+			fmt.Fprintf(stderr, "meiscope-collector: warning: %s\n", w)
 		}
 	}
 	var err error

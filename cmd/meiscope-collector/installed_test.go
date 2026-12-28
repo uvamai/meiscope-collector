@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -126,6 +127,11 @@ func TestGuardsLookAtTheProcess(t *testing.T) {
 	if code != 1 || !strings.Contains(errb.String(), "http2debug") || loaded != 0 {
 		t.Errorf("exit %d, loaded %d: %s", code, loaded, errb.String())
 	}
+	errb.Reset()
+	code = run(context.Background(), []string{"adapter", "list"}, &out, &errb, envOf(map[string]string{"GOTRACEBACK": "wer"}))
+	if refused := code == 1 && strings.Contains(errb.String(), "GOTRACEBACK") && loaded == 0; refused != (runtime.GOOS == "windows") {
+		t.Errorf("GOTRACEBACK: exit %d, loaded %d: %s", code, loaded, errb.String())
+	}
 }
 
 func TestCrashReportGuard(t *testing.T) {
@@ -156,14 +162,14 @@ func TestSettingsTakeThePlaceOfTheEnvironment(t *testing.T) {
 		return run(context.Background(), args, &out, &errb, process), out.String() + errb.String()
 	}
 	settingsFrom = func(func(string) string) (func(string) string, []string, error) {
-		return envOf(map[string]string{"MEISCOPE_LOG_LEVEL": "silly"}), []string{"MEISCOPE_LOG_LEVEL"}, nil
+		return envOf(map[string]string{"MEISCOPE_LOG_LEVEL": "silly"}), []string{"first synthetic", "second synthetic"}, nil
 	}
 	code, text := call("run")
 	if code != 1 || !strings.Contains(text, "silly") || strings.Contains(text, "loud") {
 		t.Errorf("exit %d: %s", code, text)
 	}
-	if !strings.Contains(text, "these settings of the environment are not used: MEISCOPE_LOG_LEVEL") {
-		t.Errorf("nothing says that the environment is not used: %s", text)
+	if !strings.Contains(text, "warning: first synthetic\n") || !strings.Contains(text, "warning: second synthetic\n") {
+		t.Errorf("a warning is missing: %s", text)
 	}
 	settingsFrom = func(func(string) string) (func(string) string, []string, error) {
 		return nil, nil, errors.New("synthetic: line 3")

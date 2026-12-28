@@ -121,18 +121,38 @@ func onThisMachine(p string) bool {
 	return path.Clean(rest) == rest
 }
 
-// InEnvironment returns the settings that environ, as from os.Environ, has a
-// value for and that would be used from the file. They are not used, and
-// somebody may believe that they are.
-func InEnvironment(environ []string) []string {
-	var names []string
+// NotUsed returns what to tell somebody about the settings that environ, as from
+// os.Environ, has a value for: none of them is used, and somebody may believe that
+// they are. The texts name them, never a value.
+func NotUsed(environ []string) []string {
+	var forFile, proxy, never []string
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")
 		name = strings.ToUpper(name) // Windows does not tell them apart
-		if may, ok := list[name]; ok && value != "" && (may == allowed || may == localPath) {
-			names = append(names, name)
+		may, ok := list[name]
+		switch {
+		case !ok || value == "":
+		case may == allowed, may == localPath:
+			forFile = append(forFile, name)
+		case may == oneProxy:
+			proxy = append(proxy, name)
+		default:
+			never = append(never, name)
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	var texts []string
+	for _, t := range []struct {
+		names []string
+		text  string
+	}{
+		{forFile, "write them into the settings file"},
+		{proxy, "in the settings file " + oneProxy},
+		{never, "an installed collector does not have them"},
+	} {
+		if len(t.names) > 0 {
+			slices.Sort(t.names)
+			texts = append(texts, "these settings of the environment are not used: "+strings.Join(slices.Compact(t.names), ", ")+"; "+t.text)
+		}
+	}
+	return texts
 }

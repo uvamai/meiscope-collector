@@ -5,15 +5,115 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/settings"
+	"github.com/uvamai/meiscope-collector/internal/winsec"
+	"github.com/uvamai/meiscope-collector/internal/winsec/winsectest"
 )
+
+// callCounter is a listener that counts who calls it.
+type callCounter struct {
+	addr  string
+	calls atomic.Int32
+}
+
+func newCallCounter(t *testing.T) *callCounter {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	c := &callCounter{addr: l.Addr().String()}
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.calls.Add(1)
+			_ = conn.Close()
+		}
+	}()
+	return c
+}
+
+// TestInstalledProgramAtItsPlace uses the real folder and the real environment.
+func TestInstalledProgramAtItsPlace(t *testing.T) {
+	state := identity.DefaultDir()
+	outer := filepath.Dir(state)
+	if _, err := os.Lstat(outer); err == nil {
+		t.Fatalf("%s is there: this test needs a machine without a collector", outer)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(outer) }) // it was not there before
+	if err := errors.Join(winsec.MakeDir(outer, winsec.ServiceReads), winsec.MakeDir(state, winsec.ServiceWrites)); err != nil {
+		t.Fatal(err)
+	}
+	own, machine, service := newCallCounter(t), newCallCounter(t), newCallCounter(t)
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	for name, value := range map[string]string{
+		"ProgramData": elsewhere, envStateDir: elsewhere, "HTTPS_PROXY": "http://" + machine.addr,
+		"MEISCOPE_PROXY_URL": "http://" + machine.addr, "MEISCOPE_CT_DOMAINS": "environment.example",
+	} {
+		t.Setenv(name, value)
+	}
+	const rights = "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;" + winsec.ServiceSID + ")"
+	base := "MEISCOPE_CT_DOMAINS=file.example\nMEISCOPE_CT_CRTSH_FALLBACK=false\nMEISCOPE_CT_CERTSPOTTER_URL=https://" + service.addr + "\n"
+	for name, c := range map[string]struct {
+		more           string
+		called, unused *callCounter
+	}{
+		"a proxy in the file":    {"MEISCOPE_PROXY_URL=http://" + own.addr + "\n", own, service},
+		"no proxy in the file":   {"", service, own},
+		"a refused path":         {envStateDir + "='" + state + "'\n", nil, nil},
+		"the proxy of a machine": {"HTTPS_PROXY=http://" + machine.addr + "\n", nil, nil},
+	} {
+		file := filepath.Join(outer, settings.File)
+		_ = os.Remove(file)
+		winsectest.File(t, file, rights, base+c.more)
+		for _, n := range []*callCounter{own, machine, service} {
+			n.calls.Store(0)
+		}
+		var out, errb bytes.Buffer
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		code := run(ctx, []string{"ct-poll"}, &out, &errb, os.Getenv)
+		cancel()
+		text := errb.String()
+		if machine.calls.Load() != 0 {
+			t.Errorf("%s: the proxy of the machine was called", name)
+		}
+		if c.called == nil {
+			if code != 1 || own.calls.Load()+service.calls.Load() != 0 || !strings.Contains(text, file) {
+				t.Errorf("%s: exit %d: %s", name, code, text)
+			}
+			continue
+		}
+		if c.called.calls.Load() == 0 || c.unused.calls.Load() != 0 {
+			t.Errorf("%s: the wrong way out: %s", name, text)
+		}
+		for _, want := range []string{"MEISCOPE_CT_DOMAINS, MEISCOPE_PROXY_URL; write", "not used: HTTPS_PROXY; ", "not used: MEISCOPE_STATE_DIR; "} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no warning %q: %s", name, want, text)
+			}
+		}
+		if strings.Contains(text, "environment.example") {
+			t.Errorf("%s: a value of the environment: %s", name, text)
+		}
+	}
+	if _, err := os.Lstat(elsewhere); err == nil {
+		t.Error("the directory of the environment was made")
+	}
+}
 
 // TestInstalledProgram is about the program that the installer puts on a machine
 // where nothing is installed yet.

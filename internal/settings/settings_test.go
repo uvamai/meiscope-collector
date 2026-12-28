@@ -99,12 +99,24 @@ func TestPathsOnThisMachineOnly(t *testing.T) {
 	}
 }
 
-func TestInEnvironment(t *testing.T) {
-	got := settings.InEnvironment([]string{
-		"PATH=x", "MEISCOPE_INTERNAL_DENY=192.0.2.1", "Meiscope_Core_Url=y", "HTTPS_PROXY=z", "MEISCOPE_UNKNOWN=1", "MEISCOPE_LOG_LEVEL=", "=C:=C:\\",
+func TestNotUsed(t *testing.T) {
+	got := settings.NotUsed([]string{
+		"PATH=x", "MEISCOPE_INTERNAL_DENY=192.0.2.1", "Meiscope_Core_Url=synthetic", "MEISCOPE_UNKNOWN=1", "MEISCOPE_LOG_LEVEL=", "=C:=C:\\",
+		"MEISCOPE_CREDENTIAL_KEY_FILE=synthetic", "MEISCOPE_CREDENTIAL_FILE=synthetic", "MEISCOPE_CA_BUNDLE=synthetic",
+		"https_proxy=synthetic", "HTTPS_PROXY=synthetic", "No_Proxy=synthetic",
+		"MEISCOPE_STATE_DIR=synthetic", "MEISCOPE_SCOPE_FILE=synthetic", "MEISCOPE_RECEIVER_ENABLED=true", "MEISCOPE_BUFFER_DIR=",
 	})
-	if want := []string{"MEISCOPE_CORE_URL", "MEISCOPE_INTERNAL_DENY"}; !slices.Equal(got, want) {
+	const are = "these settings of the environment are not used: "
+	want := []string{
+		are + "MEISCOPE_CA_BUNDLE, MEISCOPE_CORE_URL, MEISCOPE_CREDENTIAL_FILE, MEISCOPE_CREDENTIAL_KEY_FILE, MEISCOPE_INTERNAL_DENY; write them into the settings file",
+		are + "HTTPS_PROXY, NO_PROXY; in the settings file use MEISCOPE_PROXY_URL, and MEISCOPE_NO_PROXY for hosts that are called directly",
+		are + "MEISCOPE_RECEIVER_ENABLED, MEISCOPE_SCOPE_FILE, MEISCOPE_STATE_DIR; an installed collector does not have them",
+	}
+	if !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := settings.NotUsed([]string{"PATH=x", "MEISCOPE_LOG_LEVEL="}); len(got) != 0 {
+		t.Fatalf("nothing is set: %q", got)
 	}
 }
 

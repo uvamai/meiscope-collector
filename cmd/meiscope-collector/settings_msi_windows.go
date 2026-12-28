@@ -18,10 +18,10 @@ const installed = true
 // packaged is how this program calls its package at the core.
 func packaged(string) string { return "msi" }
 
-// settingsFrom reads the settings from the file. unused names settings of the
-// process that somebody may believe to be used.
-var settingsFrom = func(func(string) string) (getenv func(string) string, unused []string, err error) {
+// settingsFrom reads the settings from the file. warnings are about settings of
+// the process, which somebody may believe to be used.
+var settingsFrom = func(func(string) string) (getenv func(string) string, warnings []string, err error) {
 	egress.IgnoreEnvironment()
 	getenv, err = settings.Load(filepath.Dir(identity.DefaultDir()))
-	return getenv, settings.InEnvironment(os.Environ()), err
+	return getenv, settings.NotUsed(os.Environ()), err
 }

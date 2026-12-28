@@ -16,6 +16,6 @@ func packaged(flag string) string {
 
 // settingsFrom: the settings are in the environment of the process. A test
 // replaces it.
-var settingsFrom = func(process func(string) string) (getenv func(string) string, unused []string, err error) {
+var settingsFrom = func(process func(string) string) (getenv func(string) string, warnings []string, err error) {
 	return process, nil, nil
 }
