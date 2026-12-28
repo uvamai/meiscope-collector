@@ -24,8 +24,10 @@ This file is renamed to the version at its release.
   whose credential file is there but cannot be read, for example because its key
   file is lost, now collects and sends nothing: the file may hold a key that asks
   for metadata-only mode. The certificate is still renewed. Put both files back,
-  or move both away and store the credentials again. Without a credential file
-  nothing changes.
+  or, only if metadata-only mode was never asked for on this collector, move both
+  away and store the credentials again. Without a credential file nothing
+  changes. The collector also looks at `credentials.age` in the state directory
+  when the settings name another file.
 
 ## Changes
 

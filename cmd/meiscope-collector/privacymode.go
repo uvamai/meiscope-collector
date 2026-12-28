@@ -119,26 +119,43 @@ var errSetupNotFinished = plain("the setup of metadata-only mode was begun and n
 // two steps, or the host was enrolled again. Somebody has asked for the mode
 // then, so host names are not sent. A credential file that is there and cannot be
 // read may hold the key, and is an error too.
+//
+// The state directory is always looked at, also when settings name another place:
+// a command that a person runs does not see the settings of the service, and
+// stores the key there.
 func keyWithoutMark(getenv func(string) string) error {
-	src, ok, err := fileSource(getenv)
-	if err == nil && !ok {
-		return nil
+	src, elsewhere, err := credentialFiles(getenv)
+	places := []credential.FileSource{src}
+	if elsewhere {
+		places = append(places, defaultFiles(getenv))
 	}
-	var c credential.Contents
-	if err == nil {
-		c, err = src.Contents()
-	}
-	switch {
-	case errors.Is(err, credential.ErrNoFile):
-		return nil
-	case err != nil && !errors.Is(err, credential.ErrVaultNames): // the values are there all the same
-		return tell("nobody can tell whether host names may be sent, so nothing is collected or sent: the credential file cannot be read. Put it and its key file back from your backup, or move both away if no credential is needed",
-			fmt.Errorf("nobody can tell whether host names may be sent, so nothing is collected or sent: %w", err))
-	}
-	if _, there := c.Get(credential.RefHostnameKey); there {
-		return errSetupNotFinished
+	for _, place := range places {
+		var key credential.Secret
+		if err == nil {
+			key, _, err = keyIn(place)
+		}
+		if err != nil && !errors.Is(err, credential.ErrVaultNames) { // the values are there all the same
+			return tell("nobody can tell whether host names may be sent, so nothing is collected or sent: a credential file cannot be read. Put it and its key file back from your backup, or move both away if no credential is needed, but only if metadata-only mode was never asked for on this collector",
+				fmt.Errorf("nobody can tell whether host names may be sent, so nothing is collected or sent: %w", err))
+		}
+		err = nil
+		if !key.Empty() {
+			return errSetupNotFinished
+		}
 	}
 	return nil
+}
+
+// keyIn returns the hostname key as it is in the credential file src, or an empty
+// Secret. none means that there is no such file. With credential.ErrVaultNames the
+// answer is right.
+func keyIn(src credential.FileSource) (key credential.Secret, none bool, err error) {
+	c, err := src.Contents()
+	if errors.Is(err, credential.ErrNoFile) {
+		return credential.Secret{}, true, nil
+	}
+	key, _ = c.Get(credential.RefHostnameKey)
+	return key, false, err
 }
 
 // hostnameKey reads the key from the credential file. No other source is

@@ -56,7 +56,22 @@ var ErrNoFile = errors.New("the credential file does not exist")
 // ErrIdentityPermissions is returned for an identity file others can read.
 var ErrIdentityPermissions = errors.New("the identity file must not be accessible to group or others (" + advice.FileRights(runtime.GOOS, "chmod 600") + ")")
 
-var errNotDecrypted = errors.New(`credential file cannot be decrypted with the identity file. Put both files back from the same backup, or start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault`)
+// What can be wrong with the two files. The texts are constant; where one is
+// returned, the file is named beside it.
+const startAgain = ` Put both files back from the same backup. Without one, and only if metadata-only mode was never asked for on this collector, start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault`
+
+var (
+	// ErrNoKeyFile is returned when the credential file is there and its key file is not.
+	ErrNoKeyFile = errors.New("the key file of the credential file does not exist." + startAgain)
+	// ErrKeyFile is returned for a key file that holds something else.
+	ErrKeyFile = errors.New("the key file of the credential file is not an age identity file with an X25519 key." + startAgain)
+	// ErrOtherKeyFile is returned when the key file is that of another credential file.
+	ErrOtherKeyFile = errors.New("the credential file cannot be decrypted with the identity file: the two do not belong together." + startAgain)
+	// ErrFileDamaged is returned for a credential file that was cut or changed.
+	ErrFileDamaged = errors.New("the credential file is damaged or not complete." + startAgain)
+	// ErrFileContent is returned for a credential file that can be decrypted, but holds something else.
+	ErrFileContent = errors.New("the credential file does not hold a reference map, so the collector did not write it." + startAgain)
+)
 
 // Get returns the credential for ref or ErrNotFound.
 func (f FileSource) Get(_ context.Context, ref string) (Secret, error) {
@@ -176,7 +191,7 @@ func readFile(path string) ([]byte, fs.FileMode, error) {
 func (f FileSource) identities() ([]age.Identity, error) {
 	b, mode, err := readFile(f.IdentityPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the credential identity %s does not exist: put it back from your backup, or run \"meiscope-collector credential init\" if nothing was stored yet", f.IdentityPath)
+		return nil, fmt.Errorf("the credential identity %s does not exist: put it back from your backup, or run \"meiscope-collector credential init\" if nothing was stored yet: %w", f.IdentityPath, ErrNoKeyFile)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("credential identity: %w", err)
@@ -187,9 +202,19 @@ func (f FileSource) identities() ([]age.Identity, error) {
 	}
 	ids, err := age.ParseIdentities(bytes.NewReader(b))
 	if err != nil {
-		return nil, errors.New("credential identity file is not an age identity file")
+		return nil, fmt.Errorf("credential identity %s: %w", f.IdentityPath, ErrKeyFile)
 	}
 	return ids, nil
+}
+
+// HasKeyFile reports whether the key file is there. One that is there and cannot be
+// used is an error.
+func (f FileSource) HasKeyFile() (bool, error) {
+	_, err := f.identities()
+	if errors.Is(err, ErrNoKeyFile) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // load reads and decrypts the file.
@@ -211,16 +236,20 @@ func (f FileSource) decrypt(enc []byte, err error) (map[string]string, error) {
 		return nil, err
 	}
 	r, err := age.Decrypt(bytes.NewReader(enc), ids...)
+	var other *age.NoIdentityMatchError
+	if errors.As(err, &other) {
+		return nil, fmt.Errorf("credential file %s: %w", f.Path, ErrOtherKeyFile)
+	}
 	if err != nil {
-		return nil, errNotDecrypted
+		return nil, fmt.Errorf("credential file %s: %w", f.Path, ErrFileDamaged)
 	}
 	plain, err := io.ReadAll(io.LimitReader(r, maxFile))
 	if err != nil {
-		return nil, errors.New("credential file is damaged")
+		return nil, fmt.Errorf("credential file %s: %w", f.Path, ErrFileDamaged)
 	}
 	m := map[string]string{}
 	if err := json.Unmarshal(plain, &m); err != nil {
-		return nil, errors.New("credential file does not hold a reference map")
+		return nil, fmt.Errorf("credential file %s: %w", f.Path, ErrFileContent)
 	}
 	return m, nil
 }
@@ -239,7 +268,7 @@ func InitIdentity(path string) error {
 	defer func() { _ = d.Close() }()
 	err = fsutil.CreateNew(d, name, []byte("# meiscope-collector credential keystore (age identity); keep private\n"+id.String()+"\n"))
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists", path)
+		return &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
 	}
 	return err
 }
@@ -420,7 +449,7 @@ func (l *Locked) change(create bool, edit func(m map[string]string) error) error
 	for _, id := range ids {
 		x, ok := id.(*age.X25519Identity)
 		if !ok {
-			return errors.New("credential identity must be an X25519 identity")
+			return fmt.Errorf("credential identity %s: %w", l.file.IdentityPath, ErrKeyFile)
 		}
 		recips = append(recips, x.Recipient())
 	}
@@ -440,7 +469,7 @@ func (l *Locked) change(create bool, edit func(m map[string]string) error) error
 		return err
 	}
 	if buf.Len() > maxFile {
-		return fmt.Errorf("the credential file would be larger than %d KiB; nothing was changed", maxFile>>10)
+		return fmt.Errorf("credential file %s would be %w: more than %d KiB; nothing was changed", l.file.Path, statedir.ErrTooLarge, maxFile>>10)
 	}
 	return fsutil.Replace(l.dir, l.name, buf.Bytes())
 }

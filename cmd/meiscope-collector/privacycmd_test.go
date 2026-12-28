@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
@@ -215,7 +217,7 @@ func TestPrivacyInitWhichKey(t *testing.T) {
 	src := filesIn(dir)
 	for name, c := range map[string]struct {
 		mark   string
-		stored string // the key; "-" is a file with other credentials only
+		stored string // the key; "key file" is one without a credential file, "-" is a file with other credentials only
 		given  string // on standard input
 		want   string // the id of the key afterwards; "new" for one of its own
 		err    string
@@ -224,6 +226,8 @@ func TestPrivacyInitWhichKey(t *testing.T) {
 		"other credentials":                {"", "-", "", "new", ""},
 		"given":                            {"", "", a.Text(), a.ID(), ""},
 		"given, with a line end":           {"", "-", a.Text() + "\r\n", a.ID(), ""},
+		"a key file only":                  {"", "key file", "", "new", ""},
+		"a key file only, given":           {"", "key file", a.Text(), a.ID(), ""},
 		"stored":                           {"", a.Text(), "", a.ID(), ""},
 		"stored and given":                 {"", a.Text(), a.Text(), a.ID(), ""},
 		"stored, another given":            {"", a.Text(), b.Text(), "", "has another hostname key already"},
@@ -248,6 +252,10 @@ func TestPrivacyInitWhichKey(t *testing.T) {
 		setMark(t, dir, c.mark)
 		switch c.stored {
 		case "":
+		case "key file": // as "credential init" leaves it
+			if err := credential.InitIdentity(src.IdentityPath); err != nil {
+				t.Fatal(err)
+			}
 		case "-":
 			storeHostnameKey(t, dir, "")
 		default:
@@ -297,7 +305,7 @@ func remove(path string) error {
 }
 
 // TestPrivacyInitKeepsTheOthersFromAVault: names that come from a vault stay, and
-// a damaged list of them stops the command, as it would stop the service.
+// a damaged list of them stops the command: the service could not read its key.
 func TestPrivacyInitKeepsTheOthersFromAVault(t *testing.T) {
 	offerMode(t)
 	dir := newEnrolledFixture(t, clock.System{}, 0).dir
@@ -311,6 +319,15 @@ func TestPrivacyInitKeepsTheOthersFromAVault(t *testing.T) {
 	}
 	if c, err := src.Contents(); err != nil || fmt.Sprint(c.VaultNames, c.Refs()) != "[from_vault] [api_token hostname_key]" {
 		t.Errorf("%v %v, %v", c.VaultNames, c.Refs(), err)
+	}
+	setMark(t, dir, "")
+	storeCredentials(t, dir, `{"api_token":"x","#vault-names":"zz-marker"}`)
+	before := contentsOf(t, dir)
+	if _, err := setUp(t, map[string]string{envStateDir: dir}, nil); !errors.Is(err, credential.ErrVaultNames) || !strings.Contains(err.Error(), "the list of names that come from the vault is damaged") {
+		t.Errorf("a damaged list: %v", err)
+	}
+	if !maps.Equal(before, contentsOf(t, dir)) {
+		t.Error("a damaged list: a file was changed")
 	}
 }
 
@@ -356,7 +373,7 @@ func TestPrivacyInitRefuses(t *testing.T) {
 	env := map[string]string{envStateDir: dir}
 	before := listing(t, dir)
 	typed := privacy.NewKey().Text()
-	for _, args := range [][]string{{typed}, {"--key-file", typed}, {"--key-file=" + typed}, {"--" + typed}, {"--key-file", "-", typed}, {"--key-file", "/zz-marker/key"}, {"--key-file"}} {
+	for _, args := range [][]string{{typed}, {"--key-file", typed}, {"--key-file=" + typed}, {"--" + typed}, {"--key-file", "-", typed}, {"--key-file", "/zz-marker/key"}, {"--key-file"}, {"--key-file="}, {"--key-file", ""}} {
 		if _, err := setUp(t, env, nil, args...); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
 			t.Errorf("%d arguments: %v", len(args), err)
 		}
@@ -429,12 +446,12 @@ func TestPrivacyInitLooksAgainUnderTheLock(t *testing.T) {
 
 const envInitElsewhere = "TEST_PRIVACY_INIT_DIR"
 
-// initElsewhere starts "privacy init" for dir in another process.
-func initElsewhere(t *testing.T, dir string) (cmd *exec.Cmd, out *bytes.Buffer) {
+// initElsewhere starts "privacy init" for dir in another process, with settings.
+func initElsewhere(t *testing.T, dir string, settings map[string]string) (cmd *exec.Cmd, out *bytes.Buffer) {
 	t.Helper()
 	out = &bytes.Buffer{}
 	cmd = exec.Command(os.Args[0], "-test.run=^TestPrivacyInitElsewhere$", "-test.count=1") //nolint:gosec // the test program itself
-	cmd.Env = append(os.Environ(), envInitElsewhere+"="+dir)
+	cmd.Env = append(os.Environ(), envInitElsewhere+"="+dir, envCredentialFile+"="+settings[envCredentialFile], envCredentialKey+"="+settings[envCredentialKey])
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -451,22 +468,28 @@ func TestPrivacyInitElsewhere(t *testing.T) {
 		return
 	}
 	offerMode(t)
-	if _, err := setUp(t, map[string]string{envStateDir: dir}, nil); err != nil {
+	env := map[string]string{envStateDir: dir, envCredentialFile: os.Getenv(envCredentialFile), envCredentialKey: os.Getenv(envCredentialKey)}
+	if _, err := setUp(t, env, nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // keyWithoutMarkIn stops "privacy init" between its two steps: another process
-// holds the lock for the mark. It returns the key that is stored by then.
-func keyWithoutMarkIn(t *testing.T, dir string) (key privacy.Key, cmd *exec.Cmd, out *bytes.Buffer, release func()) {
+// holds the lock for the mark. It returns the key that is stored by then, in the
+// directory that settings name or else in dir.
+func keyWithoutMarkIn(t *testing.T, dir string, settings map[string]string) (key privacy.Key, cmd *exec.Cmd, out *bytes.Buffer, release func()) {
 	t.Helper()
 	release = lockelsewhere.Hold(t, dir, statedir.IdentityLock, statedir.Exclusive)
-	cmd, out = initElsewhere(t, dir)
+	cmd, out = initElsewhere(t, dir, settings)
+	place := dir
+	if f := settings[envCredentialFile]; f != "" {
+		place = filepath.Dir(f)
+	}
 	eventually(t, "the key is stored", func() bool {
-		if _, err := os.Lstat(filepath.Join(dir, credential.DefaultFile)); err != nil {
+		if _, err := os.Lstat(filepath.Join(place, credential.DefaultFile)); err != nil {
 			return false
 		}
-		key = storedKey(t, dir)
+		key = storedKey(t, place)
 		return key.Valid()
 	})
 	if id := markIn(t, dir); id != "" {
@@ -479,7 +502,7 @@ func keyWithoutMarkIn(t *testing.T, dir string) (key privacy.Key, cmd *exec.Cmd,
 // holds nobody up who changes a credential, but everybody who collects.
 func TestTheKeyComesBeforeTheMark(t *testing.T) {
 	dir := newEnrolledFixture(t, clock.System{}, 0).dir
-	key, cmd, out, release := keyWithoutMarkIn(t, dir)
+	key, cmd, out, release := keyWithoutMarkIn(t, dir, nil)
 	eventually(t, "the credential file is free", func() bool { return lockelsewhere.Free(t, dir, statedir.CredentialsLock) })
 	if lockelsewhere.Free(t, dir, statedir.PrivacyLock) {
 		t.Error("something can collect between the two steps")
@@ -495,40 +518,319 @@ func TestTheKeyComesBeforeTheMark(t *testing.T) {
 
 // TestPrivacyInitIsKilled: the command is killed between the key and the mark.
 // Nothing is collected from then on, with and without the setting, and the
-// command finishes the setup with the same key when it runs again.
+// command finishes the setup with the same key when it runs again. A person who
+// runs it may not have the settings of the service: the key is then in the state
+// directory, and the service, which has them, stops all the same.
 func TestPrivacyInitIsKilled(t *testing.T) {
-	f := newEnrolledFixture(t, clock.System{}, 0)
-	key, cmd, _, release := keyWithoutMarkIn(t, f.dir)
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = cmd.Wait()
-	release()
-	if markIn(t, f.dir) != "" {
-		t.Fatal("the command has ended before it was killed")
-	}
-	for _, offered := range []bool{false, true} {
-		metadataOnlyOffered = offered
-		for setting, want := range map[string]string{"": "begun and not finished", modeFull: "begun and not finished", modeMetadataOnly: "not set up for metadata-only mode"} {
-			env := map[string]string{envStateDir: f.dir, envPrivacyMode: setting}
-			for name, collect := range collectingWith(t, env, func() { t.Error("a command works") }) {
-				if err := collect(context.Background()); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("%s with %q, offered %v: %v", name, setting, offered, err)
+	for name, c := range map[string]struct{ command, service bool }{ // who has the settings of the credential file
+		"no settings":               {false, false},
+		"settings":                  {true, true},
+		"settings only the service": {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEnrolledFixture(t, clock.System{}, 0)
+			other := filesIn(filepath.Join(t.TempDir(), "other"))
+			settings := map[string]string{envCredentialFile: other.Path, envCredentialKey: other.IdentityPath}
+			with := func(has bool, mode string) map[string]string {
+				env := map[string]string{envStateDir: f.dir, envPrivacyMode: mode}
+				if has {
+					maps.Copy(env, settings)
+				}
+				return env
+			}
+			key, cmd, _, release := keyWithoutMarkIn(t, f.dir, with(c.command, ""))
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			release()
+			if markIn(t, f.dir) != "" {
+				t.Fatal("the command has ended before it was killed")
+			}
+			for _, offered := range []bool{false, true} {
+				metadataOnlyOffered = offered
+				for setting, want := range map[string]string{"": "begun and not finished", modeFull: "begun and not finished", modeMetadataOnly: "not set up for metadata-only mode"} {
+					env := with(c.service, setting)
+					for name, collect := range collectingWith(t, env, func() { t.Error("a command works") }) {
+						if err := collect(context.Background()); err == nil || !strings.Contains(err.Error(), want) {
+							t.Errorf("%s with %q, offered %v: %v", name, setting, offered, err)
+						}
+					}
+					if p := modeBeforeCollecting(envOf(env)); p.Valid() {
+						t.Errorf("the log shows names with %q", setting)
+					}
 				}
 			}
-			if p := modeBeforeCollecting(envOf(env)); p.Valid() {
-				t.Errorf("the log shows names with %q", setting)
+			offerMode(t)
+			if _, err := setUp(t, with(c.service, ""), nil); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := modeToCollect(context.Background(), envOf(with(c.service, modeMetadataOnly)), true); err != nil || p.KeyID() != key.ID() {
+				t.Errorf("after the second time: key %q, want %q, %v", p.KeyID(), key.ID(), err)
+			}
+		})
+	}
+}
+
+// TestBothPlacesOfTheKeyAreLookedAt: with settings that name another credential
+// file, the one in the state directory counts too, also when it cannot be read.
+func TestBothPlacesOfTheKeyAreLookedAt(t *testing.T) {
+	const unfinished, unknown = "begun and not finished", "nobody can tell"
+	key := privacy.NewKey().Text()
+	for name, c := range map[string]struct{ named, inState, want string }{
+		"nothing":                       {"", "", ""},
+		"other credentials":             {`{"a":"b"}`, `{"a":"b"}`, ""},
+		"key in the named file":         {`{"hostname_key":"` + key + `"}`, "", unfinished},
+		"key in the state directory":    {`{"a":"b"}`, `{"hostname_key":"` + key + `"}`, unfinished},
+		"no named file, key":            {"", `{"hostname_key":"` + key + `"}`, unfinished},
+		"damaged list, key":             {`{"#vault-names":"x"}`, `{"hostname_key":"` + key + `"}`, unfinished},
+		"named file unreadable":         {"x", `{"a":"b"}`, unknown},
+		"state directory unreadable":    {`{"a":"b"}`, "x", unknown},
+		"no named file, and unreadable": {"", "x", unknown},
+	} {
+		dir, other := t.TempDir(), t.TempDir()
+		for place, content := range map[string]string{other: c.named, dir: c.inState} {
+			if content != "" {
+				storeCredentials(t, place, content)
+			}
+		}
+		src := filesIn(other)
+		err := keyWithoutMark(envOf(map[string]string{envStateDir: dir, envCredentialFile: src.Path, envCredentialKey: src.IdentityPath}))
+		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if c.want == unknown && (!strings.Contains(err.Error()+errorText(err), dir) && !strings.Contains(err.Error(), other) || !strings.Contains(errorText(err), "only if metadata-only mode was never asked for on this collector") || strings.Contains(errorText(err), other)) {
+			t.Errorf("%s: %v; in the log: %s", name, err, errorText(err))
+		}
+	}
+}
+
+// causes are the texts of err and of every error in it.
+func causes(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error() + "\n"
+	switch e := err.(type) { //nolint:errorlint // each error of the chain is looked at by itself
+	case interface{ Unwrap() error }:
+		text += causes(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, one := range e.Unwrap() {
+			text += causes(one)
+		}
+	}
+	return text
+}
+
+// tree is every name below dir, but for the lock that comes before the key.
+func tree(t *testing.T, dir string) string {
+	t.Helper()
+	var names []string
+	if err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		if filepath.Base(p) != statedir.PrivacyLock {
+			names = append(names, p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(names, "\n")
+}
+
+// TestPrivacyInitSaysWhy: whatever is wrong with the two files has a reason of its
+// own in the text and says what to do. The cause names a file, the text does not. A
+// refusal makes nothing.
+func TestPrivacyInitSaysWhy(t *testing.T) {
+	offerMode(t)
+	const backup = "from the same backup"
+	stored := func(t *testing.T, src credential.FileSource) {
+		t.Helper()
+		storeHostnameKey(t, filepath.Dir(src.Path), "")
+	}
+	put := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cut := func(keep func(size int64) int64) func(*testing.T, credential.FileSource) {
+		return func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			stored(t, src)
+			st, err := os.Stat(src.Path)
+			if err == nil {
+				err = os.Truncate(src.Path, keep(st.Size()))
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
-	offerMode(t)
-	env := map[string]string{envStateDir: f.dir}
-	if _, err := setUp(t, env, nil); err != nil {
-		t.Fatal(err)
+	for name, c := range map[string]struct {
+		spoil func(t *testing.T, src credential.FileSource)
+		want  []string
+		late  bool // seen only once the lock is there
+	}{
+		"the key file is lost": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			stored(t, src)
+			if err := os.Remove(src.IdentityPath); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"key file of the credential file does not exist", backup}, false},
+		"the key file of another": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			stored(t, src)
+			another := t.TempDir()
+			storeHostnameKey(t, another, "")
+			put(t, src.IdentityPath, contentsOf(t, another)[credential.DefaultKeyFile])
+		}, []string{"do not belong together", backup}, false},
+		"the key file is no key": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			stored(t, src)
+			put(t, src.IdentityPath, "zz-marker")
+		}, []string{"not an age identity file", backup}, false},
+		"no key, and no credential file": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			put(t, src.IdentityPath, "zz-marker")
+		}, []string{"not an age identity file", backup}, false},
+		"empty":            {cut(func(int64) int64 { return 0 }), []string{"damaged or not complete", backup}, false},
+		"cut at the start": {cut(func(int64) int64 { return 30 }), []string{"damaged or not complete", backup}, false},
+		"cut at the end":   {cut(func(n int64) int64 { return n - 1 }), []string{"damaged or not complete", backup}, false},
+		"wrong content": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			storeCredentials(t, filepath.Dir(src.Path), `["zz-marker"]`)
+		}, []string{"does not hold a reference map", backup}, false},
+		"too large": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			put(t, src.Path, strings.Repeat("x", statedir.MaxSetup+1))
+		}, []string{"a file of the collector is too large"}, false},
+		"a directory in its place": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			if err := os.Mkdir(src.Path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, false},
+		"a directory for the lock": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			if err := os.Mkdir(filepath.Join(filepath.Dir(src.Path), statedir.CredentialsLock), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, true},
+		"no room for the key in the file": {func(t *testing.T, src credential.FileSource) {
+			t.Helper()
+			size := statedir.MaxSetup / 2
+			for range 3 { // the last time the file has 10 bytes less than the limit
+				storeCredentials(t, filepath.Dir(src.Path), `{"a":"`+strings.Repeat("x", size)+`"}`)
+				st, err := os.Stat(src.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size += statedir.MaxSetup - 10 - int(st.Size())
+			}
+			if _, err := src.Contents(); err != nil {
+				t.Fatalf("the file cannot be read before anything is added: %v", err)
+			}
+		}, []string{"a file of the collector is too large"}, true},
+	} {
+		for _, elsewhere := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, settings %v", name, elsewhere), func(t *testing.T) {
+				dir := newEnrolledFixture(t, clock.System{}, 0).dir
+				env := map[string]string{envStateDir: dir}
+				src := filesIn(dir)
+				if elsewhere {
+					src = filesIn(filepath.Join(t.TempDir(), "zz-marker"))
+					if err := os.Mkdir(filepath.Dir(src.Path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					env[envCredentialFile], env[envCredentialKey] = src.Path, src.IdentityPath
+				}
+				c.spoil(t, src)
+				before, beforeState := tree(t, filepath.Dir(src.Path)), tree(t, dir)
+				_, err := setUp(t, env, nil)
+				if err == nil {
+					t.Fatal("it worked")
+				}
+				for _, want := range append(c.want, "metadata-only mode was not set up. Do not start the service before this command has worked: ") {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%q is missing: %v", want, err)
+					}
+				}
+				if all := causes(err); !strings.Contains(all, filepath.Dir(src.Path)) && !strings.Contains(all, statedir.CredentialsLock) {
+					t.Errorf("no cause names a file, so this shows nothing: %s", causes(err))
+				}
+				if strings.Contains(err.Error(), statedir.CredentialsLock) {
+					t.Errorf("the text names a file: %v", err)
+				}
+				if markIn(t, dir) != "" {
+					t.Error("the mark was set")
+				}
+				if !c.late && (tree(t, filepath.Dir(src.Path)) != before || tree(t, dir) != beforeState) {
+					t.Error("a file was made or removed")
+				}
+			})
+		}
 	}
-	env[envPrivacyMode] = modeMetadataOnly
-	if p, err := modeToCollect(context.Background(), envOf(env), true); err != nil || p.KeyID() != key.ID() {
-		t.Errorf("after the second time: key %q, want %q, %v", p.KeyID(), key.ID(), err)
+}
+
+// TestPrivacyInitLooksIntoTheStateDirectoryToo: settings name another credential
+// file, and the one in the state directory cannot be read. It may hold the key that
+// an earlier try has stored, so no new one is made.
+func TestPrivacyInitLooksIntoTheStateDirectoryToo(t *testing.T) {
+	offerMode(t)
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	other := t.TempDir()
+	src := filesIn(other)
+	env := map[string]string{envStateDir: dir, envCredentialFile: src.Path, envCredentialKey: src.IdentityPath}
+	storeCredentials(t, dir, `["zz-marker"]`)
+	if _, err := setUp(t, env, nil); !errors.Is(err, credential.ErrFileContent) || !strings.Contains(err.Error(), "does not hold a reference map") || !strings.Contains(causes(err), dir) {
+		t.Errorf("%v", err)
+	}
+	if left := listing(t, other); left != "" || markIn(t, dir) != "" {
+		t.Errorf("something was stored: %s", left)
+	}
+	storeCredentials(t, dir, `{"api_token":"x","#vault-names":"x"}`) // no key, and that is certain
+	if _, err := setUp(t, env, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestARefusalMakesNoDirectory: the settings name a directory that is not there.
+func TestARefusalMakesNoDirectory(t *testing.T) {
+	offerMode(t)
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	above := t.TempDir()
+	src := filesIn(filepath.Join(above, "none"))
+	env := map[string]string{envStateDir: dir, envCredentialFile: src.Path, envCredentialKey: src.IdentityPath}
+	key := privacy.NewKey()
+	setMark(t, dir, key.ID())
+	before := tree(t, dir)
+	for want, given := range map[string]string{"its key is gone": "", "not the hostname key that this collector": privacy.NewKey().Text()} {
+		var args []string
+		if given != "" {
+			args = []string{"--key-file", "-"}
+		}
+		if _, err := setUp(t, env, strings.NewReader(given), args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+		if left := listing(t, above); left != "" || tree(t, dir) != before {
+			t.Errorf("%s: made %s", want, left)
+		}
+	}
+	if _, err := setUp(t, env, strings.NewReader(key.Text()), "--key-file", "-"); err != nil || storedKey(t, filepath.Dir(src.Path)).ID() != key.ID() {
+		t.Errorf("the right key: %v", err)
+	}
+}
+
+// TestAKeyThatAPowerLossCanRemove: the key is in the file, but it is not known to
+// be on the disk. The text says what that means until the command has worked.
+func TestAKeyThatAPowerLossCanRemove(t *testing.T) {
+	err := keyNotSetUp(fmt.Errorf("%w: /zz-marker", fsutil.ErrNotSynced))
+	noSecret(t, "/zz-marker/state", "", err)
+	for _, want := range []string{"the key is stored", "nothing is collected or sent from now on", "Do not start the service before this command has worked", "Run it again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q is missing: %v", want, err)
+		}
 	}
 }
 
@@ -541,7 +843,7 @@ func TestPrivacyInitBesideRenewals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, out := initElsewhere(t, f.dir)
+	cmd, out := initElsewhere(t, f.dir, nil)
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
 	renewals, after, last := 0, 0, ""
@@ -600,7 +902,7 @@ func TestPrivacyInitWhenTheMarkCannotBeSet(t *testing.T) {
 	dir := newEnrolledFixture(t, clock.System{}, 0).dir
 	lockelsewhere.Hold(t, dir, statedir.IdentityLock, statedir.Exclusive)
 	out, err := setUp(t, map[string]string{envStateDir: dir}, nil)
-	if !errors.Is(err, statedir.ErrLocked) || !strings.Contains(err.Error(), "the key is stored, but metadata-only mode is not set up") || !strings.Contains(err.Error(), "Run it again") || out != "" {
+	if !errors.Is(err, statedir.ErrLocked) || !strings.Contains(err.Error(), "the key is stored, but metadata-only mode is not set up") || !strings.Contains(err.Error(), "do not start the service before this command has worked") || !strings.Contains(err.Error(), "Run it again") || out != "" {
 		t.Errorf("%v, output %q", err, out)
 	}
 }

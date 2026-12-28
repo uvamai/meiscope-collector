@@ -6,12 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
@@ -39,16 +38,19 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	flags := flag.NewFlagSet("privacy init", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // it repeats what was typed
 	keyFile := flags.String("key-file", "", "")
-	switch err := flags.Parse(args[1:]); {
+	err := flags.Parse(args[1:])
+	readKey := false
+	flags.Visit(func(*flag.Flag) { readKey = true })
+	switch {
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stderr, privacyUsage)
 		return err
 	case err != nil || flags.NArg() != 0:
 		return plain("usage: privacy init [--key-file -]; nothing was changed")
-	case *keyFile != "" && *keyFile != "-":
+	case readKey && *keyFile != "-": // also when it is empty, as an unset variable of a shell
 		return plain("--key-file can only be -: the key is read from standard input; nothing was changed")
 	}
-	return privacyInit(ctx, *keyFile == "-", stdin, stdout, stderr, getenv)
+	return privacyInit(ctx, readKey, stdin, stdout, stderr, getenv)
 }
 
 // privacyInit makes or takes the key and stores it, then sets the mark, and
@@ -97,12 +99,18 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 	if !marked {
 		mark = identity.Mark{}
 	}
-	key, err := setUpKey(ctx, src, mark.KeyID, given)
+	var waiting credential.Secret
+	if elsewhere {
+		if waiting, _, err = keyIn(defaultFiles(getenv)); err != nil && !errors.Is(err, credential.ErrVaultNames) {
+			return keyNotSetUp(err)
+		}
+	}
+	key, err := setUpKey(ctx, src, mark.KeyID, given, waiting)
 	if err != nil {
-		return err
+		return keyNotSetUp(err)
 	}
 	if _, err := identity.SetMark(dir, key.ID(), time.Now()); err != nil {
-		return because("the key is stored, but metadata-only mode is not set up: nothing is collected or sent until this command has worked. Run it again", err)
+		return because("the key is stored, but metadata-only mode is not set up: do not start the service before this command has worked. Run it again", err)
 	}
 	fmt.Fprint(stdout, setUpText(key.ID(), elsewhere))
 	return nil
@@ -126,62 +134,85 @@ func lockSetup(ctx context.Context, dir string) (*statedir.Lock, error) {
 	return l, nil
 }
 
-// setUpKey returns the key of this collector, which is in the credential file
-// afterwards: the one that is there, or given, or a new one. A key that is there
-// is never replaced. With markID, the id of the key in a mark that is there, no
-// key is made and no other one is taken: every host would get a new name.
+// setUpKey returns the key of this collector, which is in the credential file src
+// afterwards (chooseKey). When it refuses, no file or directory was made.
 //
 // The caller holds statedir.PrivacyLock. The lock of the credential file is given
-// back before this returns, because the lock for the mark comes before it.
-func setUpKey(ctx context.Context, src credential.FileSource, markID string, given privacy.Key) (privacy.Key, error) {
-	key := given
-	err := src.WithLock(ctx, true, func(l *credential.Locked) error {
-		c, err := l.Contents()
-		none := errors.Is(err, credential.ErrNoFile)
-		if err != nil && !none {
-			return err
-		}
-		if text, ok := c.Get(credential.RefHostnameKey); ok {
-			stored, err := privacy.ParseKey(text.Reveal())
-			if err != nil {
-				return because("credential "+credential.RefHostnameKey, err)
-			}
-			if given.Valid() && given.ID() != stored.ID() {
-				return credential.ErrOtherHostnameKey
-			}
-			key = stored
-		}
-		switch {
-		case markID != "" && !key.Valid():
-			return plain("this collector is set up for metadata-only mode, but its key is gone: put the credential file and its key file back from your backup, or give the key with --key-file -")
-		case markID != "" && key.ID() != markID:
-			return plain("this is not the hostname key that this collector was set up with")
-		case !key.Valid():
-			key = privacy.NewKey()
+// back before this returns, because the lock for the mark comes before it. The
+// errors can name files: only keyNotSetUp makes a text of them.
+func setUpKey(ctx context.Context, src credential.FileSource, markID string, given privacy.Key, waiting credential.Secret) (key privacy.Key, err error) {
+	choose := func() (withFile bool, err error) {
+		stored, none, err := keyIn(src)
+		if err != nil {
+			return false, err
 		}
 		if none {
-			if err := makeCredentialKey(src); err != nil {
-				return err
+			if withFile, err = src.HasKeyFile(); err != nil {
+				return false, err
 			}
+		} else {
+			withFile = true
+		}
+		key, err = chooseKey(markID, stored, given, waiting)
+		return withFile, err
+	}
+	// First without the lock, whose directory and file would be made for it.
+	if _, err := choose(); err != nil {
+		return privacy.Key{}, err
+	}
+	err = src.WithLock(ctx, true, func(l *credential.Locked) error {
+		withFile, err := choose()
+		if err == nil && !withFile {
+			err = credential.InitIdentity(src.IdentityPath)
+		}
+		if err != nil {
+			return err
 		}
 		// Also when it is there: an earlier try may have ended before the file was
 		// safe from a power loss, and the mark must never outlive its key.
 		return l.KeepHostnameKey(key.Text())
 	})
 	if err != nil {
-		return privacy.Key{}, because("metadata-only mode was not set up", err)
+		return privacy.Key{}, err
 	}
 	return key, nil
 }
 
-// makeCredentialKey makes the key file of a credential file that does not exist
-// yet, unless "credential init" has made it.
-func makeCredentialKey(src credential.FileSource) error {
-	_, err := os.Lstat(src.IdentityPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return credential.InitIdentity(src.IdentityPath)
+// chooseKey returns the stored key, or else the given one, the one that waits in
+// the state directory although settings name another place, or a new one. A stored
+// key is never replaced. With markID, the id of the key in a mark that is there,
+// no key is made and no other one is taken: every host would get a new name.
+func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiting credential.Secret) (privacy.Key, error) {
+	key := given
+	if stored.Empty() && !given.Valid() {
+		stored = waiting
 	}
-	return err
+	if !stored.Empty() {
+		var err error
+		if key, err = privacy.ParseKey(stored.Reveal()); err != nil {
+			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file", err)
+		}
+		if given.Valid() && given.ID() != key.ID() {
+			return privacy.Key{}, credential.ErrOtherHostnameKey
+		}
+	}
+	switch {
+	case markID != "" && !key.Valid():
+		return privacy.Key{}, plain("this collector is set up for metadata-only mode, but its key is gone: put the credential file and its key file back from your backup, or give the key with --key-file -")
+	case markID != "" && key.ID() != markID:
+		return privacy.Key{}, plain("this is not the hostname key that this collector was set up with")
+	case !key.Valid():
+		return privacy.NewKey(), nil
+	}
+	return key, nil
+}
+
+// keyNotSetUp is the error for a key that was not stored, or perhaps not for good.
+func keyNotSetUp(err error) error {
+	if errors.Is(err, fsutil.ErrNotSynced) {
+		return because("the key is stored, but a power loss can still remove it, and metadata-only mode is not set up: nothing is collected or sent from now on. Do not start the service before this command has worked. Run it again", err)
+	}
+	return because("metadata-only mode was not set up. Do not start the service before this command has worked", err)
 }
 
 // because returns err with a text that starts with the constant what and goes on

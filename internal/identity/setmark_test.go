@@ -46,6 +46,7 @@ func TestSetMark(t *testing.T) {
 		if serr != nil {
 			t.Fatal(serr)
 		}
+		_ = os.SameFile(old, old) // Windows looks up which file it is only now, not at Stat
 		m, err := identity.SetMark(s.Dir(), c.keyID, at)
 		after := stateFiles(t, s.Dir())
 		delete(before, identity.LockFile)
