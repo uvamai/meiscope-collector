@@ -284,3 +284,32 @@ func TestInternalAllowCollectsAllAddressesOfAName(t *testing.T) {
 		t.Fatalf("the line does not hold both addresses of the name: %s", text)
 	}
 }
+
+// TestDryRunSaysWouldBeRefused: a dry run says "would be refused" for a literal
+// private address the allow list does not cover, and "would probe" for a listed
+// or public address; it connects to nothing either way.
+func TestDryRunSaysWouldBeRefused(t *testing.T) {
+	allow, err := probe.ParseInternalAllow("10.1.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := testScope(
+		scope.Target{Host: "10.1.2.1", Port: 443},    // listed: would probe
+		scope.Target{Host: "10.1.2.2", Port: 443},    // private, unlisted: refused
+		scope.Target{Host: "203.0.113.5", Port: 443}, // public: would probe
+	)
+	sc.Policy.DryRun = true
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var s sink
+	if _, err := New(Options{Logger: log, InternalAllow: allow}).Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "dry run: would be refused") || !strings.Contains(text, "host=10.1.2.2") {
+		t.Fatalf("the dry run does not say the unlisted private address would be refused:\n%s", text)
+	}
+	if !strings.Contains(text, "dry run: would probe") || !strings.Contains(text, "host=10.1.2.1") || !strings.Contains(text, "host=203.0.113.5") {
+		t.Fatalf("the dry run does not say the listed and public addresses would be probed:\n%s", text)
+	}
+}

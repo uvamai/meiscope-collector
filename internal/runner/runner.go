@@ -119,6 +119,14 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	defer r.logInternalAllow(ctx, sc, refused)
 	if sc.Policy.DryRun {
 		for _, j := range jobs {
+			// A literal address that the deny list, the always-refused block or
+			// the internal allow list would refuse is said to be refused, so the
+			// dry run is truthful. A name is not resolved here, so it is still
+			// said to be probed.
+			if j.IP.IsValid() && r.wouldRefuse(j.IP) {
+				r.o.Logger.InfoContext(ctx, "dry run: would be refused", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port)
+				continue
+			}
 			r.o.Logger.InfoContext(ctx, "dry run: would probe", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "snis", len(j.SNIs))
 		}
 		return rep, nil
@@ -437,4 +445,18 @@ func (r *Runner) deniedOrForbidden(a netip.Addr) bool {
 		return true
 	}
 	return r.o.Deny.Contains(a)
+}
+
+// wouldRefuse reports whether a literal address would be refused by the
+// always-refused block, the internal deny list or the internal allow list, so a
+// dry run can say so for an IP target without connecting. It cannot judge a
+// name, which the dry run does not resolve.
+func (r *Runner) wouldRefuse(a netip.Addr) bool {
+	if _, forbidden := probe.ClassifyAddr(a); forbidden {
+		return true
+	}
+	if r.o.Deny.Contains(a) {
+		return true
+	}
+	return !r.o.InternalAllow.Allows(a)
 }

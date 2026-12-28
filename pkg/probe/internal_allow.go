@@ -174,6 +174,10 @@ func (al *InternalAllow) allows(a netip.Addr) bool {
 	return al.inPrefixes(carriedAddr(a))
 }
 
+// Allows is the exported form of allows, for callers outside this package that
+// must judge an address without connecting (the runner's dry run).
+func (al *InternalAllow) Allows(a netip.Addr) bool { return al.allows(a) }
+
 func (al *InternalAllow) inPrefixes(a netip.Addr) bool {
 	for _, p := range al.prefixes {
 		if p.Contains(a) {
