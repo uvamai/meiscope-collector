@@ -66,6 +66,11 @@ type Scope struct {
 	// (from the scope, CT and the CMDB). Each name is sent as its own SNI on
 	// that target; it never adds an endpoint.
 	NamesByIP map[string][]string `json:"names_by_ip,omitempty"`
+	// Search, when set, is the address-range form of the scope: ranges and a
+	// port list instead of explicit targets. A scope carries either Targets or
+	// a Search, never both. A search order is checked and still refused (see
+	// ErrSearchNotSupported).
+	Search *Search `json:"search,omitempty"`
 
 	// Reserved: address ranges and port lists are not supported in v1. A
 	// scope that carries them is refused (a later version may add range
@@ -193,6 +198,12 @@ func (e *invalidError) Error() string {
 
 func (e *invalidError) Unwrap() error { return ErrInvalid }
 
+// bad is an ErrInvalid with the reason filled in; it holds no entry content
+// or path, and NoName hides anything that is not a number.
+func bad(format string, a ...any) error {
+	return &invalidError{format, a}
+}
+
 // NoName is Error for a log that must hold no name of a target: only numbers
 // are filled in.
 func (e *invalidError) NoName() string {
@@ -208,9 +219,6 @@ func (e *invalidError) NoName() string {
 }
 
 func (sc *Scope) validate() error {
-	bad := func(format string, a ...any) error {
-		return &invalidError{format, a}
-	}
 	if sc.ID == "" || sc.TenantID == "" {
 		return bad("id and tenant_id are required")
 	}
@@ -228,6 +236,9 @@ func (sc *Scope) validate() error {
 	}
 	if len(sc.ReservedCIDRs) > 0 || len(sc.ReservedHosts) > 0 || len(sc.ReservedPorts) > 0 {
 		return bad("cidrs, hosts and ports are not supported in v1; list explicit targets")
+	}
+	if sc.Search != nil {
+		return validateSearch(sc)
 	}
 	domains, err := normaliseDomains(sc.Domains)
 	if err != nil {
@@ -294,12 +305,28 @@ func (sc *Scope) validate() error {
 			}
 		}
 	}
-	p := &sc.Policy
-	for i, e := range p.Deny {
+	if err := sc.validateDeny(); err != nil {
+		return err
+	}
+	return sc.validateScanPolicy()
+}
+
+// validateDeny checks every Policy.Deny entry is one the runner understands;
+// one unparseable entry refuses the whole scope, so an exclusion is never
+// silently dropped.
+func (sc *Scope) validateDeny() error {
+	for i, e := range sc.Policy.Deny {
 		if err := checkDenyEntry(e); err != nil {
 			return bad("deny entry %d: %v", i, err)
 		}
 	}
+	return nil
+}
+
+// validateScanPolicy checks the rate, burst, timeout, canary and window
+// settings and applies their defaults.
+func (sc *Scope) validateScanPolicy() error {
+	p := &sc.Policy
 	if p.RatePer24 <= 0 || p.RatePer24 > MaxRatePer24 {
 		return bad("rate_per_24 must be in (0, %v]", MaxRatePer24)
 	}

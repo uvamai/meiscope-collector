@@ -279,6 +279,7 @@ var knownErrors = []struct {
 	{err: scope.ErrInvalid},
 	{err: scope.ErrUnknownKey},
 	{err: scope.ErrReplayed},
+	{err: scope.ErrSearchNotSupported},
 	{statedir.ErrRefused, "a file or directory of the collector has an owner, rights or a form that are not accepted"},
 	{statedir.ErrTooLarge, "a file of the collector is too large"},
 	{statedir.ErrHandOver, "a file cannot be handed to the owner of its directory"},
