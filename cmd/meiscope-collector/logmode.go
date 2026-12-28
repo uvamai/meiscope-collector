@@ -233,6 +233,7 @@ var knownErrors = []struct {
 	{err: credential.ErrOtherKeyFile},
 	{err: credential.ErrFileDamaged},
 	{err: credential.ErrFileContent},
+	{err: credential.ErrNotBegun},
 	{err: credential.ErrIdentityPermissions},
 	{err: credential.ErrVaultNames},
 	{err: credential.ErrNotFound},

@@ -500,9 +500,9 @@ that its settings name and at `credentials.age` in the state directory. If
 `privacy init` ends with an error or is interrupted, then in a version that
 offers this mode do not start the service before the command has worked: the
 key may be in a place that the service does not know, and host names would then
-be sent. The certificate
-is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
-`ct-baseline` and `receiver run` then stop with the same message. The service
+be sent. To go on without the mode, see "End metadata-only mode" below. The
+certificate is still renewed and scopes are still fetched. `adapter run`,
+`ct-poll`, `ct-baseline` and `receiver run` then stop with the same message. The service
 looks once, at its start: restart it after a change.
 `deny_line` means that `MEISCOPE_INTERNAL_DENY` cannot be read: every scan is
 refused as a whole, but the certificate is still renewed and scopes are still
@@ -549,6 +549,40 @@ service has started, they belong to the service's user: the command must
 then run as that user, and as root it stops with "… is owned by uid …, not
 by the collector's user (uid 0) or root".
 
+### End metadata-only mode
+
+`privacy disable` takes a collector out of metadata-only mode, or out of a setup
+that was begun and not finished. It works in this version too, although the mode
+is not offered yet. Stop the service and every other command of the collector,
+then run it as root, with the same settings for the credential file as the
+service:
+
+```
+sudo meiscope-collector privacy disable --confirm-clear-names
+```
+
+It removes the mark from `identity.pem` and then takes the hostname key out of
+use, in the credential file that the settings name and in the one in the state
+directory. Remove `MEISCOPE_PRIVACY_MODE=metadata_only` from `collector.env` as
+well: with it nothing is collected. **From the next start the collector sends
+host names as they are.** If the command is interrupted, nothing is collected
+until it has run again.
+
+Without another flag the key stays in the credential file under the name
+`hostname_key_previous`, only for looking up old names. Who can read that file
+and its key file can then still find out which host an old name in Meiscope
+belongs to. With `--delete-key` the command deletes this key too, and the one
+before it, in both places:
+
+- Without a backup of the key nobody can find out any more which host an old name
+  belongs to, Meiscope included.
+- If you set the mode up again later, every host gets another name than before.
+- Backups of the credential file still have the key, and a disk can keep the
+  content of a deleted file for some time.
+
+If the mark is damaged, the command changes nothing: put the files of the
+identity back from your backup, or enrol the collector again.
+
 ### Locks in the state directory
 
 The collector keeps empty lock files (`*.lock`) in the state directory. They
@@ -557,8 +591,9 @@ stay there; do not delete one while the collector runs.
 On an enrolled host the service and the commands `adapter run`, `ct-poll`,
 `ct-baseline` and `receiver run` share the lock `privacy.lock` as long as they
 run. They do not disturb each other. A command that changes the setup of the
-collector needs the lock alone. `enrol` is one: it waits up to 10 seconds, then
-it stops with "stop the service first", and its code was not used.
+collector needs the lock alone: `privacy disable`, and `enrol`. It waits up to 10
+seconds, then it stops with "stop the service first". Nothing was changed then,
+and the code of `enrol` was not used.
 
 - A command that finds the lock taken waits up to 10 seconds, then it stops with
   "another command is changing the setup of this collector". Run it again
@@ -814,9 +849,13 @@ every value that has the form of one, 32 bytes in base64, and says how to go
 on.
 
 If the credential file "cannot be decrypted with the identity file", put both
-files back from the same backup. Without a backup, and only if metadata-only mode
-was never asked for on this collector, start again: move both files away, run `credential init`, and store the credentials again. Data that waits
-on the host under the old `buffer_key` is then lost.
+files back from the same backup. Without a backup, start again: move both files
+away, run `credential init`, and store the credentials again. Data that waits on
+the host under the old `buffer_key` is then lost. If this collector was set up
+for metadata-only mode, or that setup was interrupted, its hostname key is lost
+too: do not start the service before `privacy rotate --key-lost` has worked, or
+`privacy init` if the setup was never finished. No version offers these two yet,
+so a collector that was never set up for the mode needs neither.
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is

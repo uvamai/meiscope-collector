@@ -39,11 +39,17 @@ func (r mustNotRead) Read([]byte) (int, error) {
 // setUp runs "privacy init" in dir. A nil stdin must not be read.
 func setUp(t *testing.T, env map[string]string, stdin io.Reader, args ...string) (stdout string, err error) {
 	t.Helper()
+	return privacyRun(t, env, stdin, append([]string{"init"}, args...)...)
+}
+
+// privacyRun runs "privacy" with args, as setUp.
+func privacyRun(t *testing.T, env map[string]string, stdin io.Reader, args ...string) (stdout string, err error) {
+	t.Helper()
 	if stdin == nil {
 		stdin = mustNotRead{t}
 	}
 	var out, errb bytes.Buffer
-	err = privacyCmd(context.Background(), append([]string{"init"}, args...), stdin, &out, &errb, envOf(env))
+	err = privacyCmd(context.Background(), args, stdin, &out, &errb, envOf(env))
 	noSecret(t, env[envStateDir], out.String()+errb.String(), err)
 	return out.String(), err
 }
@@ -71,7 +77,8 @@ func noSecret(t *testing.T, dir, out string, err error) {
 	}
 }
 
-// contentsOf is the content of every file in dir but the locks.
+// contentsOf is the content of every file in dir but the locks. A directory has
+// none here: on Windows its time in the listing can change a moment later.
 func contentsOf(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -81,6 +88,10 @@ func contentsOf(t *testing.T, dir string) map[string]string {
 	all := map[string]string{}
 	for _, e := range entries {
 		if strings.HasSuffix(e.Name(), ".lock") {
+			continue
+		}
+		if e.IsDir() {
+			all[e.Name()] = "a directory"
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // a file of the test
@@ -381,7 +392,7 @@ func TestPrivacyInitRefuses(t *testing.T) {
 	for _, args := range [][]string{nil, {typed}, {"zz-marker"}} {
 		err := privacyCmd(context.Background(), args, mustNotRead{t}, io.Discard, io.Discard, envOf(env))
 		noSecret(t, dir, "", err)
-		if err == nil || !strings.Contains(err.Error(), "usage: privacy init") {
+		if err == nil || !strings.Contains(err.Error(), "usage: privacy init, privacy rotate or privacy disable") {
 			t.Errorf("%v", err)
 		}
 	}
@@ -444,14 +455,17 @@ func TestPrivacyInitLooksAgainUnderTheLock(t *testing.T) {
 	}
 }
 
-const envInitElsewhere = "TEST_PRIVACY_INIT_DIR"
+const (
+	envElsewhere     = "TEST_PRIVACY_DIR"
+	envElsewhereArgs = "TEST_PRIVACY_ARGS"
+)
 
-// initElsewhere starts "privacy init" for dir in another process, with settings.
-func initElsewhere(t *testing.T, dir string, settings map[string]string) (cmd *exec.Cmd, out *bytes.Buffer) {
+// runElsewhere starts "privacy" with args for dir in another process, with settings.
+func runElsewhere(t *testing.T, dir string, settings map[string]string, args ...string) (cmd *exec.Cmd, out *bytes.Buffer) {
 	t.Helper()
 	out = &bytes.Buffer{}
-	cmd = exec.Command(os.Args[0], "-test.run=^TestPrivacyInitElsewhere$", "-test.count=1") //nolint:gosec // the test program itself
-	cmd.Env = append(os.Environ(), envInitElsewhere+"="+dir, envCredentialFile+"="+settings[envCredentialFile], envCredentialKey+"="+settings[envCredentialKey])
+	cmd = exec.Command(os.Args[0], "-test.run=^TestPrivacyElsewhere$", "-test.count=1") //nolint:gosec // the test program itself
+	cmd.Env = append(os.Environ(), envElsewhere+"="+dir, envElsewhereArgs+"="+strings.Join(args, " "), envCredentialFile+"="+settings[envCredentialFile], envCredentialKey+"="+settings[envCredentialKey])
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -460,16 +474,16 @@ func initElsewhere(t *testing.T, dir string, settings map[string]string) (cmd *e
 	return cmd, out
 }
 
-// TestPrivacyInitElsewhere is the other process of initElsewhere, and nothing by
+// TestPrivacyElsewhere is the other process of runElsewhere, and nothing by
 // itself.
-func TestPrivacyInitElsewhere(t *testing.T) {
-	dir := os.Getenv(envInitElsewhere)
+func TestPrivacyElsewhere(t *testing.T) {
+	dir := os.Getenv(envElsewhere)
 	if dir == "" {
 		return
 	}
 	offerMode(t)
 	env := map[string]string{envStateDir: dir, envCredentialFile: os.Getenv(envCredentialFile), envCredentialKey: os.Getenv(envCredentialKey)}
-	if _, err := setUp(t, env, nil); err != nil {
+	if _, err := privacyRun(t, env, nil, strings.Fields(os.Getenv(envElsewhereArgs))...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -480,7 +494,7 @@ func TestPrivacyInitElsewhere(t *testing.T) {
 func keyWithoutMarkIn(t *testing.T, dir string, settings map[string]string) (key privacy.Key, cmd *exec.Cmd, out *bytes.Buffer, release func()) {
 	t.Helper()
 	release = lockelsewhere.Hold(t, dir, statedir.IdentityLock, statedir.Exclusive)
-	cmd, out = initElsewhere(t, dir, settings)
+	cmd, out = runElsewhere(t, dir, settings, "init")
 	place := dir
 	if f := settings[envCredentialFile]; f != "" {
 		place = filepath.Dir(f)
@@ -599,7 +613,7 @@ func TestBothPlacesOfTheKeyAreLookedAt(t *testing.T) {
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if c.want == unknown && (!strings.Contains(err.Error()+errorText(err), dir) && !strings.Contains(err.Error(), other) || !strings.Contains(errorText(err), "only if metadata-only mode was never asked for on this collector") || strings.Contains(errorText(err), other)) {
+		if c.want == unknown && (!strings.Contains(err.Error()+errorText(err), dir) && !strings.Contains(err.Error(), other) || !strings.Contains(errorText(err), "was begun on this collector, then run \"meiscope-collector privacy init\" before you start it") || strings.Contains(errorText(err), other)) {
 			t.Errorf("%s: %v; in the log: %s", name, err, errorText(err))
 		}
 	}
@@ -843,27 +857,10 @@ func TestPrivacyInitBesideRenewals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, out := initElsewhere(t, f.dir, nil)
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	renewals, after, last := 0, 0, ""
-	for after < 3 { // some more once the mark is there
-		last = renew(t, f.core, store)
-		renewals++
-		select {
-		case err := <-ended:
-			if err != nil {
-				t.Fatalf("%v: %s", err, out.String())
-			}
-			ended = nil
-		default:
-		}
-		if ended == nil {
-			after++
-		}
-	}
+	cmd, out := runElsewhere(t, f.dir, nil, "init")
+	last := renewUntilEnded(t, f, store, cmd, out.String)
 	if id := markIn(t, f.dir); id == "" || id != storedKey(t, f.dir).ID() {
-		t.Errorf("after %d renewals: mark %q", renewals, id)
+		t.Errorf("mark %q", id)
 	}
 	if _, err := identity.Load(f.dir); err != nil || !strings.Contains(contentsOf(t, f.dir)["identity.pem"], last) {
 		t.Errorf("the last certificate is not there: %v", err)

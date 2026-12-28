@@ -42,7 +42,7 @@ Commands:
   ct-baseline --domain D  coverage of the CT poller against the crt.sh baseline
   receiver run         run the optional log-push receiver (disabled by default; docs/install.md)
   credential init|set|delete|list  manage the age-encrypted credential file (docs/install.md)
-  privacy init         set up metadata-only mode, which this version does not offer yet
+  privacy init|rotate|disable  set up metadata-only mode, change its key, or end it; this version offers only disable
   adapter list|run     run read-only adapters such as osquery (docs/adapters.md)
 
 Observations are sent to the core only from an enrolled host, with the collector certificate over the
