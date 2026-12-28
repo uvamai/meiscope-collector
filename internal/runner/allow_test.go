@@ -18,12 +18,13 @@ import (
 // probe through the runner, so a name that resolves to a private address not on
 // the list is refused before any connection and produces no observation.
 func TestInternalAllowRefusesPrivateTargets(t *testing.T) {
-	allow, err := probe.ParseInternalAllow("192.168.0.0/16")
+	useLoopbackPrivateRanges(t)
+	allow, err := probe.ParseInternalAllow("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sc := testScope(scope.Target{Host: "private.test", Port: 443, Protocol: scope.ProtocolTLS})
-	resolver := denyResolver{"private.test": {netip.MustParseAddr("10.1.2.3")}}
+	resolver := denyResolver{"private.test": {netip.MustParseAddr("127.0.0.2")}}
 	var s sink
 	rep, err := New(Options{Resolver: resolver, InternalAllow: allow}).Run(context.Background(), sc, s.emit)
 	if err != nil {
@@ -38,15 +39,16 @@ func TestInternalAllowRefusesPrivateTargets(t *testing.T) {
 // targets writes one line with the count and a line to copy, not one line per
 // target.
 func TestInternalAllowLogsOneLinePerRun(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	sc := testScope(
 		scope.Target{Host: "a.test", Port: 443},
 		scope.Target{Host: "b.test", Port: 443},
 		scope.Target{Host: "c.test", Port: 443},
 	)
 	resolver := denyResolver{
-		"a.test": {netip.MustParseAddr("10.1.2.1")},
-		"b.test": {netip.MustParseAddr("10.1.2.2")},
-		"c.test": {netip.MustParseAddr("10.1.2.3")},
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
+		"c.test": {netip.MustParseAddr("127.0.0.3")},
 	}
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
@@ -77,12 +79,13 @@ func TestInternalAllowLogsOneLinePerRun(t *testing.T) {
 // owner changes the line on the collector, never a pointer to the portal (the
 // portal cannot change the line).
 func TestInternalAllowLineLimit(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	targets := func(n int) ([]scope.Target, denyResolver) {
 		var ts []scope.Target
 		r := denyResolver{}
 		for i := range n {
 			host := fmt.Sprintf("host-%d.test", i)
-			r[host] = []netip.Addr{netip.MustParseAddr(fmt.Sprintf("10.1.0.%d", i))}
+			r[host] = []netip.Addr{netip.MustParseAddr(fmt.Sprintf("127.0.0.%d", i))}
 			ts = append(ts, scope.Target{Host: host, Port: 443})
 		}
 		return ts, r
@@ -123,8 +126,9 @@ func TestInternalAllowLineLimit(t *testing.T) {
 // the summary carries the count and the one-line hint, never the addresses or
 // the line to paste.
 func TestInternalAllowLogMaskedInMetadataOnlyMode(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	sc := testScope(scope.Target{Host: "a.test", Port: 443})
-	resolver := denyResolver{"a.test": {netip.MustParseAddr("10.1.2.3")}}
+	resolver := denyResolver{"a.test": {netip.MustParseAddr("127.0.0.2")}}
 	var out bytes.Buffer
 	p, err := privacy.MetadataOnly(privacy.NewKey())
 	if err != nil {
@@ -143,7 +147,7 @@ func TestInternalAllowLogMaskedInMetadataOnlyMode(t *testing.T) {
 	if !strings.Contains(text, allowLineAdvice) {
 		t.Fatalf("the one-line hint is hidden in metadata-only mode: %s", text)
 	}
-	if strings.Contains(text, "10.1.2.3") {
+	if strings.Contains(text, "127.0.0.2") {
 		t.Fatalf("the summary shows an address: %s", text)
 	}
 	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
@@ -211,8 +215,9 @@ func TestInternalAllowLineRefusedExcludesDeniedAndForbidden(t *testing.T) {
 // be read, the runner still counts the refused private addresses but offers no
 // corrected line, because a corrected line would replace the operator's own.
 func TestInternalAllowUnreadableOffersNoLine(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	sc := testScope(scope.Target{Host: "a.test", Port: 443})
-	resolver := denyResolver{"a.test": {netip.MustParseAddr("10.1.2.3")}}
+	resolver := denyResolver{"a.test": {netip.MustParseAddr("127.0.0.2")}}
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	var s sink
@@ -235,13 +240,14 @@ func TestInternalAllowUnreadableOffersNoLine(t *testing.T) {
 // version, not one per scan. Three runs of the same order and version write
 // one line; a new version writes one more.
 func TestInternalAllowLogsOncePerVersion(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	sc := testScope(
 		scope.Target{Host: "a.test", Port: 443},
 		scope.Target{Host: "b.test", Port: 443},
 	)
 	resolver := denyResolver{
-		"a.test": {netip.MustParseAddr("10.1.2.1")},
-		"b.test": {netip.MustParseAddr("10.1.2.2")},
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
 	}
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
@@ -268,10 +274,11 @@ func TestInternalAllowLogsOncePerVersion(t *testing.T) {
 // private addresses not on the allow list puts all of them in the offered line,
 // not only the first.
 func TestInternalAllowCollectsAllAddressesOfAName(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	sc := testScope(scope.Target{Host: "multi.test", Port: 443})
 	resolver := denyResolver{"multi.test": {
-		netip.MustParseAddr("10.1.2.1"),
-		netip.MustParseAddr("10.1.2.2"),
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("127.0.0.2"),
 	}}
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
@@ -280,7 +287,7 @@ func TestInternalAllowCollectsAllAddressesOfAName(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := buf.String()
-	if !strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='10.1.2.1,10.1.2.2'") {
+	if !strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='127.0.0.1,127.0.0.2'") {
 		t.Fatalf("the line does not hold both addresses of the name: %s", text)
 	}
 }

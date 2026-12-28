@@ -52,8 +52,25 @@ type Runner struct {
 	cancels map[int]context.CancelFunc
 	nextID  int
 	canary  map[string]int64 // scope ID -> version whose canary passed
-	logged  map[string]int64 // scope ID -> version whose allow summary was logged
+	// told remembers, per order and version, the refused private addresses for
+	// which a corrected allow line has already been offered, so a later scan
+	// offers a line only when a new address is refused. toldSeq is the order in
+	// which keys were last offered, oldest first: above maxToldKeys the oldest
+	// key is dropped.
+	told    map[orderKey]map[netip.Addr]struct{}
+	toldSeq []orderKey
 }
+
+// orderKey is one order and version, the key of the told memory.
+type orderKey struct {
+	id      string
+	version int64
+}
+
+// maxToldKeys bounds the number of order-and-version keys the runner
+// remembers, so a long-lived service that sees many orders does not grow
+// without bound.
+const maxToldKeys = 256
 
 // New returns a Runner.
 func New(o Options) *Runner {
@@ -66,7 +83,7 @@ func New(o Options) *Runner {
 	if o.Workers < 1 {
 		o.Workers = DefaultWorkers
 	}
-	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, logged: map[string]int64{}}
+	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}}
 }
 
 // Pause stops all scanning until Resume: it cancels every run in progress
@@ -116,7 +133,11 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 		defer refusedMu.Unlock()
 		refused[a] = struct{}{}
 	}
-	defer r.logInternalAllow(ctx, sc, refused)
+	// finished says whether the run scanned every planned target. A run that
+	// stopped early (pause, shutdown, a failed canary) has a partial picture of
+	// the refused private addresses, so no corrected line is offered for it.
+	finished := false
+	defer func() { r.logInternalAllow(ctx, sc, refused, finished) }()
 	if sc.Policy.DryRun {
 		for _, j := range jobs {
 			// A literal address that the deny list, the always-refused block or
@@ -129,6 +150,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 			}
 			r.o.Logger.InfoContext(ctx, "dry run: would probe", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "snis", len(j.SNIs))
 		}
+		finished = true
 		return rep, nil
 	}
 	if r.paused.Load() {
@@ -191,6 +213,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	if ctx.Err() != nil || r.paused.Load() {
 		return rep, r.stopReason(ctx)
 	}
+	finished = true
 	return rep, nil
 }
 
@@ -280,17 +303,24 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 				notRun(len(j.SNIs) - i)
 				return
 			}
-			// A refusal by address (the collector's internal deny list, the
-			// internal allow list, or the always-refused block) is the same for
-			// every server name on this target, so it is reported once for the
-			// whole target with a count, never once per name.
-			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) || errors.Is(err, probe.ErrNotInternalAllowed) {
+			// A refusal by the internal allow list is the same for every server
+			// name on this target, and the run's one summary line about refused
+			// private addresses covers it: no per-target line is written for it.
+			// The addresses are gathered for that summary.
+			if errors.Is(err, probe.ErrNotInternalAllowed) {
 				var nae *probe.NotInternalAllowedError
 				if errors.As(err, &nae) {
 					for _, a := range nae.Addrs {
 						refused(a)
 					}
 				}
+				notRun(len(j.SNIs) - i)
+				return
+			}
+			// A refusal by the internal deny list or the always-refused block is
+			// the same for every server name on this target, so it is reported
+			// once for the whole target with a count, never once per name.
+			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) {
 				r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "count", len(j.SNIs)-i, "error", err)
 				notRun(len(j.SNIs) - i)
 				return
@@ -366,45 +396,82 @@ const maxAllowLineAddresses = 100
 
 // allowLineAdvice is the plain warning that goes before the line the operator
 // is offered to copy. It is constant, so it may appear in a metadata-only log.
-const allowLineAdvice = "these addresses come from an order by Meiscope; allow only those you know, and this line replaces the one you have"
+// It says nothing about a line: in metadata-only mode no line is shown, only
+// this hint.
+const allowLineAdvice = "these addresses come from an order by Meiscope; allow only those you know"
 
 // logInternalAllow writes one line about the private addresses the internal
 // allow list refused during a run: the count, and a line the operator can paste
-// to extend the list. It is one line per order and version: a later scan of the
-// same order and version does not repeat it.
-func (r *Runner) logInternalAllow(ctx context.Context, sc *scope.Scope, refused map[netip.Addr]struct{}) {
-	n := len(refused)
-	if n == 0 {
+// to extend the list. It remembers which addresses it has offered (per order
+// and version, bounded), so a later scan offers a line again only when it
+// refuses an address that was not offered yet. A run that did not finish offers
+// no line: its picture of the refused addresses is partial, so the line would
+// be too, and it says so.
+func (r *Runner) logInternalAllow(ctx context.Context, sc *scope.Scope, refused map[netip.Addr]struct{}, finished bool) {
+	if len(refused) == 0 {
+		return
+	}
+	key := orderKey{id: sc.ID, version: sc.Version}
+	r.mu.Lock()
+	untold := make([]netip.Addr, 0, len(refused))
+	for a := range refused {
+		if _, ok := r.told[key][a]; !ok {
+			untold = append(untold, a)
+		}
+	}
+	r.mu.Unlock()
+	if len(untold) == 0 {
+		return
+	}
+	if !finished {
+		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
+			"scope", sc.ID, "version", sc.Version, "count", len(untold),
+			"advice", "the scan did not finish, so no corrected line is offered")
 		return
 	}
 	r.mu.Lock()
-	if r.logged[sc.ID] == sc.Version {
-		r.mu.Unlock()
-		return
+	if r.told[key] == nil {
+		r.told[key] = map[netip.Addr]struct{}{}
 	}
-	r.logged[sc.ID] = sc.Version
+	for _, a := range untold {
+		r.told[key][a] = struct{}{}
+	}
+	r.touchTold(key)
 	r.mu.Unlock()
-	addrs := make([]netip.Addr, 0, n)
-	for a := range refused {
-		addrs = append(addrs, a)
-	}
-	slices.SortFunc(addrs, func(x, y netip.Addr) int { return x.Compare(y) })
+	slices.SortFunc(untold, func(x, y netip.Addr) int { return x.Compare(y) })
 	switch {
 	case r.o.InternalAllowUnreadable:
 		// The present line could not be read, so a corrected line would replace
 		// entries the operator may still want: offer none, and say why.
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", n,
+			"scope", sc.ID, "version", sc.Version, "count", len(untold),
 			"advice", "the internal allow line is not valid, so no corrected line is offered; fix it and restart the service")
-	case n > maxAllowLineAddresses:
+	case len(untold) > maxAllowLineAddresses:
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", n,
+			"scope", sc.ID, "version", sc.Version, "count", len(untold),
 			"advice", "the owner changes MEISCOPE_INTERNAL_ALLOW on the collector")
 	default:
 		r.o.Logger.WarnContext(ctx, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW",
-			"scope", sc.ID, "version", sc.Version, "count", n,
+			"scope", sc.ID, "version", sc.Version, "count", len(untold),
 			"advice", allowLineAdvice,
-			"line", r.allowLine(addrs))
+			"line", r.allowLine(untold))
+	}
+}
+
+// touchTold records that key was offered now: it moves the key to the newest
+// end of toldSeq and drops the oldest key above maxToldKeys. r.mu is held.
+func (r *Runner) touchTold(key orderKey) {
+	for i, k := range r.toldSeq {
+		if k == key {
+			r.toldSeq = append(r.toldSeq[:i], r.toldSeq[i+1:]...)
+			break
+		}
+	}
+	r.toldSeq = append(r.toldSeq, key)
+	for len(r.toldSeq) > maxToldKeys {
+		oldest := r.toldSeq[0]
+		r.toldSeq = r.toldSeq[1:]
+		delete(r.told, oldest)
 	}
 }
 

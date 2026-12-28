@@ -1,0 +1,194 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/uvamai/meiscope-collector/internal/privateranges"
+	"github.com/uvamai/meiscope-collector/internal/scope"
+)
+
+// useLoopbackPrivateRanges points the internal allow list's private ranges at
+// loopback for the rest of the test, so a test can use a loopback address as a
+// private one without dialling a real private network. It is restored at the
+// end of the test.
+func useLoopbackPrivateRanges(t *testing.T) {
+	t.Helper()
+	privateranges.SetForTest([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	t.Cleanup(func() { privateranges.SetForTest(nil) })
+}
+
+// TestInternalAllowRefusalHasNoPerTargetLine: a refusal by the internal allow
+// list produces no per-target line at any scan; the one summary line per order
+// and version is all there is. (A refusal by the internal deny list keeps its
+// per-target line, proven by TestInternalDenyLogsOneLinePerTarget.)
+func TestInternalAllowRefusalHasNoPerTargetLine(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	sc := testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+		scope.Target{Host: "c.test", Port: 443},
+	)
+	resolver := denyResolver{
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
+		"c.test": {netip.MustParseAddr("127.0.0.3")},
+	}
+	var buf bytes.Buffer
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	var s sink
+	for range 3 {
+		if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := buf.String()
+	if n := strings.Count(text, "target not probed"); n != 0 {
+		t.Fatalf("%d per-target lines for allow-refused targets, want none:\n%s", n, text)
+	}
+	if n := strings.Count(text, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 1 {
+		t.Fatalf("%d summary lines after three runs of one version, want 1:\n%s", n, text)
+	}
+}
+
+// stopAtSecondLookup resolves through next and cancels cancel on its second
+// call, so a run has already refused its first target when it stops, and never
+// refuses the rest. (Cancelling on the first call would stop before the first
+// refusal was gathered.)
+type stopAtSecondLookup struct {
+	next   denyResolver
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	calls  int
+}
+
+func (r *stopAtSecondLookup) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	r.mu.Lock()
+	r.calls++
+	calls := r.calls
+	r.mu.Unlock()
+	if calls == 2 {
+		r.cancel()
+	}
+	return r.next.LookupNetIP(ctx, network, host)
+}
+
+// TestInternalAllowUnfinishedScanOffersNoLine: a run that stops after its first
+// refused target offers no line and says the scan did not finish; a later full
+// scan offers the line with every refused address, because the stopped run told
+// none of them.
+func TestInternalAllowUnfinishedScanOffersNoLine(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	sc := testScope(
+		scope.Target{Host: "a.test", Port: 443},
+		scope.Target{Host: "b.test", Port: 443},
+		scope.Target{Host: "c.test", Port: 443},
+	)
+	answers := denyResolver{
+		"a.test": {netip.MustParseAddr("127.0.0.1")},
+		"b.test": {netip.MustParseAddr("127.0.0.2")},
+		"c.test": {netip.MustParseAddr("127.0.0.3")},
+	}
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	r := New(Options{Resolver: &stopAtSecondLookup{next: answers, cancel: cancel}, Logger: slog.New(slog.NewTextHandler(&buf, nil)), Workers: 1})
+	var s sink
+	if _, err := r.Run(ctx, sc, s.emit); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped run ended with %v, want a cancelled run", err)
+	}
+	text := buf.String()
+	if strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='") {
+		t.Fatalf("a stopped run offered a line:\n%s", text)
+	}
+	if !strings.Contains(text, "the scan did not finish") {
+		t.Fatalf("the stopped run does not say the scan did not finish:\n%s", text)
+	}
+	if !strings.Contains(text, "count=1") {
+		t.Fatalf("the stopped run does not count the one refused address:\n%s", text)
+	}
+
+	// A later full run offers the line with all three addresses.
+	buf.Reset()
+	r = New(Options{Resolver: answers, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "MEISCOPE_INTERNAL_ALLOW='127.0.0.1,127.0.0.2,127.0.0.3'") {
+		t.Fatalf("the full run does not offer the line with all three addresses:\n%s", buf.String())
+	}
+}
+
+// TestInternalAllowTellsANewAddress: when a name later resolves to a private
+// address that was not offered yet, the run offers a line for the new address;
+// a further scan with no new address says nothing.
+func TestInternalAllowTellsANewAddress(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	sc := testScope(scope.Target{Host: "a.test", Port: 443})
+	resolver := denyResolver{"a.test": {netip.MustParseAddr("127.0.0.1")}}
+	var buf bytes.Buffer
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	var s sink
+	run := func() {
+		t.Helper()
+		if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if n := strings.Count(buf.String(), "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 1 {
+		t.Fatalf("first run: %d summary lines, want 1:\n%s", n, buf.String())
+	}
+	// The name now resolves to a new private address: the run tells again.
+	resolver["a.test"] = []netip.Addr{netip.MustParseAddr("127.0.0.2")}
+	run()
+	text := buf.String()
+	if n := strings.Count(text, "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 2 {
+		t.Fatalf("after a new address: %d summary lines, want 2:\n%s", n, text)
+	}
+	if !strings.Contains(text, "MEISCOPE_INTERNAL_ALLOW='127.0.0.2'") {
+		t.Fatalf("the new address is not in the offered line:\n%s", text)
+	}
+	// A third run with the same address tells nothing new.
+	run()
+	if n := strings.Count(buf.String(), "private addresses not scanned: not on MEISCOPE_INTERNAL_ALLOW"); n != 2 {
+		t.Fatalf("a third run with no new address told again:\n%s", buf.String())
+	}
+}
+
+// TestInternalAllowMemoryIsBounded: the memory of which addresses were offered
+// keeps at most maxToldKeys order-and-version keys, dropping the oldest.
+func TestInternalAllowMemoryIsBounded(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	resolver := denyResolver{"a.test": {netip.MustParseAddr("127.0.0.1")}}
+	r := New(Options{Resolver: resolver, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var s sink
+	for i := range maxToldKeys + 10 {
+		sc := testScope(scope.Target{Host: "a.test", Port: 443})
+		sc.ID = fmt.Sprintf("scope-%d", i)
+		if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.mu.Lock()
+	n := len(r.told)
+	_, hasOldest := r.told[orderKey{id: "scope-0", version: 1}]
+	_, hasNewest := r.told[orderKey{id: fmt.Sprintf("scope-%d", maxToldKeys+9), version: 1}]
+	r.mu.Unlock()
+	if n != maxToldKeys {
+		t.Fatalf("the memory holds %d keys, want %d", n, maxToldKeys)
+	}
+	if hasOldest {
+		t.Fatal("the oldest key is still remembered")
+	}
+	if !hasNewest {
+		t.Fatal("the newest key was dropped")
+	}
+}
