@@ -26,7 +26,7 @@ func TestParseInternalAllow(t *testing.T) {
 	if got := al.String(); got != "10.1.2.3/32" {
 		t.Fatalf("mapped entry parsed as %q", got)
 	}
-	// Empty or blank: no private address is contacted.
+	// Empty or blank: no private address is scanned.
 	for _, s := range []string{"", "   "} {
 		if al, err := ParseInternalAllow(s); al != nil || err != nil {
 			t.Errorf("ParseInternalAllow(%q) = %v, %v; want nil, nil", s, al, err)
@@ -131,7 +131,7 @@ func TestInternalAllowRecheckedAtConnect(t *testing.T) {
 // allow list, so a dial straight to a private address is refused before any
 // connection.
 func TestInternalAllowCheckedAtDialGuard(t *testing.T) {
-	p := New(Options{}) // no allow list: no private address is contacted
+	p := New(Options{}) // no allow list: no private address is scanned
 	priv := netip.MustParseAddr("10.1.2.3")
 	if err := p.dialGuard(priv)(context.Background(), "tcp", "10.1.2.3:80", nil); !errors.Is(err, ErrNotInternalAllowed) {
 		t.Fatalf("err = %v, want ErrNotInternalAllowed", err)
@@ -140,7 +140,7 @@ func TestInternalAllowCheckedAtDialGuard(t *testing.T) {
 
 // TestInternalAllowChecksEveryResolvedAddress: a name with several addresses
 // is refused if any one of them is a private address not on the allow list, and
-// none is contacted, whatever the order of the addresses.
+// none is scanned, whatever the order of the addresses.
 func TestInternalAllowChecksEveryResolvedAddress(t *testing.T) {
 	now := time.Now()
 	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
@@ -191,7 +191,7 @@ func TestInternalAllowAllows(t *testing.T) {
 			t.Errorf("%s allowed though it is not on the list", a)
 		}
 	}
-	// No list at all: no private address is contacted, and nothing else is
+	// No list at all: no private address is scanned, and nothing else is
 	// gated.
 	var none *InternalAllow
 	if none.allows(netip.MustParseAddr("10.1.2.3")) {

@@ -277,7 +277,7 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
 | `MEISCOPE_SCOPE_FILE`, `MEISCOPE_SCOPE_KEYS` | none | **must not be set** on an enrolled collector (configuration error) |
 | `MEISCOPE_INTERNAL_DENY` | none | addresses and blocks the collector never scans, whatever a signed scope says ("A local deny list" below) |
-| `MEISCOPE_INTERNAL_ALLOW` | none | the private addresses and blocks the collector may contact; a private address not listed here is refused ("A local allow list" below) |
+| `MEISCOPE_INTERNAL_ALLOW` | none | the private addresses and blocks the collector may scan; a private address not listed here is refused ("A local allow list" below) |
 
 ### A local deny list
 
