@@ -3,12 +3,25 @@ package probe
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/privateranges"
 )
+
+// useLoopbackPrivateRanges points the internal allow list's private ranges at
+// loopback for the rest of the test, so a test can use a loopback address as a
+// private one without dialling a real private network. It is restored at the
+// end of the test.
+func useLoopbackPrivateRanges(t *testing.T) {
+	t.Helper()
+	privateranges.SetForTest([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	t.Cleanup(func() { privateranges.SetForTest(nil) })
+}
 
 func TestParseInternalAllow(t *testing.T) {
 	al, err := ParseInternalAllow("10.20.7.14,10.20.9.0/28,192.168.0.0/16,fd00::/8")
@@ -69,6 +82,7 @@ func TestInternalAllowErrorHidesTheEntry(t *testing.T) {
 // and before any connection, with the new error. The rate hook (Pace) must not
 // run for a refused address.
 func TestInternalAllowRefusesPrivateAddressBeforeDial(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	now := time.Now()
 	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
 	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
@@ -76,7 +90,7 @@ func TestInternalAllowRefusesPrivateAddressBeforeDial(t *testing.T) {
 	pr := New(Options{
 		Roots:    p.roots,
 		Now:      func() time.Time { return now },
-		Resolver: fakeResolver{"app.example.test": {netip.MustParseAddr("10.1.2.3")}},
+		Resolver: fakeResolver{"app.example.test": {netip.MustParseAddr("127.0.0.2")}},
 		Pace:     func(context.Context, netip.Addr) error { paced.Store(true); return nil },
 	})
 	if _, err := pr.Probe(context.Background(), Target{Host: "app.example.test", Port: srv.port(), SNI: "www.example.test"}); !errors.Is(err, ErrNotInternalAllowed) {
@@ -96,18 +110,19 @@ func TestInternalAllowRefusesPrivateAddressBeforeDial(t *testing.T) {
 // moment of connecting, not only after name resolution, so an address that
 // leaves the list only inside Pace still makes zero connections.
 func TestInternalAllowRecheckedAtConnect(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	now := time.Now()
 	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
 	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
 
-	allow, err := ParseInternalAllow("10.1.2.3")
+	allow, err := ParseInternalAllow("127.0.0.2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pr := New(Options{
 		Roots:         p.roots,
 		Now:           func() time.Time { return now },
-		Resolver:      fakeResolver{"app.example.test": {netip.MustParseAddr("10.1.2.3")}},
+		Resolver:      fakeResolver{"app.example.test": {netip.MustParseAddr("127.0.0.2")}},
 		InternalAllow: allow,
 		// Pace runs after the first (resolution) check and before the dial: it
 		// removes the address from the list too late for that check, so only
@@ -142,12 +157,13 @@ func TestInternalAllowCheckedAtDialGuard(t *testing.T) {
 // is refused if any one of them is a private address not on the allow list, and
 // none is scanned, whatever the order of the addresses.
 func TestInternalAllowChecksEveryResolvedAddress(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	now := time.Now()
 	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
 	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
 	for name, answers := range map[string][]netip.Addr{
-		"second.test": {netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("10.1.2.3")},
-		"first.test":  {netip.MustParseAddr("10.1.2.3"), netip.MustParseAddr("192.0.2.1")},
+		"second.test": {netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("127.0.0.2")},
+		"first.test":  {netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("192.0.2.1")},
 	} {
 		pr := New(Options{
 			Roots:    p.roots,
@@ -281,13 +297,21 @@ func TestInternalAllowOrderOfRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allow, err := ParseInternalAllow("10.1.2.3")
+	// The deny list wins over the allow list. The address is on the deny list
+	// and NOT on the allow list, so an allow check that ran first would refuse
+	// it with the allow error instead.
+	allow, err := ParseInternalAllow("10.1.2.4")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := New(Options{Deny: deny, InternalAllow: allow})
 	if err := p.refused(netip.MustParseAddr("10.1.2.3")); !errors.Is(err, ErrDenied) {
 		t.Fatalf("err = %v, want ErrDenied (the deny list wins over the allow list)", err)
+	}
+	// A private address on neither list is refused by the allow list, so the
+	// deny win above is not just "everything is denied".
+	if err := p.refused(netip.MustParseAddr("10.1.2.5")); !errors.Is(err, ErrNotInternalAllowed) {
+		t.Fatalf("err = %v, want ErrNotInternalAllowed (a private address on neither list)", err)
 	}
 
 	// fd00:ec2::254 is a private address and an always-refused one; an allow
@@ -323,13 +347,14 @@ func TestInternalAllowRefusalIsNotAnObservation(t *testing.T) {
 // addresses not on the allow list carries all of them in the refusal, so the
 // runner can offer a line that lists every one, not only the first.
 func TestInternalAllowCollectsEveryRefusedAddress(t *testing.T) {
+	useLoopbackPrivateRanges(t)
 	now := time.Now()
 	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
 	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
 	pr := New(Options{
 		Roots:    p.roots,
 		Now:      func() time.Time { return now },
-		Resolver: fakeResolver{"multi.test": {netip.MustParseAddr("10.1.2.1"), netip.MustParseAddr("10.1.2.2")}},
+		Resolver: fakeResolver{"multi.test": {netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}},
 	})
 	_, err := pr.Probe(context.Background(), Target{Host: "multi.test", Port: srv.port()})
 	var nae *NotInternalAllowedError
@@ -356,5 +381,102 @@ func TestInternalAllowRejectsZonedEntry(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "has an IPv6 zone") {
 		t.Fatalf("error %q does not say the zone is not supported", err)
+	}
+}
+
+// TestInternalAllowJudgesAListedAddressWithoutItsZone: a listed address that
+// the lookup returns with a zone is judged by the address inside, so the zoned
+// form of a listed address is allowed and the zoned form of an unlisted one is
+// refused.
+func TestInternalAllowJudgesAListedAddressWithoutItsZone(t *testing.T) {
+	al, err := ParseInternalAllow("fd00::1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !al.allows(netip.MustParseAddr("fd00::1%eth0")) {
+		t.Error("the zoned form of a listed address is not allowed")
+	}
+	al2, err := ParseInternalAllow("fd00::2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if al2.allows(netip.MustParseAddr("fd00::1%eth0")) {
+		t.Error("the zoned form of an unlisted address is allowed")
+	}
+}
+
+// TestInternalAllowContactsAListedZonedAddress: a name that resolves to a zoned
+// form of a listed loopback address is contacted, and the same name is refused
+// with zero connections when the address is not listed.
+func TestInternalAllowContactsAListedZonedAddress(t *testing.T) {
+	privateranges.SetForTest([]netip.Prefix{netip.MustParsePrefix("::1/128")})
+	t.Cleanup(func() { privateranges.SetForTest(nil) })
+	now := time.Now()
+	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
+
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	var conns atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	allow, err := ParseInternalAllow("::1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := New(Options{
+		Roots:         p.roots,
+		Now:           func() time.Time { return now },
+		Resolver:      fakeResolver{"zoned.test": {netip.MustParseAddr("::1%lo0")}},
+		InternalAllow: allow,
+	})
+	_, _ = listed.Probe(context.Background(), Target{Host: "zoned.test", Port: port})
+	if conns.Load() != 1 {
+		t.Fatalf("listed zoned address: %d connections, want 1", conns.Load())
+	}
+
+	unlisted := New(Options{
+		Roots:    p.roots,
+		Now:      func() time.Time { return now },
+		Resolver: fakeResolver{"zoned.test": {netip.MustParseAddr("::1%lo0")}},
+	})
+	if _, err := unlisted.Probe(context.Background(), Target{Host: "zoned.test", Port: port}); !errors.Is(err, ErrNotInternalAllowed) {
+		t.Fatalf("unlisted zoned address: err = %v, want ErrNotInternalAllowed", err)
+	}
+	if conns.Load() != 1 {
+		t.Fatalf("unlisted zoned address: %d connections, want still 1 (the listed one only)", conns.Load())
+	}
+}
+
+// TestInternalAllowWrongBlockContentNeverInTheError: the content of a wrong
+// block never reaches the error text; only the entry number and a reason do.
+func TestInternalAllowWrongBlockContentNeverInTheError(t *testing.T) {
+	for _, bad := range []string{"10.0.0.0/7", "fc00::/6", "172.16.0.0/8"} {
+		_, err := ParseInternalAllow("10.0.0.0/8," + bad)
+		if err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+		got := err.Error()
+		if strings.Contains(got, bad) {
+			t.Fatalf("error %q names the block %q", got, bad)
+		}
+		if !strings.Contains(got, "entry 2") {
+			t.Fatalf("error %q does not name the entry number", got)
+		}
+		if noName := err.(*internalAllowError).NoName(); noName != got {
+			t.Fatalf("NoName %q differs from Error %q", noName, got)
+		}
 	}
 }
