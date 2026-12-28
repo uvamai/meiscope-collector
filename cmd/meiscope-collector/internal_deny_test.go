@@ -99,6 +99,9 @@ func TestEnrolledInternalDenyUnreadable(t *testing.T) {
 	if !strings.Contains(log.String(), "entry 2") {
 		t.Fatalf("the log does not name the bad entry: %s", log.String())
 	}
+	if strings.Contains(log.String(), "not-an-address") {
+		t.Fatalf("the log shows the entry's content: %s", log.String())
+	}
 }
 
 // TestEnrolledInternalDenyUnreadableInMetadataOnlyMode: in metadata-only mode

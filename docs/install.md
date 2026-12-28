@@ -493,7 +493,7 @@ is still renewed and scopes are still fetched. `adapter run`, `ct-poll`,
 looks once, at its start: restart it after a change.
 `deny_line` means that `MEISCOPE_INTERNAL_DENY` cannot be read: every scan is
 refused as a whole, but the certificate is still renewed and scopes are still
-fetched (docs/probe.md, "A local deny list").
+fetched ("A local deny list" above).
 
 `probing.state` is `active`, `paused` (after `POST /pause`), `refused` (the
 core refuses the collector, see `certificate.state`; a paused collector

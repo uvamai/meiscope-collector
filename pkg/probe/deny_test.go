@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,6 +42,23 @@ func TestParseDeny(t *testing.T) {
 		if _, err := ParseDeny(bad); err == nil {
 			t.Errorf("ParseDeny(%q) accepted", bad)
 		}
+	}
+}
+
+// TestDenyErrorHidesTheEntry: the text of a deny error names the entry number
+// and what is wrong, never the entry itself, so the content of a bad entry
+// never reaches a log, in either mode.
+func TestDenyErrorHidesTheEntry(t *testing.T) {
+	_, err := ParseDeny("10.0.0.0/8,zz-secret-host")
+	if err == nil {
+		t.Fatal("accepted a bad entry")
+	}
+	got := err.Error()
+	if strings.Contains(got, "zz-secret-host") || !strings.Contains(got, "entry 2") {
+		t.Fatalf("error %q names the entry itself, or not the entry number", got)
+	}
+	if noName := err.(*denyError).NoName(); noName != got {
+		t.Fatalf("NoName %q differs from Error %q", noName, got)
 	}
 }
 
@@ -119,6 +137,42 @@ func TestDenyGuardRefusesARealDial(t *testing.T) {
 	}
 	if conns.Load() != 0 {
 		t.Fatalf("%d connections to a denied address", conns.Load())
+	}
+}
+
+// TestProbeDenyGuardAtDial: the deny list is re-checked at the moment of
+// connecting, not only after name resolution, so an address that lands on the
+// deny list only after the first check still makes zero connections. This goes
+// through Probe itself, not a hand-built dialer.
+func TestProbeDenyGuardAtDial(t *testing.T) {
+	now := time.Now()
+	p := newPKI(t, now, now.Add(-time.Hour), 90*24*time.Hour)
+	srv := startServer(t, tlsCfg(t, p, p.inter.Cert), nil)
+
+	d, err := ParseDeny("10.0.0.0/8") // does not cover loopback at resolution time
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := New(Options{
+		Roots:    p.roots,
+		Now:      func() time.Time { return now },
+		Resolver: fakeResolver{"denied.test": {netip.MustParseAddr("127.0.0.1")}},
+		Deny:     d,
+		// Pace runs after the first (resolution) check and before the dial: it
+		// puts the address on the deny list too late for that check, so only
+		// the guard at the moment of connecting can refuse it.
+		Pace: func(_ context.Context, addr netip.Addr) error {
+			d.prefixes = append(d.prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			return nil
+		},
+	})
+	if _, err := pr.Probe(context.Background(), Target{Host: "denied.test", Port: srv.port()}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+	_ = srv.ln.Close()
+	srv.wg.Wait()
+	if srv.conns.Load() != 0 {
+		t.Fatalf("%d connections to an address denied at dial time", srv.conns.Load())
 	}
 }
 
@@ -255,6 +309,96 @@ func TestClassifyAddrSharedAddressSpaceEdges(t *testing.T) {
 		if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); forbidden {
 			t.Errorf("%s refused though it is outside 100.64.0.0/10", a)
 		}
+	}
+}
+
+// TestClassifyAddrReservedRangeEdges proves the exact boundary of every
+// always-refused range that is new in this change, plus the IPv6 multicast and
+// unspecified ranges the reviewers named: the first and last address inside a
+// range are refused, and an address just outside each edge is not, unless
+// another range covers it. Each range is its own subtest, so widening or
+// narrowing any one of them fails a test.
+func TestClassifyAddrReservedRangeEdges(t *testing.T) {
+	cases := []struct {
+		name    string
+		inside  []string // first and last address in the range
+		outside []string // addresses just outside the edges, covered by no other range
+	}{
+		{
+			name:    "192.0.0.0/24 IETF protocol assignments",
+			inside:  []string{"192.0.0.0", "192.0.0.255"},
+			outside: []string{"191.255.255.255", "192.0.1.0"},
+		},
+		{
+			name:    "198.18.0.0/15 benchmarking",
+			inside:  []string{"198.18.0.0", "198.19.255.255"},
+			outside: []string{"198.17.255.255", "198.20.0.0"},
+		},
+		{
+			// 255.255.255.255, the very last address, is the broadcast /32 on
+			// its own; 239.255.255.255 below is IPv4 multicast (224.0.0.0/4),
+			// and nothing is above 255.255.255.254 in this range but those two.
+			name:    "240.0.0.0/4 class E",
+			inside:  []string{"240.0.0.0", "255.255.255.254"},
+			outside: []string{"223.255.255.255"},
+		},
+		{
+			// The neighbours just outside are febf:ffff:... (fe80::/10,
+			// link-local) and ff00:: (ff00::/8, multicast), both refused, so
+			// the outside address is the one just below that whole region.
+			name:    "fec0::/10 site-local",
+			inside:  []string{"fec0::", "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+			outside: []string{"fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+		},
+		{
+			name:    "2002::/16 6to4",
+			inside:  []string{"2002::", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+			outside: []string{"2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2003::"},
+		},
+		{
+			name:    "2001::/32 Teredo",
+			inside:  []string{"2001::", "2001:0:ffff:ffff:ffff:ffff:ffff:ffff"},
+			outside: []string{"2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2001:1::"},
+		},
+		{
+			name:    "64:ff9b:1::/48 NAT64 local-use",
+			inside:  []string{"64:ff9b:1::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff"},
+			outside: []string{"64:ff9b:0:ffff:ffff:ffff:ffff:ffff", "64:ff9b:2::"},
+		},
+		{
+			// :: has no neighbour below; ::1:0:0 is the first address after
+			// ::ffff:ffff.
+			name:    "::/96 IPv4-compatible",
+			inside:  []string{"::", "::ffff:ffff"},
+			outside: []string{"::1:0:0"},
+		},
+		{
+			// feff:ffff:..., the address just below, is site-local (fec0::/10),
+			// and ffff:ffff:... has no neighbour above.
+			name:   "ff00::/8 IPv6 multicast",
+			inside: []string{"ff00::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+		},
+		{
+			// ::1, the only neighbour, is loopback: it is judged before the
+			// forbidden block and is not refused.
+			name:    "::/128 unspecified",
+			inside:  []string{"::"},
+			outside: []string{"::1"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, a := range tc.inside {
+				if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); !forbidden {
+					t.Errorf("%s is inside %s but not refused", a, tc.name)
+				}
+			}
+			for _, a := range tc.outside {
+				if _, forbidden := ClassifyAddr(netip.MustParseAddr(a)); forbidden {
+					t.Errorf("%s is outside %s but refused", a, tc.name)
+				}
+			}
+		})
 	}
 }
 

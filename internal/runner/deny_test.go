@@ -109,3 +109,39 @@ func TestInternalDenyWinsOverTheScope(t *testing.T) {
 		t.Fatalf("report %+v, want one not-run attempt and no connection", rep)
 	}
 }
+
+// TestInternalDenyLogsOneLinePerTarget: one address on the internal deny list
+// behind three server names produces one "target not probed" line with the
+// count, not one line per name.
+func TestInternalDenyLogsOneLinePerTarget(t *testing.T) {
+	p := newPKI(t)
+	srv := tlsServer(t, p)
+	d, err := probe.ParseDeny("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := testScope(scope.Target{Host: "127.0.0.1", Port: srv.port(), Protocol: scope.ProtocolTLS})
+	sc.NamesByIP = map[string][]string{"127.0.0.1": {"a.example.test", "b.example.test", "c.example.test"}}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var s sink
+	rep, err := New(Options{Roots: p.roots, Logger: log, Deny: d}).Run(context.Background(), sc, s.emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.conns.Load() != 0 {
+		t.Fatalf("%d connections to a denied address", srv.conns.Load())
+	}
+	if len(s.obs) != 0 {
+		t.Fatalf("%d observations from a denied target", len(s.obs))
+	}
+	if rep.NotRun != 3 {
+		t.Fatalf("report %+v, want three not-run attempts", rep)
+	}
+	if n := strings.Count(buf.String(), "target not probed"); n != 1 {
+		t.Fatalf("%d 'target not probed' lines, want 1:\n%s", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), "count=3") {
+		t.Fatalf("the line does not give the count: %s", buf.String())
+	}
+}

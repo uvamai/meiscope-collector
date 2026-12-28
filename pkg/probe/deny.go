@@ -35,17 +35,17 @@ func ParseDeny(s string) (*Deny, error) {
 		if strings.Contains(e, "/") {
 			p, err := netip.ParsePrefix(e)
 			if err != nil {
-				return nil, &denyError{entry: i, raw: raw, reason: "is not a CIDR block"}
+				return nil, &denyError{entry: i, reason: "is not a CIDR block"}
 			}
 			d.prefixes = append(d.prefixes, UnmapPrefix(p))
 			continue
 		}
 		a, err := netip.ParseAddr(e)
 		if err != nil {
-			return nil, &denyError{entry: i, raw: raw, reason: "is not an address or CIDR block"}
+			return nil, &denyError{entry: i, reason: "is not an address or CIDR block"}
 		}
 		if a.Zone() != "" {
-			return nil, &denyError{entry: i, raw: raw, reason: "has an IPv6 zone, which is not supported"}
+			return nil, &denyError{entry: i, reason: "has an IPv6 zone, which is not supported"}
 		}
 		a = a.Unmap()
 		d.prefixes = append(d.prefixes, netip.PrefixFrom(a, a.BitLen()))
@@ -55,23 +55,21 @@ func ParseDeny(s string) (*Deny, error) {
 
 // denyError reports one entry of the internal deny list that cannot be
 // understood. entry is the 0-based index of the entry, and reason says what is
-// wrong without repeating the entry, so it is safe for a log that must hold
-// no name.
+// wrong without repeating the entry, so the text holds no name in any mode.
 type denyError struct {
 	entry  int
-	raw    string
 	reason string
 }
 
+// Error names the entry number and what is wrong, never the entry itself, so
+// a bad entry's content never reaches a log or the command's error, whatever
+// the mode.
 func (e *denyError) Error() string {
-	return fmt.Sprintf("deny list entry %d %q: %s", e.entry+1, e.raw, e.reason)
-}
-
-// NoName is Error for a log that must hold no name: it names the entry number
-// and what is wrong, never the entry itself.
-func (e *denyError) NoName() string {
 	return fmt.Sprintf("the internal deny line is not valid: entry %d %s", e.entry+1, e.reason)
 }
+
+// NoName is the same text: it already holds no name.
+func (e *denyError) NoName() string { return e.Error() }
 
 // String lists the entries for diagnostics.
 func (d *Deny) String() string {

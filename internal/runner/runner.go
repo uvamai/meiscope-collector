@@ -253,6 +253,15 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 				notRun(len(j.SNIs) - i)
 				return
 			}
+			// A refusal by address (the collector's internal deny list or the
+			// always-refused block) is the same for every server name on this
+			// target, so it is reported once for the whole target with a count,
+			// never once per name.
+			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) {
+				r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "count", len(j.SNIs)-i, "error", err)
+				notRun(len(j.SNIs) - i)
+				return
+			}
 			r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "error", err)
 			notRun(1)
 			continue
