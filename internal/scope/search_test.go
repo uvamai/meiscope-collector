@@ -260,6 +260,27 @@ func TestSearchBlockedPorts(t *testing.T) {
 	}
 }
 
+// TestSearchPrivateRangeEdges: the three private blocks are accepted at their
+// edges and refused just outside them, so widening a block is caught.
+func TestSearchPrivateRangeEdges(t *testing.T) {
+	for _, r := range []string{
+		"10.0.0.0/24", "10.255.255.0/24",
+		"172.16.0.0/16", "172.31.255.0/24",
+		"192.168.0.0/16", "192.168.255.0/24",
+	} {
+		if _, _, err := searchRanges([]string{r}); err != nil {
+			t.Errorf("%s: got %v, want valid", r, err)
+		}
+	}
+	for _, r := range []string{
+		"172.15.255.0/24", "172.32.0.0/16", "192.167.255.0/24", "192.169.0.0/16", "11.0.0.0/16",
+	} {
+		if _, _, err := searchRanges([]string{r}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want refused", r, err)
+		}
+	}
+}
+
 // TestSearchRangesCanonical: a range must be written with its first address,
 // also when surrounded by spaces or a line end, and the canonical block is
 // what is handed on.
