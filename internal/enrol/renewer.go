@@ -62,6 +62,9 @@ type Renewer struct {
 	// file could not be written.
 	tidied, noReserve bool
 
+	// early is set by Run: the last wait was too short to reach the expiry.
+	early bool
+
 	saved savedRenewal // only Step and Settle use it
 }
 
@@ -99,6 +102,13 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 	}
 	now := r.Clock.Now()
 	notAfter := r.Store.NotAfter()
+	if !now.Before(notAfter) && r.early {
+		// Somebody set the clock, or the host stood still. A clock can be wrong
+		// for a moment, and an expiry ends the collector for good.
+		r.log().WarnContext(ctx, "by the clock of this host the collector certificate ended all at once: check the clock; if it still says so at the next look, the collector stops calling the core",
+			"now", now, "not_after", notAfter, "next_look_in", longestWait.String())
+		return longestWait, nil
+	}
 	if !now.Before(notAfter) {
 		r.mu.Lock()
 		r.expired = true
@@ -259,6 +269,11 @@ func checkRenewedValidity(cred identity.Credentials, now, current time.Time) err
 	return nil
 }
 
+// longestWait is the longest wait of Run. A wait counts running time only: a
+// longer one would not notice that the clock of the host was corrected or that the
+// host stood still.
+const longestWait = time.Hour
+
 // Run renews until ctx ends (nil) or the certificate expires (ErrExpired).
 func (r *Renewer) Run(ctx context.Context) error {
 	for {
@@ -269,6 +284,8 @@ func (r *Renewer) Run(ctx context.Context) error {
 			}
 			return err
 		}
+		wait = min(wait, longestWait)
+		r.early = wait < r.Store.NotAfter().Sub(r.Clock.Now())
 		if r.Clock.Sleep(ctx, wait) != nil {
 			return nil
 		}
