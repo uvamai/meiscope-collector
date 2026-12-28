@@ -52,14 +52,16 @@ func TestParseCollectorEnvSwitchedOn(t *testing.T) {
 		t.Fatalf("parse %s with settings on: %v", envPath, err)
 	}
 	want := map[string]string{
-		"MEISCOPE_CORE_URL":      "https://meiscope.example.internal",
-		"MEISCOPE_CA_BUNDLE":     "/etc/meiscope-collector/core-ca.pem",
-		"MEISCOPE_SCOPE_REFRESH": "5m",
-		"MEISCOPE_CT_INTERVAL":   "1h",
-		"MEISCOPE_HEALTH_ADDR":   "127.0.0.1:8090",
-		"MEISCOPE_STATUS_REMOTE": "false",
-		"MEISCOPE_LOG_LEVEL":     "info",
-		"MEISCOPE_LOG_FORMAT":    "json",
+		"MEISCOPE_CORE_URL":       "https://meiscope.example.internal",
+		"MEISCOPE_CA_BUNDLE":      "/etc/meiscope-collector/core-ca.pem",
+		"MEISCOPE_SCOPE_REFRESH":  "5m",
+		"MEISCOPE_CT_INTERVAL":    "1h",
+		"MEISCOPE_INTERNAL_ALLOW": "10.20.7.14,10.20.9.0/28,fd00::/8",
+		"MEISCOPE_INTERNAL_DENY":  "192.0.2.10",
+		"MEISCOPE_HEALTH_ADDR":    "127.0.0.1:8090",
+		"MEISCOPE_STATUS_REMOTE":  "false",
+		"MEISCOPE_LOG_LEVEL":      "info",
+		"MEISCOPE_LOG_FORMAT":     "json",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
