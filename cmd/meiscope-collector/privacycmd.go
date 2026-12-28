@@ -39,12 +39,17 @@ another run would give every host another name once more.
   --key-file -            use the new key of another collector, read from standard input
 
 export writes the hostname key for your other collectors. Whoever has the key can find
-out host names from their hashes. It is never shown on a terminal.
+out host names from their hashes.
   --out FILE              make this file, readable for you only; it must not exist
-  --out -                 write to standard output, into a pipe
+  --out -                 write to standard output, for a pipe into the command of
+                          your vault. A terminal, a file or a socket as standard
+                          output is refused. Through docker, kubectl, ssh or
+                          PowerShell this command sees only a pipe: what is at its
+                          end, a screen or a file, then gets the key
 
 status shows how the mode is set up, without any key. It ends with an error when
-nothing would be collected.
+nothing would be collected, or when that cannot be told because the settings of the
+service are not loaded.
 
 disable ends the mode. From the next start host names are sent as they are.
   --confirm-clear-names   required

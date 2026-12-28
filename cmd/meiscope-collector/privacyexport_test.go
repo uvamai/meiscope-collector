@@ -9,11 +9,13 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
@@ -85,6 +87,7 @@ func TestPrivacyExportWhichKey(t *testing.T) {
 		"a damaged key":                          {a.ID(), false, noFile, storedKeys{key: "x"}, notHere},
 		"no file":                                {a.ID(), false, noFile, noFile, notHere},
 		"a broken file":                          {a.ID(), false, noFile, broken, noRead},
+		"a damaged key in the named file":        {a.ID(), true, storedKeys{key: "x"}, in, notHere},
 		"not yet in the named file":              {a.ID(), true, storedKeys{}, in, initHere},
 		"not in the named file, which is gone":   {a.ID(), true, noFile, in, initHere},
 	} {
@@ -114,7 +117,7 @@ func TestPrivacyExportWhichKey(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), x.want) || out != "" {
+			if err == nil || !strings.Contains(err.Error(), x.want) || out != "" || strings.Contains(err.Error(), "nobody can tell") {
 				t.Errorf("%v: %s", err, out)
 			}
 			if left := contentsOf(t, to); len(left) != 0 {
@@ -126,6 +129,15 @@ func TestPrivacyExportWhichKey(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the names of a vault are damaged", func(t *testing.T) {
+		p := newTwoPlaces(t)
+		setMark(t, p.dir, a.ID())
+		storeCredentials(t, p.dir, fmt.Sprintf(`{"hostname_key":%q,"#vault-names":"zz-marker"}`, a.Text()))
+		file := filepath.Join(t.TempDir(), "key")
+		if _, err := exportTo(t, p.settings(false, ""), file); err != nil || contentOf(t, file) != a.Text()+"\n" {
+			t.Errorf("%v", err)
+		}
+	})
 	t.Run("not enrolled", func(t *testing.T) {
 		if _, err := exportTo(t, map[string]string{envStateDir: t.TempDir()}, filepath.Join(t.TempDir(), "key")); err == nil || !strings.Contains(err.Error(), "is not enrolled") {
 			t.Errorf("%v", err)
@@ -218,6 +230,7 @@ func TestExportTheFile(t *testing.T) {
 	for path, want := range map[string]string{
 		filepath.Join(to, "there"):         exists,
 		filepath.Join(to, "dir"):           exists,
+		filepath.Join(to, "new") + "/":     "this is the name of a directory: add the name of the file",
 		filepath.Join(to, "missing", "x"):  "the hostname key was not written: ",
 		filepath.Join(p.dir, "key"):        state,
 		filepath.Join(below, "key"):        state,
@@ -237,7 +250,7 @@ func TestExportTheFile(t *testing.T) {
 	if err != nil || contentOf(t, file) != key.Text()+"\n" {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"privacy init --key-file - < FILE", "privacy rotate --confirm-new-names --key-file - < FILE", "Compare the key id", "Delete the file here and there", "can find out host names"} {
+	for _, want := range []string{"2. Stop the service there and run, with the settings of that service,", "privacy init --key-file - < FILE", "privacy rotate --confirm-new-names --key-file - < FILE", "Get-Content FILE | meiscope-collector privacy ...", "Compare the key id", "Delete the file here and there", "can find out host names"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is missing: %s", want, out)
 		}
@@ -260,7 +273,7 @@ func TestExportAfterOneThatWasKilled(t *testing.T) {
 	setUpMode(t, p.dir)
 	to := t.TempDir()
 	file := filepath.Join(to, "key")
-	left, others := ".key.meiscope-key-ABC", []string{".key-1", ".key", ".other.meiscope-key-1", "key.meiscope-key-1"}
+	left, others := (&keyDir{name: "key"}).tempPrefix()+"left", []string{".key-1", ".key", (&keyDir{name: "other"}).tempPrefix() + "left", "key.txt"}
 	for i, want := range []string{"", "never overwritten"} {
 		for _, name := range append([]string{left}, others...) {
 			if err := os.WriteFile(filepath.Join(to, name), []byte("x"), 0o600); err != nil {
@@ -312,7 +325,9 @@ func (d badDisk) SyncName(string) error { return d.sync }
 
 func (d badDisk) Link(from, to string) error {
 	if d.link != nil {
-		return d.link
+		was := linkPrivate
+		defer func() { linkPrivate = was }()
+		linkPrivate = func(*os.Root, string, string) error { return d.link }
 	}
 	return d.keyDir.Link(from, to)
 }
@@ -330,6 +345,7 @@ func TestExportToABadDisk(t *testing.T) {
 	}{
 		"full":              {badDisk{write: full}, "the hostname key was not written: " + full.Error(), false},
 		"the name":          {badDisk{link: full}, "the hostname key was not written: " + full.Error(), false},
+		"no second names":   {badDisk{link: syscall.EPERM}, "the hostname key was not written: this file system has no second names for files", false},
 		"not on the disk":   {badDisk{sync: fmt.Errorf("zz-marker: %w", syscall.EIO)}, "but a power loss can still remove the file: look at it again before you rely on it", true},
 		"nothing is broken": {badDisk{}, "", true},
 	} {
@@ -358,25 +374,41 @@ func TestExportToABadDisk(t *testing.T) {
 	}
 }
 
-// TestExportHoldsTheLock: it works beside a service, waits for no lock of the
-// credential file, and stops while another command changes the setup. No change can
-// begin before the key is written.
+// TestExportHoldsTheLock: it works beside a service, and waits while another command
+// changes the setup or writes the key. No change can begin before the key is written.
 func TestExportHoldsTheLock(t *testing.T) {
 	was, wait := newKeyFS, setupWait
 	t.Cleanup(func() { newKeyFS, setupWait = was, wait })
-	setupWait = 0
 	p := newTwoPlaces(t)
 	setUpMode(t, p.dir)
 	to := t.TempDir()
+	for _, args := range [][]string{{"export", "--out", filepath.Join(to, "waited")}, {"status"}} {
+		release := lockelsewhere.Hold(t, p.dir, statedir.PrivacyLock, statedir.Exclusive)
+		time.AfterFunc(300*time.Millisecond, release)
+		if _, err := privacyRun(t, p.settings(false, modeMetadataOnly), nil, args...); err != nil && !errors.Is(err, errNotCollecting) {
+			t.Errorf("%s does not wait: %v", args[0], err)
+		}
+	}
+	setupWait = 0
+	seen := false
+	env := func(name string) string {
+		if name == envPrivacyMode { // status reads the setting between the files
+			seen = !lockelsewhere.Free(t, p.dir, statedir.PrivacyLock)
+		}
+		return p.settings(false, "")[name]
+	}
+	if err := privacyCmd(context.Background(), []string{"status"}, mustNotRead{t}, io.Discard, io.Discard, env); !errors.Is(err, errNotCollecting) || !seen {
+		t.Errorf("status: %v, the lock is held while it reads: %t", err, seen)
+	}
 	for name, c := range map[string]struct {
 		lock string
 		mode statedir.Mode
 		want string
 	}{
-		"service":   {statedir.PrivacyLock, statedir.Shared, ""},
-		"data":      {statedir.DataLock, statedir.Exclusive, ""},
-		"passwords": {statedir.CredentialsLock, statedir.Exclusive, ""},
-		"rotate":    {statedir.PrivacyLock, statedir.Exclusive, "another command is changing the setup of this collector now: run this command again later"},
+		"service":  {statedir.PrivacyLock, statedir.Shared, ""},
+		"data":     {statedir.DataLock, statedir.Exclusive, ""},
+		"identity": {statedir.IdentityLock, statedir.Exclusive, ""},
+		"rotate":   {statedir.PrivacyLock, statedir.Exclusive, "another command is changing the setup of this collector now: run this command again later"},
 	} {
 		release := lockelsewhere.Hold(t, p.dir, c.lock, c.mode)
 		file := filepath.Join(to, name)
@@ -392,6 +424,14 @@ func TestExportHoldsTheLock(t *testing.T) {
 		}
 		release()
 	}
+	release := lockelsewhere.Hold(t, p.dir, statedir.CredentialsLock, statedir.Shared) // an export that shared it would go on
+	if _, err := exportTo(t, p.settings(false, ""), filepath.Join(to, "second")); err == nil || !strings.Contains(err.Error(), "another command uses the credential files now, or writes the hostname key: run this command again later; nothing was written") {
+		t.Errorf("beside another export: %v", err)
+	}
+	if out, err := privacyRun(t, p.settings(false, modeFull), nil, "status"); !errors.Is(err, errNotCollecting) {
+		t.Errorf("status beside an export: %v, %s", err, out)
+	}
+	release()
 	held, size := false, int64(-1)
 	newKeyFS = func(d *keyDir) fsutil.LinkFS {
 		return badDisk{keyDir: d, made: func(f fsutil.File) {
@@ -434,7 +474,7 @@ func TestExportToStandardOutput(t *testing.T) {
 	if err := errors.Join(err, rerr, r.Close()); err != nil || string(got) != key.Text()+"\n" {
 		t.Errorf("%v, %d bytes", err, len(got))
 	}
-	if !strings.Contains(told, "Key id: "+key.ID()+" ") || strings.Contains(told, "< FILE") {
+	if !strings.Contains(told, "Key id: "+key.ID()+" ") || strings.Contains(told, "< FILE") || !strings.Contains(told, "2. Stop the service there and run, with the key from your vault on standard input,") || !strings.Contains(told, "4. Delete every file with the key that was made on the way.") {
 		t.Error(told)
 	}
 
@@ -471,6 +511,89 @@ func TestExportToStandardOutput(t *testing.T) {
 	_ = null.Close()
 }
 
+// TestTheProgramChecksItsStandardOutput: through run, with what main gives it.
+func TestTheProgramChecksItsStandardOutput(t *testing.T) {
+	p := newTwoPlaces(t)
+	key, _ := setUpMode(t, p.dir)
+	env := envOf(p.settings(false, ""))
+	var errb bytes.Buffer
+	export := func(stdout *os.File, out string) int {
+		errb.Reset()
+		return run(context.Background(), []string{"privacy", "export", "--out", out}, stdout, &errb, env)
+	}
+	at, file := filepath.Join(t.TempDir(), "stdout"), filepath.Join(t.TempDir(), "key")
+	f, err := os.Create(at) //nolint:gosec // a file of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := export(f, "-"); code != 1 || contentOf(t, at) != "" || !strings.Contains(errb.String(), "standard output is a file") {
+		t.Errorf("--out -: exit %d: %s", code, errb.String())
+	}
+	if code := export(f, file); code != 0 || contentOf(t, file) != key.Text()+"\n" || keyText.MatchString(contentOf(t, at)) {
+		t.Errorf("--out FILE: exit %d: %s", code, errb.String())
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody can tell what it was.
+	if !onScreen(f) {
+		t.Error("a standard output that cannot be looked at is no screen")
+	}
+	if code := export(f, "-"); code != 1 || !strings.Contains(errb.String(), "standard output cannot be used; nothing was written") {
+		t.Errorf("closed: exit %d: %s", code, errb.String())
+	}
+}
+
+// TestExportsAtTheSameTime: one of them writes the file, the others find it there, and
+// nobody says that something is left.
+func TestExportsAtTheSameTime(t *testing.T) {
+	p := newTwoPlaces(t)
+	key, _ := setUpMode(t, p.dir)
+	for range 5 {
+		to := t.TempDir()
+		file := filepath.Join(to, "key")
+		var all []*bytes.Buffer
+		var cmds []*exec.Cmd
+		for range 4 {
+			cmd, out := runElsewhere(t, p.dir, nil, "export", "--out", file)
+			all, cmds = append(all, out), append(cmds, cmd)
+		}
+		wrote := 0
+		for i, cmd := range cmds {
+			if cmd.Wait() == nil {
+				wrote++
+			} else if !strings.Contains(all[i].String(), "it is never overwritten") {
+				t.Errorf("%s", all[i])
+			}
+		}
+		if files := contentsOf(t, to); wrote != 1 || len(files) != 1 || files["key"] != key.Text()+"\n" {
+			t.Errorf("%d wrote it, %d files", wrote, len(files))
+		}
+	}
+	// One of another collector is not kept out by the lock. A file that is gone
+	// already is not one that is left.
+	d, err := openKeyDir(filepath.Join(t.TempDir(), "key"), p.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.close() }()
+	if err := d.Remove("gone"); err != nil {
+		t.Errorf("gone already: %v", err)
+	}
+	was := newKeyFS
+	t.Cleanup(func() { newKeyFS = was })
+	newKeyFS = func(d *keyDir) fsutil.LinkFS {
+		return badDisk{keyDir: d, made: func(fsutil.File) {
+			if err := d.removeTemps(); err != nil {
+				t.Error(err)
+			}
+		}}
+	}
+	if err := d.write("x"); err == nil || d.linked || errors.Is(err, errKeyLeft) {
+		t.Errorf("%v", err)
+	}
+}
+
 // TestExportUsage: there is no way to show the key, and a mistake repeats nothing.
 func TestExportUsage(t *testing.T) {
 	p := newTwoPlaces(t)
@@ -492,7 +615,12 @@ func TestExportUsage(t *testing.T) {
 			t.Errorf("%d arguments of %s: %v", len(args), args[0], err)
 		}
 	}
-	for _, want := range []string{"privacy export --out FILE|-", "It is never shown on a terminal", "readable for you only; it must not exist", "privacy status"} {
+	for _, want := range []string{
+		"privacy export --out FILE|-", "readable for you only; it must not exist", "privacy status",
+		"Before init,\nrotate and disable stop the service and every other command of the collector. The\nservice can go on during export and status.",
+		"A terminal, a file or a socket as standard\n                          output is refused. Through docker, kubectl, ssh or\n                          PowerShell this command sees only a pipe",
+		"It ends with an error when\nnothing would be collected, or when that cannot be told",
+	} {
 		if !strings.Contains(privacyUsage, want) {
 			t.Errorf("the help does not say %q", want)
 		}
@@ -505,67 +633,133 @@ func TestExportUsage(t *testing.T) {
 	}
 }
 
-// TestStatusSaysWhatTheServiceSays: in every state the reason is the text of the
-// service, and the command fails exactly when the service would not collect.
+// TestStatusSaysWhatTheServiceSays: status with the settings of the service and
+// without them, against what the service itself does with its own settings. An answer
+// is right, or it is "cannot be told", and exit 0 is only for a service that collects.
 func TestStatusSaysWhatTheServiceSays(t *testing.T) {
 	a, b := privacy.NewKey(), privacy.NewKey()
-	in := storedKeys{key: a.Text()}
+	states := []storedKeys{noFile, {}, {key: a.Text()}, {key: b.Text()}, {key: b.Text(), previous: a.Text()}, {previous: a.Text()}, {key: "x"}}
+	const loadFirst = "Mode: cannot be told: the setting MEISCOPE_PRIVACY_MODE is not visible here. Load the settings of the service first (docs/install.md)\nIf they are loaded and it is not among them: "
 	p := newTwoPlaces(t)
-	for _, offered := range []bool{false, true} {
-		metadataOnlyOffered = offered
-		t.Cleanup(func() { metadataOnlyOffered = false })
-		for _, setting := range []string{modeFull, modeMetadataOnly, "zz-marker", ""} {
-			for _, mark := range []string{"", a.ID(), "damaged"} {
-				for _, state := range []storedKeys{noFile, {}, in, {key: b.Text()}, {key: b.Text(), previous: a.Text()}, {previous: a.Text()}, {key: "x"}} {
-					for _, elsewhere := range []bool{false, true} {
-						setMark(t, p.dir, strings.TrimSuffix(mark, "damaged"))
-						if mark == "damaged" {
-							pem := filepath.Join(p.dir, "identity.pem")
-							if err := os.WriteFile(pem, []byte(contentOf(t, pem)+"-----BEGIN MEISCOPE METADATA-ONLY MODE-----\n"), 0o600); err != nil { //nolint:gosec // a file of the test
-								t.Fatal(err)
-							}
-						}
-						noFile.keep(t, p.dir)
-						noFile.keep(t, p.other)
-						state.keep(t, p.used(elsewhere))
-						env := p.settings(elsewhere, setting)
-						before := contentsOf(t, p.dir)
-						out, err := privacyRun(t, env, nil, "status")
-						if !maps.Equal(before, contentsOf(t, p.dir)) {
-							t.Error("a file was changed")
-						}
-						name := fmt.Sprintf("offered %t, setting %q, mark %q, keys %t %t, elsewhere %t", offered, setting, mark, state.key != "", state.previous != "", elsewhere)
-						asked := env
-						if setting == "" && mark == a.ID() { // the service has the setting, which is not visible
-							asked = p.settings(elsewhere, modeMetadataOnly)
-						}
-						policy, reason := modeToCollect(context.Background(), envOf(asked), true)
-						if (err != nil) != (reason != nil) || err != nil && !errors.Is(err, errNotCollecting) {
-							t.Errorf("%s: %v, the service: %v", name, err, reason)
-						}
-						if reason != nil != strings.Contains(out, "\nReason: ") || reason != nil && !strings.Contains(out, "\nReason: "+errorText(reason)+"\n") {
-							t.Errorf("%s: %s\nthe service: %v", name, out, reason)
-						}
-						begun := state.key == b.Text() && state.previous != "" && mark == a.ID()
-						want := "blocked: nothing is collected or sent\n"
-						switch {
-						case reason == nil && policy.Epoch() == privacy.ClearEpoch:
-							want = "full: host names are sent as they are\n"
-						case reason == nil && setting == "":
-							want = "metadata-only: mark and key fit, and the service must have the setting MEISCOPE_PRIVACY_MODE=metadata_only\n"
-						case reason == nil:
-							want = "metadata-only: host names are sent as hashes\n"
-						case setting == "" && mark == a.ID() && !elsewhere && !begun && state != in:
-							want = "cannot be told without the settings of the service, which can name another credential file\n"
-						}
-						if (mark == "damaged") != strings.Contains(out, "\nMark in identity.pem: cannot be read\n") {
-							t.Errorf("%s: %s", name, out)
-						}
-						if !strings.HasPrefix(out, "Mode: "+want) {
-							t.Errorf("%s: want %s%s", name, want, out)
-						}
+	t.Cleanup(func() { metadataOnlyOffered = false })
+	answers := map[string]int{}
+	check := func(name string, service map[string]string) {
+		t.Helper()
+		policy, reason := modeToCollect(context.Background(), envOf(service), true)
+		does := "full, host names are sent as they are\n"
+		switch {
+		case reason != nil:
+			does = "blocked, nothing is collected or sent\nReason: " + errorText(reason) + "\n"
+		case policy.Epoch() != privacy.ClearEpoch:
+			does = "metadata-only, host names are sent as hashes\n"
+		}
+		for _, loaded := range []bool{true, false} {
+			env := service
+			if !loaded {
+				env = map[string]string{envStateDir: p.dir}
+			}
+			before := contentsOf(t, p.dir)
+			out, err := privacyRun(t, env, nil, "status")
+			if !maps.Equal(before, contentsOf(t, p.dir)) {
+				t.Errorf("%s: a file was changed", name)
+			}
+			if err != nil && !errors.Is(err, errNotCollecting) || err == nil && reason != nil {
+				t.Errorf("%s, loaded %t: %v, the service: %v", name, loaded, err, reason)
+			}
+			condition, unknown := strings.CutPrefix(out, loadFirst)
+			switch {
+			case unknown:
+				answers["cannot be told"]++
+				if err == nil || env[envPrivacyMode] != "" {
+					t.Errorf("%s, loaded %t: %v: %s", name, loaded, err, out)
+				}
+				if loaded && !strings.HasPrefix(condition, does) { // the setting is really not there
+					t.Errorf("%s: want %s%s", name, does, out)
+				}
+			case strings.HasPrefix(out, "Mode: blocked, nothing is collected or sent\nReason: "):
+				answers["blocked"]++
+				if err == nil || reason == nil || env[envPrivacyMode] != "" && !strings.HasPrefix(out, "Mode: "+does) {
+					t.Errorf("%s, loaded %t: %v: %s\nthe service: %v", name, loaded, err, out, reason)
+				}
+			default:
+				answers["collects"]++
+				if err != nil || !strings.HasPrefix(out, "Mode: "+does) {
+					t.Errorf("%s, loaded %t: %v: %s\nwant %s", name, loaded, err, out, does)
+				}
+			}
+		}
+	}
+	for _, mark := range []string{"", a.ID(), "damaged"} {
+		setMark(t, p.dir, strings.TrimSuffix(mark, "damaged"))
+		if mark == "damaged" {
+			pem := filepath.Join(p.dir, "identity.pem")
+			if err := os.WriteFile(pem, []byte(contentOf(t, pem)+"-----BEGIN MEISCOPE METADATA-ONLY MODE-----\n"), 0o600); err != nil { //nolint:gosec // a file of the test
+				t.Fatal(err)
+			}
+			if out, _ := privacyRun(t, p.settings(false, modeFull), nil, "status"); !strings.Contains(out, "\nMark in identity.pem: cannot be read\n") {
+				t.Error(out)
+			}
+		}
+		for n, state := range states {
+			state.keep(t, p.dir)
+			for m := -1; m < len(states); m++ {
+				if m >= 0 {
+					states[m].keep(t, p.other)
+				}
+				for _, offered := range []bool{false, true} {
+					metadataOnlyOffered = offered
+					for _, setting := range []string{"", modeFull, " " + modeMetadataOnly + " ", "zz-marker"} {
+						check(fmt.Sprintf("offered %t, setting %q, mark %q, state directory %d, named %d", offered, setting, mark, n, m), p.settings(m >= 0, setting))
 					}
 				}
+			}
+		}
+	}
+	for _, answer := range []string{"cannot be told", "blocked", "collects"} {
+		if answers[answer] < 20 {
+			t.Errorf("%q came %d times, so this shows little", answer, answers[answer])
+		}
+	}
+}
+
+// TestStatusWithoutTheSettings: a service whose settings alone block it, or make it
+// hash, and a person who starts status without them.
+func TestStatusWithoutTheSettings(t *testing.T) {
+	offerMode(t)
+	const load = "Load the settings of the service first"
+	p := newTwoPlaces(t)
+	plainSudo := p.settings(false, "")
+	if out, err := privacyRun(t, plainSudo, nil, "status"); err == nil || !strings.HasPrefix(out, "Mode: cannot be told") || !strings.Contains(out, load) {
+		t.Errorf("no mark: %v: %s", err, out)
+	}
+	if out, err := privacyRun(t, p.settings(false, " full "), nil, "status"); err != nil || !strings.HasPrefix(out, "Mode: full, ") || !strings.Contains(out, "\nSetting MEISCOPE_PRIVACY_MODE: full\n") {
+		t.Errorf("no mark, the setting says so: %v: %s", err, out)
+	}
+	key, half := privacy.NewKey(), privacy.NewKey()
+	setMark(t, p.dir, key.ID())
+	// Not "add the setting": that would not help in a version without the mode.
+	metadataOnlyOffered = false
+	if out, err := privacyRun(t, plainSudo, nil, "status"); err == nil || !strings.HasPrefix(out, "Mode: blocked, nothing is collected or sent\nReason: "+errModeNotOffered.Error()+"\n") {
+		t.Errorf("a mark in this version: %v: %s", err, out)
+	}
+	metadataOnlyOffered = true
+	storedKeys{key: half.Text(), previous: key.Text()}.keep(t, p.dir)
+	storedKeys{key: key.Text()}.keep(t, p.other)
+	if out, err := privacyRun(t, plainSudo, nil, "status"); err == nil || !strings.HasPrefix(out, "Mode: cannot be told") || strings.Contains(out, "privacy rotate") {
+		t.Errorf("half of a rotation: %v: %s", err, out)
+	}
+}
+
+// TestTheDayOfTheMark: in every zone but UTC one of the two is another day.
+func TestTheDayOfTheMark(t *testing.T) {
+	for _, at := range []string{"2026-12-27T00:01:00Z", "2026-12-27T23:59:00Z"} {
+		since, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hours := range []int{-12, 0, 14} {
+			if got := dayOf(since.In(time.FixedZone("", hours*3600))); got != "2026-12-27" {
+				t.Errorf("%s, %d hours: %s", at, hours, got)
 			}
 		}
 	}
@@ -579,7 +773,7 @@ func TestStatusShowsBothPlaces(t *testing.T) {
 	setMark(t, p.dir, a.ID())
 	storedKeys{key: a.Text(), previous: b.Text()}.keep(t, p.other)
 	out, err := privacyRun(t, p.settings(true, modeMetadataOnly), nil, "status")
-	want := "Mode: metadata-only: host names are sent as hashes\n" +
+	want := "Mode: metadata-only, host names are sent as hashes\n" +
 		"Mark in identity.pem: key id " + a.ID() + ", since 2026-12-27\n" +
 		"Setting MEISCOPE_PRIVACY_MODE: metadata_only\n" +
 		"Credential file that the settings name: key id " + a.ID() + ", previous key id " + b.ID() + " (only for looking up old names)\n" +
@@ -599,6 +793,10 @@ func TestStatusShowsBothPlaces(t *testing.T) {
 			t.Errorf("%q is missing: %s", line, out)
 		}
 	}
+	storeCredentials(t, p.dir, fmt.Sprintf(`{"hostname_key":%q,"#vault-names":"zz-marker"}`, b.Text()))
+	if out, _ := privacyRun(t, p.settings(true, modeMetadataOnly), nil, "status"); !strings.Contains(out, "\nCredential file in the state directory: key id "+b.ID()+", no previous key\n") {
+		t.Errorf("a damaged list of vault names: %s", out)
+	}
 	if err := os.WriteFile(filesIn(p.dir).Path, []byte("zz-marker"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +805,7 @@ func TestStatusShowsBothPlaces(t *testing.T) {
 	}
 	fixture := newEnrolledFixture(t, clock.System{}, 0)
 	out, err = privacyRun(t, map[string]string{envStateDir: fixture.dir}, nil, "status")
-	if err != nil || !strings.HasPrefix(out, "Mode: full") || !strings.Contains(out, "\nMark in identity.pem: none\nSetting MEISCOPE_PRIVACY_MODE: not visible here. ") || strings.Contains(out, "settings name") {
+	if err == nil || !strings.HasPrefix(out, "Mode: cannot be told") || !strings.Contains(out, "\nMark in identity.pem: none\nSetting MEISCOPE_PRIVACY_MODE: not visible here\n") || strings.Contains(out, "settings name") {
 		t.Errorf("%v: %s", err, out)
 	}
 	if _, err := privacyRun(t, map[string]string{envStateDir: t.TempDir()}, nil, "status"); err == nil || !strings.Contains(err.Error(), "is not enrolled") {

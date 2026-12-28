@@ -124,6 +124,53 @@ func TestExportCannotRemoveItsTemporaryFile(t *testing.T) {
 	}
 }
 
+// TestExportFailsAndLeavesItsTemporaryFile: the text does not say that the file was
+// written.
+func TestExportFailsAndLeavesItsTemporaryFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may do everything")
+	}
+	was := newKeyFS
+	t.Cleanup(func() { newKeyFS = was })
+	p := newTwoPlaces(t)
+	setUpMode(t, p.dir)
+	to := t.TempDir()
+	newKeyFS = func(d *keyDir) fsutil.LinkFS {
+		return badDisk{keyDir: d, write: syscall.ENOSPC, made: func(fsutil.File) { _ = os.Chmod(to, 0o500) }} //nolint:gosec // the test
+	}
+	_, err := exportTo(t, p.settings(false, ""), filepath.Join(to, "key"))
+	if cerr := os.Chmod(to, 0o700); cerr != nil { //nolint:gosec // the test
+		t.Fatal(cerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "the hostname key was not written: ") || !strings.Contains(err.Error(), "a temporary file with the key could not be removed") || strings.Contains(err.Error(), "was written") {
+		t.Errorf("%v", err)
+	}
+	if n := len(contentsOf(t, to)); n != 1 {
+		t.Errorf("%d files, so this shows nothing", n)
+	}
+}
+
+// TestExportIntoASocket: a service has the socket of the system log as standard output.
+func TestExportIntoASocket(t *testing.T) {
+	p := newTwoPlaces(t)
+	setUpMode(t, p.dir)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, theirs := os.NewFile(uintptr(fds[0]), "ours"), os.NewFile(uintptr(fds[1]), "theirs") //nolint:gosec // descriptors
+	defer func() { _ = theirs.Close() }()
+	if _, err := exportToFile(t, p.settings(false, ""), ours); err == nil || !strings.Contains(err.Error(), "standard output is a socket, which can lead to the system log") {
+		t.Errorf("%v", err)
+	}
+	_ = ours.Close()
+	if b := make([]byte, 100); true {
+		if n, _ := theirs.Read(b); n != 0 {
+			t.Errorf("%d bytes came through", n)
+		}
+	}
+}
+
 type lockedAfterLink struct {
 	*keyDir
 	dir string

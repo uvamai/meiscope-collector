@@ -34,7 +34,8 @@ var isPrivate = func(st os.FileInfo) bool {
 	return ok && int(owner.Uid) == geteuid() && st.Mode().Perm()&0o077 == 0
 }
 
-func linkPrivate(root *os.Root, from, to string) error { return root.Link(from, to) }
+// linkPrivate is a variable for tests, as isPrivate.
+var linkPrivate = (*os.Root).Link
 
 // SyncDir implements fsutil.FS.
 func (d *keyDir) SyncDir(string) error {

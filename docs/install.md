@@ -637,8 +637,11 @@ themselves are never shown. The exit code is 0 when the collector would collect
 with this setup, and 1 when it would not or when that cannot be told. The service
 reads its mode only when it starts: what it does now is in `GET /status`.
 
-If the setting `MEISCOPE_PRIVACY_MODE` is "not visible here", it is not set, or the
-settings were not loaded.
+"Cannot be told" means that the command does not see `MEISCOPE_PRIVACY_MODE`. The
+settings were not loaded, or the setting is not among them; the command cannot tell
+these two apart. It then says what holds if it is not among them. For a clear answer
+and exit code 0 on a collector that sends host names as they are, add
+`MEISCOPE_PRIVACY_MODE=full` to `collector.env`. It means the same as no setting.
 
 ### Copy the hostname key to another collector
 
@@ -655,10 +658,6 @@ administrators. A file that exists is never replaced, and the state directory is
 refused. A file system that cannot keep a file from other users, such as FAT, is
 refused too. On Windows the file must be in a folder on a fixed drive.
 
-With `--out -` the key goes to standard output, for a pipe into the command of your
-vault, so that no readable file is made. A terminal and a file behind `>` are
-refused.
-
 1. Move the key through your vault to the other collectors.
 2. Stop the service there. Run `privacy init --key-file -` with the key on standard
    input, or `privacy rotate --confirm-new-names --key-file -` if that collector had
@@ -668,9 +667,44 @@ refused.
 
 If the command is interrupted, a file with a name such as
 `.hostname-key.meiscope-key-…` can stay in that directory, with the key in it,
-readable for the same user only. The same command removes it when it runs again;
-or delete it yourself. If the change of a key was begun and not finished, the
-command refuses until `privacy rotate` has worked.
+readable for the same user only. The same command removes it before it writes the
+file the next time; or delete it yourself. If the change of a key was begun and not
+finished, the command refuses until `privacy rotate` has worked.
+
+**With a pipe.** `--out -` writes the key to standard output, for a pipe into the
+command of your vault, so that no readable file is made. The command refuses when its
+standard output is a terminal, a file (`>` in a Linux shell) or a socket, such as
+that of the system log. It cannot see more than that. Started through `docker exec`,
+`kubectl exec`, `ssh` or PowerShell it has a pipe in any case, and what is at the end
+of that pipe gets the key: **without `|` behind the command the key is on your screen,
+and `>` writes it to a file that others may be able to read.** Always put `|` and the
+command of your vault behind it, or use `--out FILE`.
+
+**From a container.** The image has no shell, so let the host write the file. Here
+`umask 077` keeps it from other users, and `set -C` from replacing a file:
+
+```sh
+docker exec meiscope-collector /usr/bin/meiscope-collector privacy export --out - \
+  | (umask 077; set -C; cat > hostname-key)
+```
+
+Look at the size: 64 bytes. An empty file means that the command was refused; delete
+it. Do not use `-t`, and never `docker run` with `--out -`: Docker keeps the output of
+a container in its log. What `docker exec` writes is not in that log. In Kubernetes use
+`kubectl exec <pod> -- /usr/bin/meiscope-collector privacy export --out -` with the
+same second line. In the other container, stop the collector first and give the key
+with `-i`:
+
+```sh
+docker stop meiscope-collector
+docker run --rm -i -v meiscope-collector-state:/var/lib/meiscope-collector \
+  ghcr.io/uvamai/meiscope-collector@sha256:<digest> privacy init --key-file - < hostname-key
+```
+
+**In PowerShell** use `--out FILE`. PowerShell writes the file behind `>` itself, with
+the rights of the folder and in another encoding, which `privacy init` refuses. It has
+no `<`: give the key with
+`Get-Content FILE | meiscope-collector privacy init --key-file -`.
 
 ### End metadata-only mode
 
@@ -752,7 +786,8 @@ stay there; do not delete one while the collector runs.
 
 On an enrolled host the service and the commands `adapter run`, `ct-poll`,
 `ct-baseline` and `receiver run` share the lock `privacy.lock` as long as they
-run. They do not disturb each other. A command that changes the setup of the
+run. They do not disturb each other. `privacy status` and `privacy export` share it
+too, for the moment that they take. A command that changes the setup of the
 collector needs the lock alone: `privacy disable`, and `enrol`. It waits up to 10
 seconds, then it stops with "stop the service first". Nothing was changed then,
 and the code of `enrol` was not used.
@@ -760,6 +795,8 @@ and the code of `enrol` was not used.
 - A command that finds the lock taken waits up to 10 seconds, then it stops with
   "another command is changing the setup of this collector". Run it again
   later.
+- `privacy export --out FILE` also takes `credentials.lock` in the state directory, so
+  that two of them do not write at the same time.
 - The service starts all the same and renews its certificate, but it scans and
   polls nothing. It tries again every minute. The log says so once, and
   `GET /status` shows `"blocked": "state_directory_locked"`. If this lasts, look

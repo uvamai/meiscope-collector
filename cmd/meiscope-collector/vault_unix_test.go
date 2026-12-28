@@ -128,7 +128,7 @@ func TestRootSetsUpTheModeForTheService(t *testing.T) {
 			if s := st.Sys().(*syscall.Stat_t); s.Uid != 0 || st.Mode() != 0o600 || contentOf(t, file) != storedKey(t, dir).Text()+"\n" {
 				t.Errorf("%s: the exported file: %d %v", args[0], s.Uid, st.Mode())
 			}
-			if out, err := privacyRun(t, map[string]string{envStateDir: dir, envPrivacyMode: modeMetadataOnly}, nil, "status"); err != nil || !strings.HasPrefix(out, "Mode: metadata-only: host names are sent as hashes") {
+			if out, err := privacyRun(t, map[string]string{envStateDir: dir, envPrivacyMode: modeMetadataOnly}, nil, "status"); err != nil || !strings.HasPrefix(out, "Mode: metadata-only, host names are sent as hashes") {
 				t.Errorf("%s: status: %v, %s", args[0], err, out)
 			}
 		}

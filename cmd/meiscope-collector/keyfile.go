@@ -15,6 +15,8 @@ import (
 var (
 	errKeyFileExists  = plain("there is a file or directory with this name already, and it is never overwritten")
 	errKeyFileInState = plain("the file must not be in the state directory of the collector: the key would stay there readable, and go into its backups")
+	errKeyFileIsDir   = plain("this is the name of a directory: add the name of the file")
+	errKeyFileLink    = plain("this file system has no second names for files, which are needed to write the file whole or not at all: use a directory on another one")
 	errKeyFileOpen    = plain("this file system cannot keep the file from other users")
 )
 
@@ -31,6 +33,9 @@ type keyDir struct {
 // openKeyDir opens the directory of the file path, which must not be in the
 // directory state.
 func openKeyDir(path, state string) (*keyDir, error) {
+	if os.IsPathSeparator(path[len(path)-1]) {
+		return nil, errKeyFileIsDir
+	}
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -144,14 +149,22 @@ func (d *keyDir) CreateTemp(string, string) (fsutil.File, string, error) {
 	return f, name, nil
 }
 
-// Remove implements fsutil.FS.
+// Remove implements fsutil.FS. A file that is gone already, by an export of another
+// collector, is no error.
 func (d *keyDir) Remove(name string) error {
-	return fsutil.WhileInUse(func() error { return d.root.Remove(name) })
+	err := fsutil.WhileInUse(func() error { return d.root.Remove(name) })
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // Link implements fsutil.LinkFS.
 func (d *keyDir) Link(from, to string) error {
 	err := fsutil.WhileInUse(func() error { return linkPrivate(d.root, from, to) })
 	d.linked = err == nil
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, errors.ErrUnsupported) {
+		return errors.Join(errKeyFileLink, err) // the temporary file could be made here
+	}
 	return err
 }

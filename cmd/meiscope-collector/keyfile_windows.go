@@ -29,7 +29,8 @@ func createPrivate(root *os.Root, name string) (*os.File, error) {
 	return f, err
 }
 
-func linkPrivate(root *os.Root, from, to string) error { return winsec.RenameNew(root, from, to) }
+// linkPrivate is a variable for tests.
+var linkPrivate = winsec.RenameNew
 
 // SyncName implements fsutil.NameSyncer.
 func (d *keyDir) SyncName(name string) error {

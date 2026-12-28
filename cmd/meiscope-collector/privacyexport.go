@@ -50,6 +50,15 @@ func privacyExport(ctx context.Context, out string, stdout, stderr io.Writer, ge
 		fmt.Fprint(stderr, exportedText(key.ID(), false))
 		return nil
 	}
+	// Two exports to one name would each remove the temporary file of the other.
+	alone, err := lockIn(ctx, stateDir(getenv), statedir.CredentialsLock, statedir.Exclusive)
+	if errors.Is(err, statedir.ErrLocked) {
+		return plain("another command uses the credential files now, or writes the hostname key: run this command again later; nothing was written")
+	}
+	if err != nil {
+		return because("a lock in the state directory cannot be taken; nothing was written", err)
+	}
+	defer giveBack(alone)
 	switch err := file.write(key.Text() + "\n"); {
 	case errors.Is(err, errKeyLeft) && file.linked:
 		return because("the hostname key was written, key id "+key.ID()+", but not everything is in order", err)
@@ -62,18 +71,27 @@ func privacyExport(ctx context.Context, out string, stdout, stderr io.Writer, ge
 	return nil
 }
 
-// mayTakeKey refuses standard output where the key could be seen: on a terminal,
-// and in a file that the shell made with rights for others.
+// mayTakeKey refuses standard output where the key could be seen: on a terminal, in
+// a file that the shell made with rights for others, and in a socket, which can be
+// that of the system log. Behind a pipe it cannot look: docker, ssh and PowerShell
+// give a pipe also when a terminal or a file is at its end.
 func mayTakeKey(stdout io.Writer) error {
 	f, ok := stdout.(*os.File)
 	if !ok {
 		return nil
 	}
+	st, err := f.Stat()
+	if err != nil {
+		return because("standard output cannot be used; nothing was written", err)
+	}
 	if onScreen(f) {
 		return plain("the hostname key is not shown on a terminal: use --out FILE, or --out - with a pipe into the command of your vault; nothing was written")
 	}
-	if st, err := f.Stat(); err != nil || st.Mode().IsRegular() {
+	switch {
+	case st.Mode().IsRegular():
 		return plain("standard output is a file that others may be able to read: use --out FILE, which makes a file for you alone, or --out - with a pipe; nothing was written")
+	case st.Mode()&os.ModeSocket != 0:
+		return plain("standard output is a socket, which can lead to the system log: use --out FILE, or --out - with a pipe; nothing was written")
 	}
 	return nil
 }
@@ -81,12 +99,7 @@ func mayTakeKey(stdout io.Writer) error {
 // lockToRead takes statedir.PrivacyLock beside every process that collects. While a
 // command has it alone, the setup is half of one and half of another.
 func lockToRead(ctx context.Context, dir string) (*statedir.Lock, error) {
-	d, err := statedir.Open(dir)
-	if err != nil {
-		return nil, because("the state directory cannot be used", err)
-	}
-	defer func() { _ = d.Close() }()
-	l, err := d.Lock(ctx, statedir.PrivacyLock, statedir.Shared, setupWait)
+	l, err := lockIn(ctx, dir, statedir.PrivacyLock, statedir.Shared)
 	if errors.Is(err, statedir.ErrLocked) {
 		return nil, plain("another command is changing the setup of this collector now: run this command again later")
 	}
@@ -94,6 +107,15 @@ func lockToRead(ctx context.Context, dir string) (*statedir.Lock, error) {
 		return nil, because("the lock of the state directory cannot be taken", err)
 	}
 	return l, nil
+}
+
+func lockIn(ctx context.Context, dir, name string, mode statedir.Mode) (*statedir.Lock, error) {
+	d, err := statedir.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Lock(ctx, name, mode, setupWait)
 }
 
 // keyInUse returns the key in the file that the service uses, src, when it is the
@@ -130,9 +152,10 @@ func keyInUse(src credential.FileSource, elsewhere bool, getenv func(string) str
 }
 
 func exportedText(keyID string, file bool) string {
+	powerShell := "   PowerShell has no <. There: Get-Content FILE | meiscope-collector privacy ...\n"
 	give, from, last := "with the settings of that service", " < FILE", "Delete the file here and there. A disk, a snapshot or a backup can keep a copy.\n"
 	if !file {
-		give, from, last = "with the key from your vault on standard input", "", "Delete every file with the key that was made on the way.\n"
+		give, from, powerShell, last = "with the key from your vault on standard input", "", "", "Delete every file with the key that was made on the way.\n"
 	}
 	return "The hostname key was written.\n" +
 		"Key id: " + keyID + " (the same on every collector that has the same key)\n\n" +
@@ -141,7 +164,7 @@ func exportedText(keyID string, file bool) string {
 		"2. Stop the service there and run, " + give + ",\n" +
 		"   privacy init --key-file -" + from + "\n" +
 		"   or, if that collector had another key until now,\n" +
-		"   privacy rotate --confirm-new-names --key-file -" + from + "\n" +
+		"   privacy rotate --confirm-new-names --key-file -" + from + "\n" + powerShell +
 		"3. Compare the key id that the command prints there.\n" +
 		"4. " + last
 }
