@@ -99,7 +99,7 @@ func (f *fakeStatic) requested(path string) int {
 func TestStaticCTReadsRecordedTile(t *testing.T) {
 	for _, fullOnly := range []bool{false, true} {
 		srv := newFakeStatic(t, fullOnly)
-		l := NewStaticLog(srv.URL+"/log/", nil, nil, clock.NewFake(t0), Politeness{}, "test")
+		l := NewStaticLog(srv.URL+"/log/", nil, http.DefaultTransport, clock.NewFake(t0), Politeness{}, "test")
 		size, err := l.TreeSize(context.Background())
 		if err != nil || size != 4 {
 			t.Fatalf("tree size %d, %v", size, err)
@@ -155,7 +155,7 @@ func TestStaticCTRejectsBadData(t *testing.T) {
 	// A wrong issuer body must not match its fingerprint.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not the issuer")) }))
 	defer srv.Close()
-	l := NewStaticLog(srv.URL, nil, nil, clock.NewFake(t0), Politeness{}, "test")
+	l := NewStaticLog(srv.URL, nil, http.DefaultTransport, clock.NewFake(t0), Politeness{}, "test")
 	e, _, err := parseTileLeaf(tile)
 	if err != nil {
 		t.Fatal(err)
