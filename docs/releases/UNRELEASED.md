@@ -97,7 +97,8 @@ This file is renamed to the version at its release.
   (docs/probe.md).
 - A new setting `MEISCOPE_INTERNAL_ALLOW` lists the private addresses and
   blocks the collector may scan; a private address not on it is refused, and
-  without the setting no private address is scanned. An unreadable line does
-  not stop the service: public targets still run, and `GET /status` shows
+  without the setting no private address is scanned and `GET /status` shows
+  `"internal_allow": "missing"`. An unreadable line does not stop the service:
+  public targets still run, and `GET /status` shows
   `"internal_allow": "unreadable"` without `blocked`. When a run refuses
   private addresses the log offers a corrected line to paste (docs/install.md).
