@@ -183,6 +183,21 @@ func TestSearchLimitsPinned(t *testing.T) {
 	}
 }
 
+// TestSearchDefaultsPinned: an omitted connect timeout and canary (both left
+// at 0) become 5 s and 1 %, pinned as numbers.
+func TestSearchDefaultsPinned(t *testing.T) {
+	sc := validSearchScope()
+	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+		t.Fatalf("a search with omitted timeout and canary: %v", err)
+	}
+	if sc.Policy.ConnectTimeoutSeconds != 5 {
+		t.Errorf("omitted connect_timeout_seconds: got %d, want 5", sc.Policy.ConnectTimeoutSeconds)
+	}
+	if sc.Policy.CanaryPercent != 1 {
+		t.Errorf("omitted canary_percent: got %v, want 1", sc.Policy.CanaryPercent)
+	}
+}
+
 // TestSearchLowersFixedLimits: a search that asks for a rate, burst, timeout
 // or canary at the ordinary scan limits is lowered to the search's own fixed
 // limits (1 per /24 per second, burst 1, 5 s timeout, 1 % canary) and keeps
@@ -343,6 +358,25 @@ func TestSearchLines(t *testing.T) {
 	if _, err := s4.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unreadable range: got %v, want ErrInvalid", err)
 	}
+	// A range with white space around it is refused, not trimmed.
+	s5 := validSearchScope()
+	s5.Search.Ranges = []string{" 10.20.0.0/22"}
+	if _, err := s5.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("range with white space: got %v, want ErrInvalid", err)
+	}
+	// CheckSearchLines refuses a range with host bits and a range wider than
+	// /16 on its own, before the allow-list walk (Verify refuses both first).
+	s6 := validSearchScope()
+	s6.Search.Ranges = []string{"10.20.0.255/24"}
+	if _, err := s6.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("range with host bits: got %v, want ErrInvalid", err)
+	}
+	s7 := validSearchScope()
+	s7.Search.Ranges = []string{"10.20.0.0/15"}
+	wide := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	if _, err := s7.CheckSearchLines(nil, wide); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("range wider than /16: got %v, want ErrInvalid", err)
+	}
 }
 
 // TestSearchHashedRemainder: rule 5, only when hashing is on.
@@ -451,6 +485,21 @@ func TestSearchRefusesWhitespace(t *testing.T) {
 	}
 }
 
+// TestSearchExclusionExactForm: an excluded address or block must be written
+// in its exact form; the same value written another way is refused.
+func TestSearchExclusionExactForm(t *testing.T) {
+	for _, s := range []string{"10.20.0.5", "10.20.0.0/24", "2001:db8::5", "2001:db8::/64"} {
+		if !isAddrOrBlock(s) {
+			t.Errorf("%q: exact form refused", s)
+		}
+	}
+	for _, s := range []string{"2001:DB8::5", "2001:DB8::/64"} {
+		if isAddrOrBlock(s) {
+			t.Errorf("%q: non-exact form accepted", s)
+		}
+	}
+}
+
 // TestSearchOverlapAnyRange: two ranges that overlap each other are refused
 // even when neither overlaps the first, so the overlap check is not against
 // the first range only.
@@ -481,13 +530,12 @@ func TestSearchHashedRemainderNotFirstBlock(t *testing.T) {
 	}
 }
 
-// TestSearchHashingOffInShippedCode: a block that hashing would refuse is
-// still accepted, because the shipped code passes hashing (false), not true,
-// to the check.
+// TestSearchHashingOffInShippedCode: the shipped default is hashing off, and
+// a block that hashing would refuse is still accepted.
 func TestSearchHashingOffInShippedCode(t *testing.T) {
-	old := hashing
-	hashing = false
-	defer func() { hashing = old }()
+	if hashing {
+		t.Fatal("hashing check must stay off in this release step")
+	}
 	sc := validSearchScope()
 	sc.Search.Ranges = []string{"10.20.0.0/29"}
 	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
@@ -535,6 +583,19 @@ func TestSearchDecodeHidesContent(t *testing.T) {
 	badTime["not_before"] = "10.7.7.7"
 	if _, err := Verify(sign(t, priv, badTime), pub, now); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "10.7.7.7") {
 		t.Fatalf("bad time leaks its value: %v", err)
+	}
+}
+
+// TestSearchDecodeHidesNamesByIPKey: a names_by_ip value of the wrong type
+// fails to decode, and the error names only names_by_ip, never the key, which
+// may be an address or a host name.
+func TestSearchDecodeHidesNamesByIPKey(t *testing.T) {
+	pub, priv := keys(t)
+	for _, key := range []string{"10.7.7.7", "mail.example.test"} {
+		m := map[string]any{"names_by_ip": map[string]any{key: 5}}
+		if _, err := Verify(sign(t, priv, m), pub, now); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), key) {
+			t.Fatalf("names_by_ip key %q leaked: %v", key, err)
+		}
 	}
 }
 
