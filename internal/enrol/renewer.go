@@ -21,7 +21,7 @@ import (
 // ErrExpired is returned once the collector certificate has expired without
 // being renewed: the core will refuse every request, so the collector stops
 // calling it until it is enrolled again.
-var ErrExpired = errors.New("the collector certificate has expired without renewal: stop the collector, move the state directory away and enrol again with a new token")
+var ErrExpired = errors.New("the collector certificate has expired without renewal: check the clock of this host first; if it was wrong, correct it and restart the collector; if it is right, stop the collector, move the state directory away and enrol again with a new token")
 
 // RenewBackoff is the wait between failed renewals: 30 seconds, doubling,
 // at most one hour, each wait jittered (and never past the expiry).

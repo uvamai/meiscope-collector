@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
+	stdlog "log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,22 +202,57 @@ func TestCTRefusesABadProxy(t *testing.T) {
 	}
 }
 
-// Without a setting of the collector HTTPS_PROXY counts, as before. Go reads it
-// once in a process, so another one asks.
-func TestCTKeepsTheProxyOfTheEnvironment(t *testing.T) {
+// Without a setting of the collector HTTPS_PROXY counts, as before, but not with a
+// sign-in in it. Go reads it once in a process, so another one asks.
+func TestCTAndTheProxyOfTheEnvironment(t *testing.T) {
 	if os.Getenv("CT_PROXY_CHILD") != "" {
-		_ = ctCommands["ct-poll"](t, map[string]string{
+		var log bytes.Buffer
+		err := ctCommands[os.Getenv("CT_PROXY_CHILD")](t, map[string]string{
 			"MEISCOPE_CT_CERTSPOTTER_URL": "https://certspotter.invalid", "MEISCOPE_CT_CRTSH_FALLBACK": "false",
-		}, noCreds, io.Discard)
+		}, noCreds, &log)
+		fmt.Println(log.String(), err)
 		return
 	}
-	p := newCTProxy(t)
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1") //nolint:gosec // the test program itself
-	cmd.Env = append(os.Environ(), "CT_PROXY_CHILD=1", "HTTPS_PROXY="+p.URL, "NO_PROXY=", "https_proxy="+p.URL, "no_proxy=")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	for name := range ctCommands {
+		for _, login := range []string{"", "user:synthetic@"} {
+			p := newCTProxy(t)
+			env := strings.Replace(p.URL, "http://", "http://"+login, 1)
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1") //nolint:gosec // the test program itself
+			cmd.Env = append(os.Environ(), "CT_PROXY_CHILD="+name, "HTTPS_PROXY="+env, "NO_PROXY=", "https_proxy="+env, "no_proxy=")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", name, err, out)
+			}
+			want := []string{"CONNECT certspotter.invalid:443"}
+			if login != "" {
+				want = []string{}
+				if !strings.Contains(string(out), egress.ErrProxyUserinfo.Error()) || strings.Contains(string(out), "synthetic") {
+					t.Errorf("%s, a sign-in in HTTPS_PROXY: %s", name, out)
+				}
+			}
+			if got := p.hosts(); !slices.Equal(got, want) {
+				t.Errorf("%s, sign-in %q: the proxy saw %q, want %q", name, login, got, want)
+			}
+		}
 	}
-	if got := p.hosts(); !slices.Equal(got, []string{"CONNECT certspotter.invalid:443"}) {
-		t.Fatalf("the proxy saw %q", got)
+}
+
+// A service with a certificate that this host does not know is not asked.
+func TestCTChecksTheCertificateOfTheService(t *testing.T) {
+	for name, poll := range ctCommands {
+		var asked atomic.Int32
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			asked.Add(1)
+			_, _ = w.Write([]byte("[]"))
+		}))
+		srv.Config.ErrorLog = stdlog.New(io.Discard, "", 0)
+		srv.StartTLS()
+		var log bytes.Buffer
+		err := poll(t, map[string]string{"MEISCOPE_CT_CERTSPOTTER_URL": srv.URL, "MEISCOPE_CT_CRTSH_FALLBACK": "false"}, noCreds, &log)
+		srv.Close()
+		text := fmt.Sprint(log.String(), err)
+		if asked.Load() != 0 || !strings.Contains(text, "certificate") {
+			t.Errorf("%s: asked %d times: %s", name, asked.Load(), text)
+		}
 	}
 }

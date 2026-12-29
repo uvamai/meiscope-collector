@@ -57,10 +57,18 @@ type transport struct {
 	next time.Time
 }
 
-// newHTTPClient returns a client for one service.
+// errNoTransport is the error of each request of a client without a transport.
+var errNoTransport = errors.New("the CT client was made without a transport, which is a mistake in the program: nothing was sent")
+
+type noTransport struct{}
+
+func (noTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, errNoTransport }
+
+// newHTTPClient returns a client for one service. Without base every request
+// fails: Go's default transport does not know the proxy settings of the collector.
 func newHTTPClient(base http.RoundTripper, clk clock.Clock, p Politeness, userAgent string) *http.Client {
 	if base == nil {
-		base = http.DefaultTransport
+		base = noTransport{}
 	}
 	return &http.Client{
 		Transport: &transport{base: base, clk: clk, p: p, userAgent: userAgent},

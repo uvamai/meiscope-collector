@@ -102,6 +102,15 @@ func httpDebugGuard(getenv func(string) string) error {
 	return nil
 }
 
+// crashReportGuard refuses to run when Go would let Windows make a crash report,
+// which can hold the memory of this process with its keys.
+func crashReportGuard(goos string, process func(string) string) error {
+	if v := process("GOTRACEBACK"); goos == "windows" && (v == "wer" || v == "crash") {
+		return errors.New("GOTRACEBACK is " + v + ", so after a crash Windows can write the memory of this process, with its keys, to a file: remove it")
+	}
+	return nil
+}
+
 // maxTyped is the length from which a line typed at a terminal is refused. A
 // terminal drops what exceeds its line limit without an error (1024 bytes on
 // macOS, 4096 on Linux), and a value cut that way must not be stored.

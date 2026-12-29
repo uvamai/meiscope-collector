@@ -87,7 +87,7 @@ lifetime with a new key.
 
 | Variable | Meaning |
 |---|---|
-| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
+| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). `enrol --core-url URL` gives it for the enrolment only; when both are given they must name the same core. It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). Read "Choosing another state directory" below before you change it |
@@ -182,8 +182,11 @@ over mTLS with that identity, at the core URL stored at enrolment:
 
 The service looks at the clock at least once an hour, so a renewal is not late
 when the clock is corrected or the host stood still. If the clock goes past the
-end of the certificate all at once, the service logs a warning and looks again an
-hour later before it takes the certificate as expired.
+end of the certificate all at once while the service is running, it logs a
+warning and looks again an hour later before it takes the certificate as expired.
+At its start it does not wait: with a clock that is past the end of the
+certificate it stops calling the core at once. **Check the clock of the host before
+you enrol again**; if it was wrong, correct it and restart the service.
 
 If the certificate expires without being renewed (the core was unreachable
 for the last third of its lifetime, or refused every renewal), the collector
@@ -1119,7 +1122,9 @@ but not for an enrolled collector's calls to the core, nor for Certificate
 Transparency. If your proxy replaces the certificates of the sites behind it,
 exempt the Certificate Transparency services there, or list them in
 `MEISCOPE_NO_PROXY` and let the collector reach them directly
-([ct.md](ct.md) names them).
+([ct.md](ct.md) names them). The certificate of an `https://` proxy itself is
+checked with the same roots, so for Certificate Transparency such a proxy needs a
+certificate that this host trusts without `MEISCOPE_CA_BUNDLE`.
 
 ## Log-push receiver (optional, off by default)
 

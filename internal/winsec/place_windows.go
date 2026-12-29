@@ -67,6 +67,24 @@ func (p *Place) Check(f *os.File, setup bool) error {
 	return nil
 }
 
+// WhoMade says who can have written the file name, which an administrator sets
+// up. It does not read the content.
+func (p *Place) WhoMade(name string) (Maker, error) {
+	f, err := openIn(p.root, name, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, windows.FILE_OPEN, nil)
+	if errors.Is(err, os.ErrNotExist) {
+		return NoFile, nil
+	}
+	if err != nil {
+		return NoFile, err
+	}
+	defer func() { _ = f.Close() }()
+	o, err := lookAt(f)
+	if err != nil {
+		return NoFile, err
+	}
+	return o.maker(p.Check(f, true)), nil
+}
+
 // Create makes a new file, as the function Create does. In a directory of the
 // user it has the rights that the directory hands down.
 func (p *Place) Create(name string, setup bool) (*os.File, error) {
