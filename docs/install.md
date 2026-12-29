@@ -282,7 +282,7 @@ Environment variables of an enrolled `run` (all optional):
 | `MEISCOPE_CT_INTERVAL` | `1h` | how often CT is polled; `15m` to `24h`, or `off` |
 | `MEISCOPE_CT_STATE_FILE` | `<state dir>/ct-state.json` | CT progress (public data only); the other `MEISCOPE_CT_*` settings are in [ct.md](ct.md). `MEISCOPE_CT_DOMAINS` is ignored: the owned domains come from the core |
 | `MEISCOPE_PROXY_URL`, `MEISCOPE_NO_PROXY`, `MEISCOPE_PROXY_CREDENTIAL`, `HTTPS_PROXY`, `NO_PROXY` | none | the proxy for calls to the core and to the Certificate Transparency services ("Proxy" below); mTLS runs through the proxy's CONNECT tunnel |
-| `MEISCOPE_HEALTH_ADDR` | `127.0.0.1:8090` | the local listener of `/healthz` and `/status` ("Local listener" below) |
+| `MEISCOPE_HEALTH_ADDR` | `127.0.0.1:8090` | the local listener of `/healthz` and `/status` ("Local listener" below); a port that cannot exist, such as 99999, is refused with the other settings before anything starts |
 | `MEISCOPE_STATUS_REMOTE` | `false` | `true` lets `GET /status` answer callers that are not on loopback |
 | `MEISCOPE_LOG_LEVEL`, `MEISCOPE_LOG_FORMAT` | `info`, `json` | logging |
 | `MEISCOPE_SCOPE_FILE`, `MEISCOPE_SCOPE_KEYS` | none | **must not be set** on an enrolled collector (configuration error) |
@@ -994,6 +994,36 @@ MSI, which finds the kept state. A failed update leaves the old version
 running. A plain removal keeps the state, the settings and the logs;
 `msiexec /x <msi> DELETESTATE=1` removes them too, and the event log says
 what stayed or could not be deleted.
+
+### The service in the event log
+
+The service writes to the Windows event log under the source
+"MeiscopeCollector". What a crash of the program itself prints goes to
+`C:\ProgramData\Meiscope Collector\logs\crash.log` (on other systems it goes
+to standard error).
+
+A start the service refuses is reported with one event naming the check that
+refused it: 20 wrong account, 21 the account is an administrator, 22 wrong
+privileges, 23 not a restricted service, 24/25 a debug variable that would
+leak, 26/27/28 the program, state or logs folder is missing or has wrong
+rights, 29 the settings file `collector.env` is refused, 30 a development
+variable on a release build. Windows then starts the service again by the
+installed recovery settings: after 5 seconds, then 30 seconds, then every 5
+minutes (the count resets after a day), with one event per refusal.
+
+While it runs: 41 says the local status address is in use or kept by Windows,
+42 that the address in `MEISCOPE_HEALTH_ADDR` is not an address of this
+machine or its name cannot be looked up. The renewal clock writes event 12
+when, by this machine's clock, the certificate has expired at the start
+(nothing is collected, the service checks every minute and goes on by
+itself), and event 14 when the clock is right again and the certificate has
+not ended. The installer's own events are 50 to 54, including 53/54 for what
+`DELETESTATE=1` deleted or could not delete.
+
+The collector's folder in ProgramData is created where only administrators
+can write; whoever changes its rights must keep that true, because
+`service prepare` and every start check them and refuse a writable folder
+(event 26).
 
 ## Network
 

@@ -155,7 +155,7 @@ func TestCloudProposalFieldsAreReviewed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"enum: [host_port_sni, ct_log, store, file, cloud_resource]", "enum: [keystore_not_parsed, secret_credential_expiry, secret_not_read]", "version: 0.11.0-proposed"} {
+	for _, s := range []string{"enum: [host_port_sni, ct_log, store, file, cloud_resource]", "enum: [keystore_not_parsed, secret_credential_expiry, secret_not_read]", "version: 0.12.0-proposed"} {
 		if !strings.Contains(string(b), s) {
 			t.Errorf("proposal lacks %q", s)
 		}
