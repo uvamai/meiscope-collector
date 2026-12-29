@@ -1,14 +1,20 @@
-Container images used by test/embedded-zoo/compose.yml. Reviewed at every
-release and pinned by digest before use. The simulator image names below are
-placeholders: confirm the canonical registry name and pin a digest before the
-fixture runs anywhere.
+Container images used by test/embedded-zoo/compose.yml. The fixture never runs
+on its own: the test skips without MEISCOPE_EMBEDDED_ZOO=1, and nothing in CI
+sets it. Before the fixture runs anywhere, the images below are pinned by
+digest here and in compose.yml.
 
 Base images (built into, not run):
 - debian:bookworm-slim        (Dockerfile.mbedtls, Dockerfile.wolfssl)
 - golang:1.27-bookworm        (Dockerfile.lwip, build stage)
 - gcr.io/distroless/static-debian12:nonroot  (Dockerfile.lwip, run stage)
 
-Simulator images (run directly):
-- honeynet/conpot   (Conpot ICS honeypot)
-- snap7/server      (Siemens S7 / ISO-TSAP server) — verify the registry name
-- openplc/openplc   (OpenPLC runtime) — verify the registry name
+Simulator images (run directly) - checked 30 Dec 2026:
+- honeynet/conpot   exists on Docker Hub but is years old; prefer the maintained
+                    dtagdevsec/conpot (T-Pot) and pin its digest when chosen.
+- snap7/server      NOT CONFIRMED on any registry: replace with a known image or
+                    build one from the snap7 library before first use.
+- openplc/openplc   NOT CONFIRMED: the project ships openplcproject images on
+                    GitHub; confirm and pin before first use.
+
+Release check: an unconfirmed or unpinned simulator image blocks running the
+fixture, not the release; the TLS zoo (test/zoo) covers the release gate.

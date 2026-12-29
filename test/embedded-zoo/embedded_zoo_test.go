@@ -4,7 +4,7 @@
 // (test/embedded-zoo/compose.yml). The fixture runs on a container network
 // with no route out and is opt-in: the test is skipped unless
 // MEISCOPE_EMBEDDED_ZOO=1 and the containers are up. Run it with
-// `task test:embedded-zoo` (needs a container runtime).
+// `task test:embeddedzoo` (needs a container runtime; not run in CI).
 package embeddedzoo
 
 import (
@@ -59,7 +59,7 @@ func waitReady(t *testing.T) {
 
 func TestEmbeddedZoo(t *testing.T) {
 	if os.Getenv("MEISCOPE_EMBEDDED_ZOO") != "1" {
-		t.Skip("set MEISCOPE_EMBEDDED_ZOO=1 and start the fixture (task test:embedded-zoo)")
+		t.Skip("set MEISCOPE_EMBEDDED_ZOO=1 and start the fixture (task test:embeddedzoo)")
 	}
 	waitReady(t)
 	for _, e := range endpoints {
