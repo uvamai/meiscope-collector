@@ -279,6 +279,31 @@ func (o object) ownFile(service string) error {
 	return o.has(want)
 }
 
+// wantedPrivate is the access list of a file with a secret that a command makes for
+// the user who runs it. The service has no part in it.
+func wantedPrivate(user string) []entry {
+	list := []entry{{allowEntry, 0, fullAccess, systemSID}, {allowEntry, 0, fullAccess, administratorsSID}}
+	if adminOwns(user) {
+		return list
+	}
+	return append(list, entry{allowEntry, 0, fullAccess, user})
+}
+
+// private reports whether the object is such a file. A file system without rights
+// accepts the list and does not keep it.
+func (o object) private(user string) error {
+	if o.dir {
+		return refuse("it is a directory")
+	}
+	if err := o.judgeOwn(user); err != nil {
+		return err
+	}
+	if !o.protected {
+		return refuse("its access list can get more from the directory above")
+	}
+	return o.has(wantedPrivate(user))
+}
+
 // has compares the access list, whatever its order.
 func (o object) has(want []entry) error {
 	if len(o.list) != len(want) {

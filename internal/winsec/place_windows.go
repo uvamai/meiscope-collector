@@ -103,17 +103,20 @@ func (p *Place) Create(name string, setup bool) (*os.File, error) {
 
 // RenameNew gives the file from the name to, if nothing has that name. The
 // file never has two names, which everybody who opens it would refuse.
-func (p *Place) RenameNew(from, to string) error {
-	full := filepath.Join(p.root.Name(), to)
+func (p *Place) RenameNew(from, to string) error { return RenameNew(p.root, from, to) }
+
+// RenameNew is Place.RenameNew for a directory of which nothing was checked.
+func RenameNew(root *os.Root, from, to string) error {
+	full := filepath.Join(root.Name(), to)
 	if !PlainName(to) {
 		return fmt.Errorf("%s: %w", full, refuse("it is not a plain file name"))
 	}
-	f, err := openIn(p.root, from, windows.DELETE, windows.FILE_OPEN, nil)
+	f, err := openIn(root, from, windows.DELETE, windows.FILE_OPEN, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	d, err := p.root.Open(".")
+	d, err := root.Open(".")
 	if err != nil {
 		return err
 	}

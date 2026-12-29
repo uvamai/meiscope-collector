@@ -20,6 +20,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
 	"github.com/uvamai/meiscope-collector/internal/identity"
+	"github.com/uvamai/meiscope-collector/internal/privacy"
 )
 
 // openPTY returns the two ends of a new pseudo-terminal: what is written to
@@ -545,5 +546,24 @@ func TestAPanicGivesTheTerminalBack(t *testing.T) {
 	}()
 	if !echoes(t, terminal) {
 		t.Error("the terminal stays without display")
+	}
+}
+
+// TestTheKeyIsNotShownOnATerminal: neither with --out - nor with the terminal as the
+// file.
+func TestTheKeyIsNotShownOnATerminal(t *testing.T) {
+	p := newTwoPlaces(t)
+	setUpMode(t, p.dir)
+	keyboard, terminal := openPTY(t)
+	if _, err := exportToFile(t, p.settings(false, ""), terminal); err == nil || !strings.Contains(err.Error(), "the hostname key is not shown on a terminal") {
+		t.Errorf("%v", err)
+	}
+	for _, path := range []string{terminal.Name(), "/dev/tty", "/dev/stdout"} {
+		if _, err := exportTo(t, p.settings(false, ""), path); err == nil {
+			t.Errorf("%s is taken as a file", path)
+		}
+	}
+	if shown := screen(t, keyboard, terminal); strings.Contains(shown, privacy.KeyPrefix) || shown != "marker" {
+		t.Errorf("the terminal shows %d characters", len(shown))
 	}
 }

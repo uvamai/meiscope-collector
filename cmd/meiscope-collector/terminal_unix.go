@@ -22,8 +22,8 @@ func hideInput(f *os.File, first func()) (restore func(), err error) {
 		return nil, err
 	}
 	old, err := termios(f)
-	if err != nil && (st.Mode()&os.ModeCharDevice == 0 || errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.ENODEV)) {
-		return nil, nil // a pipe, a file, /dev/null
+	if err != nil && noTerminal(st, err) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -36,6 +36,23 @@ func hideInput(f *os.File, first func()) (restore func(), err error) {
 		return nil, err
 	}
 	return func() { _ = ioctl(f, ioctlSetTermiosFlush, old) }, nil
+}
+
+// noTerminal reports whether f with the description st is none, after termios(f)
+// gave err: a pipe, a file, /dev/null.
+func noTerminal(st os.FileInfo, err error) bool {
+	return st.Mode()&os.ModeCharDevice == 0 || errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.ENODEV)
+}
+
+// onScreen reports whether what is written to f can be seen: f is a terminal, or
+// nobody can tell.
+func onScreen(f *os.File) bool {
+	st, err := f.Stat()
+	if err != nil {
+		return true
+	}
+	_, err = termios(f)
+	return err == nil || !noTerminal(st, err)
 }
 
 // stopSignal is sent by Ctrl-Z.
