@@ -44,7 +44,7 @@ func TestSharedPacerTotalRate(t *testing.T) {
 	// A high per-/24 rate so only the total rate limits.
 	pc := newPacerShared(shared, scope.ScanPolicy{RatePer24: 1000, Burst: 1000}, func() bool { return false }, totalRatePerSecond)
 	for i := range 11 {
-		a := netip.AddrFrom4([4]byte{10, byte(i % 250), 0, 1}) // a fresh /24 each time
+		a := netip.AddrFrom4([4]byte{10, byte(i & 0xff), 0, 1}) // a fresh /24 each time
 		if err := pc.wait(context.Background(), a); err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +122,7 @@ func TestGlobalOpenCap(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			a := netip.AddrFrom4([4]byte{10, byte(i), 0, 1}) // a fresh address each
+			a := netip.AddrFrom4([4]byte{10, byte(i), 0, 1}) // a fresh address each //nolint:gosec // G115: i is below 8
 			if err := s.Acquire(context.Background(), a); err != nil {
 				t.Errorf("acquire: %v", err)
 				return

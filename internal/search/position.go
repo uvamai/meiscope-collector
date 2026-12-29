@@ -162,7 +162,7 @@ var saveFileAtomic = fsutil.WriteFileAtomic
 // Save writes the state atomically, mode 0600, so a crash leaves either the
 // old or the new state, never a torn one.
 func (s State) Save(path string) error {
-	b, err := json.Marshal(s)
+	b, err := json.Marshal(s) //nolint:gosec // G117: the secret is stored on purpose, 0600, deleted at the end of the search
 	if err != nil {
 		return err
 	}
