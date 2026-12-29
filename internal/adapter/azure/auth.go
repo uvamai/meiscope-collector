@@ -78,21 +78,37 @@ type cachedToken struct {
 
 // tokenSource obtains and caches access tokens per scope for one sync.
 type tokenSource struct {
-	cfg  adapter.Config
-	env  adapter.Env
-	hc   *http.Client
-	imds *http.Client
+	cfg     adapter.Config
+	env     adapter.Env
+	hc      *http.Client
+	imds    *http.Client
+	imdsErr error
 
 	mu    sync.Mutex
 	cache map[string]cachedToken
 }
 
 func newTokenSource(cfg adapter.Config, env adapter.Env, hc *http.Client) *tokenSource {
-	return &tokenSource{cfg: cfg, env: env, hc: hc, imds: directClient(hc), cache: map[string]cachedToken{}}
+	ts := &tokenSource{cfg: cfg, env: env, hc: hc, cache: map[string]cachedToken{}}
+	ts.imds, ts.imdsErr = directClient(hc)
+	return ts
 }
 
-// directClient is hc without a proxy, for the link-local metadata service.
-func directClient(hc *http.Client) *http.Client {
+// directTransport is implemented by the egress wrapper (egress.Redacted): it
+// lets directClient reach the *http.Transport under the wrapper.
+type directTransport interface {
+	Direct() *http.Transport
+}
+
+// errDirectTransport is returned when the managed-identity request is asked
+// for a client whose transport directClient cannot make direct: it may carry
+// a proxy, and the metadata service is reached only without one.
+var errDirectTransport = errors.New("the managed-identity request needs the collector's egress transport, or another transport directClient knows, to reach the metadata service without a proxy")
+
+// directClient is hc without a proxy, for the link-local metadata service. It
+// unwraps the collector's egress wrapper and refuses a transport it does not
+// know, rather than using it and sending the request through its proxy.
+func directClient(hc *http.Client) (*http.Client, error) {
 	c := *hc
 	switch t := hc.Transport.(type) {
 	case *http.Transport:
@@ -103,10 +119,18 @@ func directClient(hc *http.Client) *http.Client {
 		tt := http.DefaultTransport.(*http.Transport).Clone()
 		tt.Proxy = nil
 		c.Transport = tt
+	case directTransport:
+		base := t.Direct()
+		if base == nil {
+			return nil, errDirectTransport
+		}
+		tt := base.Clone()
+		tt.Proxy = nil
+		c.Transport = tt
 	default:
-		// A test transport: use it as it is.
+		return nil, errDirectTransport
 	}
-	return &c
+	return &c, nil
 }
 
 func (ts *tokenSource) forget(scope string) {
@@ -183,6 +207,9 @@ func (ts *tokenSource) clientCredentials(ctx context.Context, scope string, now 
 }
 
 func (ts *tokenSource) managedIdentity(ctx context.Context, scope string, now time.Time) (cachedToken, error) {
+	if ts.imdsErr != nil {
+		return cachedToken{}, ts.imdsErr
+	}
 	q := url.Values{"api-version": {"2018-02-01"}, "resource": {strings.TrimSuffix(scope, "/.default")}}
 	if id := ts.cfg.Setting("client_id", ""); id != "" {
 		q.Set("client_id", id)
