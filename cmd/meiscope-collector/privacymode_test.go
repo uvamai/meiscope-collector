@@ -245,9 +245,9 @@ func TestTheModeChangesWhileTheServiceWaits(t *testing.T) {
 			}
 			release()
 			clk.Advance(modeRetry)
-			sleepers := 4 // the renewer, the scopes, CT and the health report
+			sleepers := 3 // the renewer, the scopes and CT
 			if c.blocked != "" {
-				sleepers = 3
+				sleepers = 2
 			}
 			waitSleepers(t, clk, sleepers)
 			if st := rt.status(); st.Blocked != c.blocked || st.Scopes.Count != 1 || st.Certificate.State != "valid" {
@@ -289,7 +289,7 @@ func TestTheServiceInAnotherMode(t *testing.T) {
 			prepare(f)
 			works := name == "no sign"
 			runUntilTheEnd(t, rt)
-			sleepers := map[bool]int{true: 4, false: 3}[works]
+			sleepers := map[bool]int{true: 3, false: 2}[works]
 			waitSleepers(t, clk, sleepers)
 			if signed, err := rt.sched.source(); err != nil || (len(signed) == 1) != works || len(rt.scopes.Signed()) != 1 {
 				t.Errorf("%d scopes to probe, %v", len(signed), err)

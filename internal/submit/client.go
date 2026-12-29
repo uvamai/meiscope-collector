@@ -31,7 +31,6 @@ const (
 	ObservationsPath  = "/collector/v1/observations"
 	OwnedDomainsPath  = "/collector/v1/owned-domains"
 	ScopesPath        = "/collector/v1/scopes"
-	HealthPath        = "/collector/v1/health"
 	maxResponseBytes  = 16 << 20
 	maxDiscardedBytes = 1 << 20
 )
@@ -342,47 +341,6 @@ func (c *Client) OwnedDomains(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("owned domains: %w", err)
 	}
 	return out, nil
-}
-
-// Health posts the health report body (POST /collector/v1/health) once, without
-// retry: a lost report is not resent, the next one comes on schedule. The body
-// of the core's answer is not read. A 401 is returned as a PermanentError so
-// that the caller stops; every other status and a network error are reported
-// and otherwise ignored.
-func (c *Client) Health(ctx context.Context, body []byte) error {
-	endpoint := c.base.JoinPath(HealthPath).String()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if c.userAgent != "" {
-		req.Header.Set("User-Agent", c.userAgent)
-	}
-	if c.sendMode != nil {
-		if m := c.sendMode(); m != "" {
-			req.Header.Set(HeaderDataMode, m)
-		}
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return err
-	}
-	if c.modeAnswer != nil {
-		values, present := resp.Header[HeaderDataMode]
-		value := ""
-		if len(values) > 0 {
-			value = values[0]
-		}
-		c.modeAnswer(DataModeAnswer{Status: resp.StatusCode, Value: value, Present: present})
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDiscardedBytes))
-	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return &PermanentError{Status: resp.StatusCode, Problem: Problem{Title: http.StatusText(resp.StatusCode), Status: resp.StatusCode}}
-	}
-	return nil
 }
 
 // Scopes returns the signed scan scopes the core lists (GET

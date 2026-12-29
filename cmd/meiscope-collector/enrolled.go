@@ -471,9 +471,6 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 		if !rt.waitForMode(coreCtx) {
 			return
 		}
-		// The health report goes out once the lock is held, also while nothing
-		// is collected or sent, until the core refuses this collector.
-		wg.Go(func() { healthLoop(coreCtx, rt) })
 		if rt.loadMode(coreCtx) && rt.ctPoll != nil {
 			wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
 		}

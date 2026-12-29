@@ -457,12 +457,6 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		c.Submit.Config.Handler.ServeHTTP(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/collector/v1/health":
-		if !authed {
-			problem(w, http.StatusUnauthorized, "not authenticated")
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 	default:
 		problem(w, http.StatusNotFound, "not found")
 	}

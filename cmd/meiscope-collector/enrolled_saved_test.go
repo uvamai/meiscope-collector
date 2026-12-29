@@ -61,7 +61,7 @@ func TestServiceStartsWithASavedRenewal(t *testing.T) {
 				t.Fatalf("%d calls before the renewal is used", n-calls)
 			}
 			clk.Advance(enrol.UseAfter)
-			waitSleepers(t, clk, 3)
+			waitSleepers(t, clk, 2)
 			if rt.isExpired() || rt.store.Generation() != 2 || f.core.Requests(enrol.CertificatePath) != 1 || rt.status().Scopes.Count != 1 {
 				t.Fatalf("expired %t, generation %d, %d renewals, scopes %+v", rt.isExpired(), rt.store.Generation(), f.core.Requests(enrol.CertificatePath), rt.status().Scopes)
 			}

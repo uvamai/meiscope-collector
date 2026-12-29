@@ -252,19 +252,19 @@ func TestEnrolledRunRenewsAndUsesTheNewCertificate(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- serveWith(ctx, ln, quietLog(), time.Hour, nil, rt, false) }()
 
-	waitSleepers(t, clk, 3) // the renewer waits for RenewAt, the scopes for the next refresh, the health report
+	waitSleepers(t, clk, 2) // the renewer waits for RenewAt and the scopes for the next refresh
 	first := f.core.SerialsFor(submit.ScopesPath)
 	if len(first) != 1 || first[0] == "" || f.core.Requests(enrol.CertificatePath) != 0 {
 		t.Fatalf("scopes %v, renewals %d", first, f.core.Requests(enrol.CertificatePath))
 	}
 
 	clk.Advance(rt.store.RenewAt().Sub(clk.Now()))
-	waitSleepers(t, clk, 3)
+	waitSleepers(t, clk, 2)
 	if f.core.Requests(enrol.CertificatePath) != 1 || rt.renewer.Status().LastRenewed.IsZero() {
 		t.Fatalf("not renewed at RenewAt: %d requests, %+v", f.core.Requests(enrol.CertificatePath), rt.renewer.Status())
 	}
 	clk.Advance(rt.refresh)
-	waitSleepers(t, clk, 3)
+	waitSleepers(t, clk, 2)
 	serials := f.core.SerialsFor(submit.ScopesPath)
 	if last := serials[len(serials)-1]; last == first[0] || last == "" {
 		t.Fatalf("the scope fetch after renewal presented the old certificate: %v", serials)
@@ -345,15 +345,15 @@ func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); rt.run(events.with(context.Background())) }()
 
-	waitSleepers(t, clk, 3)
+	waitSleepers(t, clk, 2)
 	clk.Advance(rt.store.RenewAt().Sub(clk.Now()))
-	waitSleepers(t, clk, 3) // the renewal failed and backs off
+	waitSleepers(t, clk, 2) // the renewal failed and backs off
 	if n := f.core.Requests(enrol.CertificatePath); n != 1 || rt.status().Certificate.State != "renewal_failing" {
 		t.Fatalf("%d renewal requests, status %+v", n, rt.status().Certificate)
 	}
 	// The clock jumps, so the renewer looks once more before it believes it.
 	clk.Advance(rt.store.NotAfter().Sub(clk.Now()))
-	waitSleepers(t, clk, 3)
+	waitSleepers(t, clk, 2)
 	if st := rt.status().Certificate; rt.isExpired() || st.State != "expired" || !rt.sched.deadline().Equal(rt.store.NotAfter()) {
 		t.Fatalf("after the jump: %+v", st)
 	}
@@ -479,7 +479,7 @@ func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
 	}
 	events.want(t, winservice.CertificateExpired)
 	clk.Advance(time.Second)
-	waitSleepers(t, clk.Manual, 4) // the renewal, the scopes, CT and the health report
+	waitSleepers(t, clk.Manual, 3) // the renewal, the scopes and CT
 	for deadline := time.Now().Add(30 * time.Second); rt.scopes.Status().Count == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("it does not go on: %+v", rt.status())
