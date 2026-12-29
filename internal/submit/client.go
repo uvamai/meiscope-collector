@@ -223,7 +223,7 @@ func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, r
 		}
 		return c.sendSplit(ctx, obs[half:], offset+half, res)
 	}
-	br, err := c.post(ctx, body, len(obs))
+	br, err := c.post(ctx, body, len(obs), func() error { return c.gate.Check(obs) })
 	if err != nil {
 		return err
 	}
@@ -310,10 +310,12 @@ func (c *Client) encode(obs []Observation) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// post sends a batch of n observations.
-func (c *Client) post(ctx context.Context, body []byte, n int) (ObservationBatchResult, error) {
+// post sends a batch of n observations. recheck is asked again before every
+// attempt of the request, retries included, so that a batch the core's answer
+// has since forbidden is not sent again; its error ends the call.
+func (c *Client) post(ctx context.Context, body []byte, n int, recheck func() error) (ObservationBatchResult, error) {
 	var out ObservationBatchResult
-	err := c.do(ctx, http.MethodPost, ObservationsPath, body, http.StatusAccepted, answerBase+int64(n)*answerPerObs, func(b []byte) (err error) {
+	err := c.do(ctx, http.MethodPost, ObservationsPath, body, http.StatusAccepted, answerBase+int64(n)*answerPerObs, recheck, func(b []byte) (err error) {
 		out, err = decodeBatchResult(b, n)
 		return err
 	})
@@ -327,7 +329,7 @@ func (c *Client) post(ctx context.Context, body []byte, n int) (ObservationBatch
 // /collector/v1/owned-domains), the domains the CT poller queries.
 func (c *Client) OwnedDomains(ctx context.Context) ([]string, error) {
 	var out []string
-	err := c.do(ctx, http.MethodGet, OwnedDomainsPath, nil, http.StatusOK, maxResponseBytes, func(b []byte) (err error) {
+	err := c.do(ctx, http.MethodGet, OwnedDomainsPath, nil, http.StatusOK, maxResponseBytes, nil, func(b []byte) (err error) {
 		var a struct {
 			Domains json.RawMessage `json:"domains"`
 		}
@@ -388,7 +390,7 @@ func (c *Client) Health(ctx context.Context, body []byte) error {
 // trusted until each is verified with the pinned keys (scope.VerifyKeyring).
 func (c *Client) Scopes(ctx context.Context) ([]scope.Signed, error) {
 	var out []scope.Signed
-	err := c.do(ctx, http.MethodGet, ScopesPath, nil, http.StatusOK, maxResponseBytes, func(b []byte) (err error) {
+	err := c.do(ctx, http.MethodGet, ScopesPath, nil, http.StatusOK, maxResponseBytes, nil, func(b []byte) (err error) {
 		var a struct {
 			Scopes json.RawMessage `json:"scopes"`
 		}
@@ -408,10 +410,18 @@ func (c *Client) Scopes(ctx context.Context) ([]scope.Signed, error) {
 
 // do sends one request, retrying network errors, 429 and 5xx with back-off,
 // and gives the body of a want-status answer, at most limit bytes, to decode.
-// Any other status is a PermanentError.
-func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, limit int64, decode func([]byte) error) error {
+// Any other status is a PermanentError. recheck, when not nil, is asked again
+// before every retry (the first send is already gated by the caller's encode);
+// its error ends the call, so a gate that the first answer made refuse stops
+// the retries.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, limit int64, recheck func() error, decode func([]byte) error) error {
 	endpoint := c.base.JoinPath(path).String()
 	for attempt := 0; ; attempt++ {
+		if attempt > 0 && recheck != nil {
+			if err := recheck(); err != nil {
+				return err
+			}
+		}
 		var rd io.Reader
 		if body != nil {
 			rd = bytes.NewReader(body)

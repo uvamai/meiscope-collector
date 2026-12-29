@@ -2,10 +2,13 @@ package submit_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -88,6 +91,38 @@ func TestDataModeAnswerOnEveryStatus(t *testing.T) {
 	_, _ = cl.OwnedDomains(context.Background())
 	if len(got) != 1 || got[0] != (submit.DataModeAnswer{Status: http.StatusUnauthorized, Value: submit.DataModeUnknown, Present: true}) {
 		t.Errorf("read %+v", got)
+	}
+}
+
+// TestDataModeGateIsReaskedBeforeEveryRetry: the gate is asked again before
+// every repeat of an observation request, so a batch that the first answer (a
+// 503 the client would otherwise retry) made the gate refuse is not sent
+// again; the refusal ends the call after one wire send.
+func TestDataModeGateIsReaskedBeforeEveryRetry(t *testing.T) {
+	var sends, checks int
+	refused := errors.New("refused by the gate")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sends++
+		w.Header().Set(submit.HeaderDataMode, submit.DataModeMetadataOnly)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	cl, err := submit.New(srv.URL, srv.Client(), gateFunc(func([]submit.Observation) error {
+		checks++
+		if checks > 1 {
+			return refused
+		}
+		return nil
+	}), submit.WithClock(clock.NewFake(time.Now())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Submit(context.Background(), []submit.Observation{ctObservation(0)}); !errors.Is(err, refused) {
+		t.Fatalf("want the gate's refusal, got %v", err)
+	}
+	if sends != 1 {
+		t.Fatalf("the body was sent %d times; want 1", sends)
 	}
 }
 
