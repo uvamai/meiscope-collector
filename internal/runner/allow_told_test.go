@@ -77,6 +77,29 @@ func TestAlwaysRefusedTargetKeepsItsLine(t *testing.T) {
 	}
 }
 
+// TestAlwaysRefusedLogsOneLinePerTarget: an always-refused address behind
+// three server names writes one "target not probed" line with the count, not
+// one line per server name.
+func TestAlwaysRefusedLogsOneLinePerTarget(t *testing.T) {
+	sc := testScope(scope.Target{Host: "169.254.169.254", Port: 443})
+	sc.NamesByIP = map[string][]string{"169.254.169.254": {"a.example.test", "b.example.test", "c.example.test"}}
+	var buf bytes.Buffer
+	var s sink
+	rep, err := New(Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))}).Run(context.Background(), sc, s.emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Attempts != 0 || rep.NotRun != 3 {
+		t.Fatalf("report %+v, want no attempt and three not-run targets", rep)
+	}
+	if n := strings.Count(buf.String(), "target not probed"); n != 1 {
+		t.Fatalf("%d 'target not probed' lines, want 1:\n%s", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), "count=3") {
+		t.Fatalf("the line does not give the count: %s", buf.String())
+	}
+}
+
 // stopAtNthLookup resolves through next and cancels cancel on its nth call, so
 // a run has already refused its first n-1 targets when it stops, and never
 // refuses the rest. (Cancelling on the first call would stop before the first

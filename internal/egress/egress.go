@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
@@ -74,6 +75,142 @@ type Options struct {
 // ErrNoPinnedCA is returned for PinnedOnly when there is no bundle at all.
 var ErrNoPinnedCA = errors.New("no Meiscope CA bundle: this build carries none, so give the CA certificate file with --ca-bundle (or MEISCOPE_CA_BUNDLE); enrolment trusts only that CA")
 
+// proxyConnectError is the failure of a CONNECT request through a proxy. It
+// holds the status number only, never the reason phrase, which the proxy
+// chooses and may repeat a sign-in in.
+type proxyConnectError struct {
+	host   string
+	status int
+}
+
+func (e *proxyConnectError) Error() string {
+	return fmt.Sprintf("proxy %s: the CONNECT answer was HTTP %d", e.host, e.status)
+}
+
+// HTTPStatus is the status number, for logs in metadata-only mode.
+func (e *proxyConnectError) HTTPStatus() int { return e.status }
+
+// NoName is the text of the error in metadata-only mode: the status number,
+// with the word proxy but without the proxy's host.
+func (e *proxyConnectError) NoName() string {
+	return fmt.Sprintf("the proxy answered HTTP %d", e.status)
+}
+
+// redactor removes the proxy credential, raw and base64-encoded, from error
+// text. A hostile proxy that echoes the sign-in in a malformed answer makes
+// Go's transport quote it; the redactor takes it out of every error that
+// flows through a round tripper it wraps.
+type redactor struct {
+	mu     sync.Mutex
+	values []string
+}
+
+func (r *redactor) add(v string) {
+	if v == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, have := range r.values {
+		if have == v {
+			return // the value is already redacted: keep it once, not per CONNECT
+		}
+	}
+	r.values = append(r.values, base64.StdEncoding.EncodeToString([]byte(v)), v)
+}
+
+// wrap returns rt with the redaction of r, or rt itself when there is nothing
+// to redact.
+func (r *redactor) wrap(rt http.RoundTripper) http.RoundTripper {
+	if r == nil || rt == nil {
+		return rt
+	}
+	return &redacting{next: rt, red: r}
+}
+
+func (r *redactor) err(err error) error {
+	if err == nil || r == nil {
+		return err
+	}
+	r.mu.Lock()
+	values := append([]string(nil), r.values...)
+	r.mu.Unlock()
+	if len(values) == 0 {
+		return err
+	}
+	text := err.Error()
+	changed := false
+	for _, v := range values {
+		if strings.Contains(text, v) {
+			text = strings.ReplaceAll(text, v, "[redacted]")
+			changed = true
+		}
+	}
+	if !changed {
+		return err
+	}
+	return &redactedError{text: text, err: err}
+}
+
+// redacting is an http.RoundTripper that redacts proxy credentials from
+// errors.
+type redacting struct {
+	next http.RoundTripper
+	red  *redactor
+}
+
+func (t *redacting) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err != nil {
+		err = t.red.err(err)
+	}
+	return resp, err
+}
+
+// Direct returns the *http.Transport the wrapper wraps, or nil when the
+// wrapped round tripper is not one. A caller that must reach a link-local
+// service without the proxy (the Azure adapter's managed identity) takes this
+// transport and removes the proxy from a copy of it.
+func (t *redacting) Direct() *http.Transport {
+	tr, _ := t.next.(*http.Transport)
+	return tr
+}
+
+func (t *redacting) CloseIdleConnections() {
+	if c, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+// redactedError is an error whose text cannot carry a proxy credential.
+type redactedError struct {
+	text string
+	err  error
+}
+
+func (e *redactedError) Error() string { return e.text }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactors maps each transport built with a proxy credential to the redactor
+// that knows its value, so that Redacted can wrap the round tripper a caller
+// puts around it (identity.Store.Transport clones the transport, so the
+// wrapping has to happen above the clone).
+var redactors sync.Map // *http.Transport -> *redactor
+
+// Redacted wraps rt with the redaction of the proxy credential that t carries,
+// or returns rt when t has none. Callers that layer their own round tripper
+// over the transport returned by Transport wrap it this way, so that a broken
+// proxy cannot leak the sign-in in an error.
+func Redacted(t *http.Transport, rt http.RoundTripper) http.RoundTripper {
+	if t == nil {
+		return rt
+	}
+	if r, ok := redactors.Load(t); ok {
+		return r.(*redactor).wrap(rt)
+	}
+	return rt
+}
+
 // Transport returns an http.Transport for cfg. creds may be nil when no
 // proxy credential is configured.
 func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transport, error) {
@@ -117,10 +254,20 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 		return nil, err
 	}
 	t.Proxy = proxy
+	// A proxy can repeat anything in the reason phrase of its answer, our
+	// sign-in included. Only the status number is kept.
+	t.OnProxyConnectResponse = func(_ context.Context, proxyURL *url.URL, _ *http.Request, res *http.Response) error {
+		if res.StatusCode == http.StatusOK {
+			return nil
+		}
+		return &proxyConnectError{host: proxyURL.Host, status: res.StatusCode}
+	}
 	if cfg.CredentialRef != "" {
 		if creds == nil {
 			return nil, errors.New("MEISCOPE_PROXY_CREDENTIAL is set but there is no credential source")
 		}
+		red := new(redactor)
+		redactors.Store(t, red)
 		ref := cfg.CredentialRef
 		t.GetProxyConnectHeader = func(ctx context.Context, proxyURL *url.URL, _ string) (http.Header, error) {
 			s, err := credential.For(creds, credential.UserProxy).Get(ctx, ref)
@@ -128,6 +275,7 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 				return nil, fmt.Errorf("proxy %s: credential %s: %w", proxyURL.Host, ref, err)
 			}
 			v := s.Reveal()
+			red.add(v)
 			if !strings.Contains(v, ":") {
 				return nil, fmt.Errorf("proxy %s: credential %s must be user:password", proxyURL.Host, ref)
 			}

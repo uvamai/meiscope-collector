@@ -119,6 +119,13 @@ var ErrVaultNames = errors.New(`credential file: the list of names that come fro
 // Refs returns the names that have a value, sorted.
 func (c Contents) Refs() []string { return slices.Sorted(maps.Keys(c.values)) }
 
+// Raw returns the bytes of the credential file as they are on the disk,
+// without decrypting them, for a check whether the file changed.
+func (f FileSource) Raw() ([]byte, error) {
+	b, _, err := readFile(f.Path)
+	return b, err
+}
+
 // Contents reads the file once.
 func (f FileSource) Contents() (Contents, error) {
 	m, err := f.load()

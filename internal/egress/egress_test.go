@@ -1,11 +1,13 @@
 package egress_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -93,6 +95,153 @@ func (p *connectProxy) seen() ([]string, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.connects...), p.denied
+}
+
+// newEchoProxy answers every CONNECT with 407 and repeats the sign-in it
+// received in the reason phrase of the status line.
+func newEchoProxy(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				auth := ""
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if line == "\r\n" {
+						break
+					}
+					if strings.HasPrefix(strings.ToLower(line), "proxy-authorization:") {
+						auth = strings.TrimSpace(line[len("Proxy-Authorization:"):])
+					}
+				}
+				_, _ = fmt.Fprintf(c, "HTTP/1.1 407 no: Proxy-Authorization: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", auth)
+			}(c)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// TestProxyEchoOfSignInIsNotShown: a proxy that repeats the sign-in in its
+// status line gets an error with the status number only; the echoed value is
+// in neither the error nor the log.
+func TestProxyEchoOfSignInIsNotShown(t *testing.T) {
+	core, err := submittest.NewProposedCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	proxy := newEchoProxy(t)
+	cfg := egress.Config{ProxyURL: proxy, CredentialRef: "proxy_credential", CABundle: caFile(t, core)} //nolint:gosec // test-only, synthetic value
+	creds := credSource{"proxy_credential": proxyUser + ":" + proxyPass}
+	tr, err := egress.Transport(cfg, creds, egress.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	cl, _ := submit.New(core.URL, egress.Client(tr, 5*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
+	_, err = cl.Submit(context.Background(), []submit.Observation{obs()})
+	if err == nil {
+		t.Fatal("submission succeeded through an echoing proxy")
+	}
+	if !strings.Contains(err.Error(), "407") {
+		t.Fatalf("the error does not give the status number: %v", err)
+	}
+	log.Error("submission failed", "error", err)
+	assertNoSecret(t, err.Error())
+	assertNoSecret(t, logs.String())
+}
+
+// newOddProxy answers every CONNECT with a response that answer builds from the
+// base64 sign-in it received (without the "Basic " prefix). The response is
+// malformed so that Go's HTTP client cannot parse it and quotes the sign-in in
+// its error.
+func newOddProxy(t *testing.T, answer func(signIn string) string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				auth := ""
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if line == "\r\n" {
+						break
+					}
+					if strings.HasPrefix(strings.ToLower(line), "proxy-authorization:") {
+						auth = strings.TrimSpace(line[len("Proxy-Authorization:"):])
+					}
+				}
+				_, _ = io.WriteString(c, answer(strings.TrimPrefix(auth, "Basic ")))
+			}(c)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// TestOddProxyAnswersNeverLeakCredential: a proxy that echoes the sign-in in a
+// malformed answer that Go cannot parse must not get the sign-in, raw or
+// encoded, into the error or the log.
+func TestOddProxyAnswersNeverLeakCredential(t *testing.T) {
+	for name, answer := range map[string]func(string) string{
+		"the sign-in as the whole line":    func(s string) string { return s + "\r\n\r\n" },
+		"the sign-in as the status code":   func(s string) string { return "HTTP/1.1 " + s + " no\r\nContent-Length: 0\r\n\r\n" },
+		"a header line without a colon":    func(s string) string { return "HTTP/1.1 407 no\r\n" + s + "\r\nContent-Length: 0\r\n\r\n" },
+		"the sign-in as Content-Length":    func(s string) string { return "HTTP/1.1 407 no\r\nContent-Length: " + s + "\r\n\r\n" },
+		"the sign-in as Transfer-Encoding": func(s string) string { return "HTTP/1.1 407 no\r\nTransfer-Encoding: " + s + "\r\n\r\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			core, err := submittest.NewProposedCore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer core.Close()
+			proxy := newOddProxy(t, answer)
+			cfg := egress.Config{ProxyURL: proxy, CredentialRef: "proxy_credential", CABundle: caFile(t, core)} //nolint:gosec // test-only, synthetic value
+			creds := credSource{"proxy_credential": proxyUser + ":" + proxyPass}
+			tr, err := egress.Transport(cfg, creds, egress.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			cl, _ := submit.New(core.URL, egress.Client(egress.Redacted(tr, tr), 5*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
+			_, err = cl.Submit(context.Background(), []submit.Observation{obs()})
+			if err == nil {
+				t.Fatal("submission succeeded through an odd proxy")
+			}
+			log.Error("submission failed", "error", err)
+			assertNoSecret(t, err.Error())
+			assertNoSecret(t, logs.String())
+		})
+	}
 }
 
 func caFile(t *testing.T, core *submittest.Core) string {

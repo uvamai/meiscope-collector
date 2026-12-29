@@ -186,7 +186,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return err
 	}
-	cl, err := enrol.New(cfg.CoreURL, egress.Client(tr, time.Minute), userAgent())
+	cl, err := enrol.New(cfg.CoreURL, egress.Client(egress.Redacted(tr, tr), time.Minute), userAgent())
 	if err != nil {
 		return err
 	}
