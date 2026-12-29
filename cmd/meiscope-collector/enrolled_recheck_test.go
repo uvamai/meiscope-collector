@@ -274,6 +274,12 @@ func TestRecheckBlockSurvivesRemovedFile(t *testing.T) {
 			if st.Blocked != blockedByMode {
 				t.Errorf("a blocked service is not shown as blocked: %q", st.Blocked)
 			}
+			if strings.Contains(log.String(), "restart the service") {
+				t.Error("the re-check block asked for a restart although it goes on by itself")
+			}
+			if !strings.Contains(log.String(), "checked again every minute") {
+				t.Error("the re-check block does not say it is checked every minute")
+			}
 		})
 	}
 }
