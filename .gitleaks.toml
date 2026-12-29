@@ -17,6 +17,15 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Made-up names of temporary files in one line of a test of 'privacy export'; the test now makes the names at run time, this covers the line already in history"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^cmd/meiscope-collector/privacyexport_test\.go$''']
+regexes = [
+  '''^\s*left, others := "\.key\.meiscope-key-ABC", \[\]string\{"\.key-1", "\.key", "\.other\.meiscope-key-1", "key\.meiscope-key-1"\}$''',
+]
+
+[[allowlists]]
 description = "Synthetic Azure and Graph paging tokens (base64 of 'skiptoken-page1', 'skip-page-1', 'delta-token-1', 'delta-token-2') in hand-made adapter fixtures"
 condition = "AND"
 regexTarget = "line"

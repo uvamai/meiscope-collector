@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -151,7 +152,10 @@ func TestTheModeEndsOnlyWithDisable(t *testing.T) {
 							continue
 						}
 						begun := mark != "" && (state == "rotation begun" || elsewhere && named == "rotation begun")
-						if want := "The hostname key with the id " + c.ID() + " was removed."; begun != (strings.Count(told, want) == 1) || begun != strings.Contains(told, "put back from an older") {
+						if other := map[string]string{named: state, state: named}["rotation begun"]; !deleteKey && elsewhere && other == "another" {
+							begun = false // the same key stays there
+						}
+						if want := "Removing the hostname key with the id " + c.ID() + "."; begun != (strings.Count(told, want) == 1) || begun != strings.Contains(told, "put back from an older") {
 							t.Errorf("%s: the new key of the rotation: %s", name, told)
 						}
 						if err := start(""); err != nil {
@@ -1179,7 +1183,13 @@ func TestPrivacyChangeThatAPowerLossCanUndo(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			if _, previous := keyNow(p.other); previous.ID() != key.ID() && c.args[0] == "disable" {
+			if c.args[0] == "rotate" && c.failAt != 0 { // as it says
+				stored, _ := keyNow(p.other)
+				if _, err := privacyRun(t, p.settings(true, ""), nil, c.args...); err != nil || markIn(t, p.dir) != stored.ID() {
+					t.Errorf("again: %v", err)
+				}
+			}
+			if _, previous := keyNow(p.other); previous.ID() != key.ID() {
 				t.Error("the key that names were sent with is lost")
 			}
 		})
@@ -1361,6 +1371,160 @@ func TestDisableWithAnUnreadableFile(t *testing.T) {
 		if _, err := privacyRun(t, p.settings(true, ""), nil, "disable", clearNames); err != nil || markIn(t, p.dir) != "" {
 			t.Errorf("%s: %v", way, err)
 		}
+	}
+}
+
+// TestDisableWithAnUnreadableFileInOnePlace: no settings name another file. Once both
+// files are away the key of the mark is in no place, so only --key-lost goes on, and
+// the text has to name it before the files are moved.
+func TestDisableWithAnUnreadableFileInOnePlace(t *testing.T) {
+	const way = "or, without a backup, move both away and run the command again: with the settings of the service if it has " + envCredentialFile + " and " + envCredentialKey + ", and otherwise with --key-lost; nothing was changed"
+	p := newTwoPlaces(t)
+	setUpMode(t, p.dir)
+	src := filesIn(p.dir)
+	if err := os.WriteFile(src.Path, []byte("zz-marker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := privacyRun(t, p.settings(false, ""), nil, "disable", clearNames); err == nil || !strings.Contains(err.Error(), way) {
+		t.Errorf("%v", err)
+	}
+	if err := errors.Join(os.Remove(src.Path), os.Remove(src.IdentityPath)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := privacyRun(t, p.settings(false, ""), nil, "disable", clearNames); err == nil || !strings.Contains(err.Error(), "add --key-lost; nothing was changed") {
+		t.Errorf("without the flag: %v", err)
+	}
+	if _, err := privacyRun(t, p.settings(false, ""), nil, "disable", clearNames, "--key-lost"); err != nil || markIn(t, p.dir) != "" {
+		t.Errorf("as it says: %v", err)
+	}
+}
+
+// TestDisableAfterTwoRotations: the identity files are older than two changes of the
+// key. rotate cannot finish and must not be given --key-lost: that would give every
+// host another name. disable keeps the key in use, as install.md says.
+func TestDisableAfterTwoRotations(t *testing.T) {
+	offerMode(t)
+	for _, elsewhere := range []bool{false, true} {
+		p := newTwoPlaces(t)
+		first, second, inUse := privacy.NewKey(), privacy.NewKey(), privacy.NewKey()
+		setMark(t, p.dir, first.ID())
+		stored := storedKeys{key: inUse.Text(), previous: second.Text()}
+		stored.keep(t, p.used(elsewhere))
+		if _, err := privacyRun(t, p.settings(elsewhere, ""), nil, "rotate", newNames); err == nil || !strings.Contains(err.Error(), "is not here") || keysIn(t, p.used(elsewhere)) != stored {
+			t.Errorf("rotate: %v", err)
+		}
+		args := []string{"disable", clearNames}
+		if _, err := privacyRun(t, p.settings(elsewhere, ""), nil, args...); !elsewhere {
+			if err == nil || !strings.Contains(err.Error(), "add --key-lost") {
+				t.Errorf("disable: %v", err)
+			}
+			if _, err := privacyRun(t, p.settings(elsewhere, ""), nil, append(args, "--key-lost")...); err != nil {
+				t.Errorf("disable --key-lost: %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("disable with the settings: %v", err)
+		}
+		if got := keysIn(t, p.used(elsewhere)); got != (storedKeys{previous: inUse.Text()}) || markIn(t, p.dir) != "" {
+			t.Error("the key in use is lost, or the mark is still there")
+		}
+	}
+}
+
+// TestTheRemovedKeyIsToldFirst: the id of the new key of a rotation that is taken back
+// is told before the write. However that write ends, no later run can tell it.
+func TestTheRemovedKeyIsToldFirst(t *testing.T) {
+	was := changeHostnameKeys
+	t.Cleanup(func() { changeHostnameKeys = was })
+	for name, fail := range map[string]func(func() error) error{
+		"not synced":  func(write func() error) error { return errors.Join(write(), fsutil.ErrNotSynced) },
+		"not written": func(func() error) error { return errors.New("zz-marker") },
+	} {
+		for _, elsewhere := range []bool{false, true} {
+			p := newTwoPlaces(t)
+			old, begun := privacy.NewKey(), privacy.NewKey()
+			setMark(t, p.dir, old.ID())
+			storedKeys{key: begun.Text(), previous: old.Text()}.keep(t, p.used(elsewhere))
+			changeHostnameKeys = func(l *credential.Locked, create bool, edit func(*credential.HostnameKeys)) error {
+				return fail(func() error { return was(l, create, edit) })
+			}
+			_, told, err := privacyRunBoth(t, p.settings(elsewhere, ""), nil, "disable", clearNames)
+			if err == nil || strings.Count(told, begun.ID()) != 1 || strings.Contains(told, "was removed") {
+				t.Errorf("%s: %v: %q", name, err, told)
+			}
+			changeHostnameKeys = was
+			if _, err := privacyRun(t, p.settings(elsewhere, ""), nil, "disable", clearNames); err != nil || keysIn(t, p.used(elsewhere)) != (storedKeys{previous: old.Text()}) {
+				t.Errorf("%s, again: %v", name, err)
+			}
+		}
+	}
+}
+
+// TestAKeyInBothPlacesIsToldOnce: a key that was replaced and then given again by hand
+// is the new key in one file and has another place in the other. It is told only when
+// it goes, once, and as one that names were sent with.
+func TestAKeyInBothPlacesIsToldOnce(t *testing.T) {
+	old, again := privacy.NewKey(), privacy.NewKey()
+	begun := storedKeys{key: again.Text(), previous: old.Text()}
+	for _, c := range []struct {
+		name         string
+		named, state storedKeys
+		told         int
+	}{
+		{"it stays", begun, storedKeys{previous: again.Text()}, 0},
+		{"it goes with the present key", begun, storedKeys{key: old.Text(), previous: again.Text()}, 1},
+		{"it goes, the other way round", storedKeys{key: old.Text(), previous: again.Text()}, begun, 1},
+		{"it stays, the other way round", storedKeys{previous: again.Text()}, begun, 0},
+		{"it is the key there", begun, storedKeys{key: again.Text()}, 0},
+		{"it is the key there, the other way round", storedKeys{key: again.Text()}, begun, 0},
+	} {
+		p := newTwoPlaces(t)
+		setMark(t, p.dir, old.ID())
+		c.named.keep(t, p.other)
+		c.state.keep(t, p.dir)
+		out, told, err := privacyRunBoth(t, p.settings(true, ""), nil, "disable", clearNames)
+		if err != nil || strings.Count(told, again.ID()) != 0 || strings.Count(out, again.ID()) != c.told {
+			t.Errorf("%s: %v\n%s\n%s", c.name, err, told, out)
+		}
+		there := false
+		for _, dir := range []string{p.dir, p.other} {
+			k := keysIn(t, dir)
+			there = there || k.key == again.Text() || k.previous == again.Text()
+		}
+		if there != (c.told == 0) {
+			t.Errorf("%s: it is there: %t", c.name, there)
+		}
+	}
+}
+
+// TestEveryRemovedKeyIsNamed: each place can lose an earlier key of its own.
+func TestEveryRemovedKeyIsNamed(t *testing.T) {
+	offerMode(t)
+	for _, args := range [][]string{{"disable", clearNames}, {"rotate", newNames}} {
+		p := newTwoPlaces(t)
+		key, one, two := privacy.NewKey(), privacy.NewKey(), privacy.NewKey()
+		setMark(t, p.dir, key.ID())
+		storedKeys{key: key.Text(), previous: one.Text()}.keep(t, p.other)
+		storedKeys{key: key.Text(), previous: two.Text()}.keep(t, p.dir)
+		out, err := privacyRun(t, p.settings(true, ""), nil, args...)
+		if err != nil || !strings.Contains(out, "(id "+one.ID()+")") || !strings.Contains(out, "(id "+two.ID()+")") {
+			t.Errorf("%q: %v: %s", args, err, out)
+		}
+	}
+}
+
+// TestKeyLostIsInTheHelp: the flag and when it is needed.
+func TestKeyLostIsInTheHelp(t *testing.T) {
+	var out, help strings.Builder
+	if err := privacyCmd(context.Background(), []string{"disable", "--help"}, mustNotRead{t}, &out, &help, envOf(nil)); !errors.Is(err, flag.ErrHelp) {
+		t.Fatal(err)
+	}
+	const line = "privacy disable --confirm-clear-names [--key-lost] [--delete-key]"
+	_, disable, _ := strings.Cut(help.String(), "\ndisable ends the mode")
+	if !strings.Contains(help.String(), line) || !strings.Contains(disable, "  --key-lost              only when the command asks for it: the present key is lost for\n                          good") {
+		t.Error(help.String())
+	}
+	if _, err := privacyRun(t, map[string]string{envStateDir: t.TempDir()}, nil, "disable", "extra"); err == nil || !strings.Contains(err.Error(), line) {
+		t.Errorf("%v", err)
 	}
 }
 
