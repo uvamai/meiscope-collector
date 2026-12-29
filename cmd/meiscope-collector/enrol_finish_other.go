@@ -16,3 +16,7 @@ import (
 func enrolFinish() func(ctx context.Context, cfg platform.Config, saved *identity.Store, dir string, stdout, stderr io.Writer) error {
 	return nil
 }
+
+// enrolReady is what the enrol command checks before it asks for the code. Only the
+// installed build has a service that must be there.
+func enrolReady() func() error { return nil }

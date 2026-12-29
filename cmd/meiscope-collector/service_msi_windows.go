@@ -31,8 +31,13 @@ import (
 const serviceUsage = `
   service prepare      make the folders of the installed collector and restrict its Windows service; safe to repeat
   service run          for Windows only: the service itself
-  service remove-state remove the state, logs and settings of a removed collector; the installer calls it
+  service start | stop | remove-state
+                       for the installer only: remove-state deletes what a removed collector leaves behind
 `
+
+// fromInstaller follows prepare when the installer calls it. The installer keeps no
+// output of a program, so the event log gets the reason of a failure.
+const fromInstaller = "from-installer"
 
 // Files in the folder of the logs. Only the service writes there: it could leave a
 // link in its own folder, which would lead a command of an administrator astray.
@@ -50,13 +55,32 @@ func serviceCmd(args []string, stdout, stderr io.Writer, process func(string) st
 		fmt.Fprint(stderr, usage+serviceUsage)
 		return 2
 	}
-	switch args[0] {
-	case "run":
+	switch command := strings.Join(args, " "); {
+	case command == "run":
 		err = winservice.Run(func(ctx context.Context) (winservice.Job, error) { return startService(ctx, process) })
-	case "prepare":
+	case command == "prepare":
 		err = prepareService(stdout)
-	case "remove-state":
-		err = removeStateCmd(stdout, stderr, process, args[1:])
+	case command == "prepare "+fromInstaller:
+		if err = prepareService(stdout); err != nil {
+			report := winservice.PrepareFailed
+			if errors.As(err, new(settingsRefused)) {
+				report = winservice.PrepareSettings
+			}
+			winservice.NewEventLog().Report(report)
+		}
+	case command == "start":
+		if err = withService(startInstalled); err != nil {
+			winservice.NewEventLog().Report(winservice.StartFailed)
+		}
+	case command == "stop":
+		err = withService(stopInstalled)
+	case args[0] == "remove-state":
+		var s removalSwitches
+		if s, err = parseRemoval(args[1:]); err != nil {
+			fmt.Fprintf(stderr, "meiscope-collector service: %v\n%s", err, usage+serviceUsage)
+			return 2
+		}
+		err = removeStateCmd(stdout, winservice.NewEventLog(), s)
 	default:
 		fmt.Fprint(stderr, usage+serviceUsage)
 		return 2
@@ -204,7 +228,7 @@ func prepareService(stdout io.Writer) error {
 		err = checkSettings(getenv)
 	}
 	if err != nil {
-		return fmt.Errorf("the service is ready, but it will not start with these settings: %w", err)
+		return settingsRefused{fmt.Errorf("the service is ready, but it will not start with these settings: %w", err)}
 	}
 	fmt.Fprintf(stdout, "The service %s is ready. Its folder is %s.\n", winservice.Name, installDir())
 	if q, err := s.Query(); err == nil && q.State != svc.Stopped {
@@ -212,6 +236,11 @@ func prepareService(stdout io.Writer) error {
 	}
 	return nil
 }
+
+// settingsRefused is the error of prepareService when only the settings are wrong.
+type settingsRefused struct{ error }
+
+func (e settingsRefused) Unwrap() error { return e.error }
 
 func prepareFolders(dir string) error {
 	if err := winsec.MakeDir(dir, winsec.ServiceReads); err != nil {
@@ -257,7 +286,7 @@ func checkLogs(root *os.Root) error {
 		if err := winsec.ServiceCanWrite(root, name); err != nil {
 			path := filepath.Join(root.Name(), name)
 			if errors.Is(err, winsec.ErrRefused) {
-				return fmt.Errorf("the file %s is not as the service needs it: others may read or change it (%w). It was not changed. Fix the rights, or move the file away as an administrator; the service makes a new one. Then run this again", path, err)
+				return fmt.Errorf("the file %s is not as the service needs it: others may read or change it, or it is not a file of its own (%w). It was not changed. Fix the rights, or move the file away as an administrator; the service makes a new one. Then run this again", path, err)
 			}
 			return fmt.Errorf("the file %s is not as the service needs it: %w. When the service cannot write to it, it does not start. It was not changed. Close the program that has it open, or move it away as an administrator; the service makes a new one. Then run this again", path, err)
 		}
@@ -272,63 +301,71 @@ func notOurs(err error) error {
 	return err
 }
 
-// removeStateCmd removes the state, logs and settings of a collector that the
-// installer has removed. It runs only when the service is gone. The state goes
-// only with DELETESTATE=1, and never when Windows rollback is switched off.
-// What cannot be removed is named and the removal goes on. args are the
-// KEY=value pairs the installer puts after the command (DELETESTATE=1,
-// DISABLEROLLBACK=1); the process environment is checked before them.
-func removeStateCmd(stdout, stderr io.Writer, getenv func(string) string, args []string) error {
-	passed := map[string]string{}
-	for _, a := range args {
-		if k, v, ok := strings.Cut(a, "="); ok {
-			passed[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
+// removeStateCmd deletes the state, the logs and the settings of a collector that the
+// installer has removed, and their folder when it is then empty. It does so only with
+// DELETESTATE=1, only when the service is gone and never when Windows rollback is
+// switched off. What cannot be deleted is named and the deletion goes on. The outcome
+// goes to the event log too: the installer keeps no output of a program.
+func removeStateCmd(stdout io.Writer, events *winservice.Reporter, s removalSwitches) error {
+	outer := installDir()
+	if !s.deleteState {
+		fmt.Fprintf(stdout, "The settings, the state and the logs stay in %s: DELETESTATE=1 was not given.\n", outer)
+		return nil
 	}
-	lookup := func(name string) string {
-		if v, ok := passed[name]; ok {
-			return v
-		}
-		return getenv(name)
+	left, err := deleteState(outer, s)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(stdout, "There is no folder %s, so there is nothing to delete.\n", outer)
+		return nil
 	}
-	deleteState := strings.TrimSpace(lookup("DELETESTATE")) == "1"
-	rollbackOff := strings.TrimSpace(lookup("DISABLEROLLBACK")) == "1"
-	if err := removeStateDecide(serviceGone, deleteState, rollbackOff); err != nil {
-		return err
-	}
-	root, err := winsec.OpenRoot(installDir(), winsec.ServiceReads)
 	if err != nil {
-		return err
+		left = []string{err.Error()}
 	}
-	defer func() { _ = root.Close() }()
-	report := func(err error) { fmt.Fprintln(stderr, err) }
-	winsec.RemoveRoot(root, logDir, report)
-	winsec.RemoveRoot(root, settings.File, report)
-	if deleteState {
-		winsec.RemoveRoot(root, filepath.Base(identity.DefaultDir()), report)
-		// If Windows rolls the removal back, the service comes back without its
-		// identity: say that a new enrolment is needed.
-		fmt.Fprintln(stdout, "the state was removed; if the removal is rolled back, the collector needs a new enrolment")
+	if len(left) > 0 {
+		events.Report(winservice.StateNotDeleted.With(left))
+		return fmt.Errorf("not everything in %s was deleted: %s", outer, strings.Join(left, "; "))
 	}
-	winsec.RemoveRootSelf(root, report)
+	events.Report(winservice.StateDeleted)
+	fmt.Fprintln(stdout, winservice.StateDeleted.Text)
 	return nil
 }
 
-// serviceGone returns nil when the service of the collector is not there, or
-// why the state must stay.
-func serviceGone() error {
-	m, err := mgr.Connect()
+// deleteState returns what could not be deleted, or why nothing was.
+func deleteState(outer string, s removalSwitches) (left []string, err error) {
+	if err := removeStateDecide(serviceGone, s); err != nil {
+		return nil, err
+	}
+	root, err := winsec.OpenRoot(outer, winsec.ServiceReads)
 	if err != nil {
-		return fmt.Errorf("the service manager of Windows: %w", err)
+		return nil, err
 	}
-	defer func() { _ = m.Disconnect() }()
-	s, err := m.OpenService(winservice.Name)
-	switch {
-	case err == nil:
-		_ = s.Close()
-		return errors.New("the service is still there: the state was not removed")
-	case !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
-		return fmt.Errorf("the service %s: %w", winservice.Name, err)
+	report := func(err error) { left = append(left, err.Error()) }
+	for _, name := range []string{filepath.Base(identity.DefaultDir()), logDir, settings.File} {
+		winsec.RemoveRoot(root, name, report)
 	}
-	return nil
+	_ = root.Close() // or the folder could not go
+	winsec.RemoveEmptyDir(outer, report)
+	return left, nil
+}
+
+// serviceGone returns nil when the service of the collector is not there, or why the
+// state must stay. A service that Windows has marked for deletion is gone: it cannot
+// start again. Such a one stays in the list while a program, like the window with the
+// services, has it open.
+func serviceGone() error {
+	still := errors.New("the service is still there: nothing was deleted")
+	err := withService(func(s *mgr.Service) error {
+		const same = windows.SERVICE_NO_CHANGE
+		err := windows.ChangeServiceConfig(s.Handle, same, same, same, nil, nil, nil, nil, nil, nil, nil) // changes nothing
+		if !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+			return still
+		}
+		if q, err := s.Query(); err != nil || q.State != svc.Stopped {
+			return still
+		}
+		return nil
+	})
+	if errors.Is(err, errNoService) {
+		return nil
+	}
+	return err
 }

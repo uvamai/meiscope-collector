@@ -3,6 +3,7 @@ package winsec
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -581,70 +582,93 @@ func (t treeRemover) Entries() ([]string, error) {
 	return names, nil
 }
 
+// anyKind opens a file as well as a directory. It is the option of NtCreateFile;
+// FILE_FLAG_BACKUP_SEMANTICS is the one of CreateFile, and NtCreateFile refuses it.
+const anyKind = windows.FILE_OPEN_FOR_BACKUP_INTENT
+
 func (t treeRemover) Open(name string) (EntryKind, Remover, error) {
-	f, err := openAt(t.dir, name, windows.FILE_GENERIC_READ|windows.DELETE, windows.FILE_OPEN, windows.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	// A file is only looked at: one that may not be read can still be removed.
+	f, err := openAt(t.dir, name, windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, anyKind, nil)
 	if err != nil {
 		return 0, nil, err
 	}
 	o, err := shapeOf(f)
-	if err != nil {
-		_ = f.Close()
-		return 0, nil, err
-	}
 	switch {
+	case err != nil:
+		_ = f.Close()
+		return 0, nil, fmt.Errorf("%s: %w", f.Name(), err)
 	case o.reparse:
 		_ = f.Close()
 		return EntryLink, nil, nil
-	case o.dir:
-		return EntryDir, treeRemover{dir: f}, nil
-	default:
+	case !o.dir:
 		_ = f.Close()
 		return EntryFile, nil, nil
 	}
+	_ = f.Close()
+	// Again to list it. If it has become something else by now, it is refused.
+	dir, err := openAt(t.dir, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := noLink(dir); err != nil {
+		_ = dir.Close()
+		return 0, nil, err
+	}
+	return EntryDir, treeRemover{dir: dir}, nil
 }
 
 func (t treeRemover) Remove(name string) error {
-	f, err := openAt(t.dir, name, windows.DELETE, windows.FILE_OPEN, windows.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	f, err := openAt(t.dir, name, windows.FILE_READ_ATTRIBUTES|windows.DELETE, windows.FILE_OPEN, anyKind, nil)
 	if err != nil {
 		return err
 	}
-	return errors.Join(remove(f), f.Close())
+	return errors.Join(removeEntry(f), f.Close())
 }
 
 func (t treeRemover) Close() error { return t.dir.Close() }
 
-// RemoveRootSelf removes the directory root itself, but only when it is then
-// empty. It opens the directory above root without following a link and removes
-// the last part of root by handle; a root that holds something is left as it
-// is, with its contents. What cannot be removed is given to report.
-func RemoveRootSelf(root *os.Root, report func(error)) {
-	path := root.Name()
+// removeEntry is remove, also for a file that is marked as read-only. The name is
+// free at once, even when another program still has the file open, so that the
+// directory it was in can go too. The error names the entry.
+func removeEntry(f *os.File) error {
+	err := control(f, func(h windows.Handle) error {
+		how := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
+		return windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&how)), uint32(unsafe.Sizeof(how))) //nolint:gosec // the call needs the address
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return nil
+}
+
+// RemoveEmptyDir removes the directory path itself, but only when it is empty; one
+// that holds something is left as it is, with its contents. No part of the path is
+// followed as a link. Nobody may have the directory open: the caller closes its Root
+// first. What cannot be removed is given to report.
+func RemoveEmptyDir(path string, report func(error)) {
 	above, name, err := openAbove(path)
 	if err != nil {
 		report(err)
 		return
 	}
 	defer func() { _ = above.Close() }()
-	f, err := openAt(above, name, windows.FILE_GENERIC_READ|windows.DELETE, windows.FILE_OPEN, windows.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	f, err := openAt(above, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.DELETE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
 	if err != nil {
-		report(fmt.Errorf("%s: %w", path, err))
+		report(err)
 		return
 	}
 	defer func() { _ = f.Close() }()
-	o, err := shapeOf(f)
-	if err != nil || o.reparse || !o.dir {
-		report(fmt.Errorf("%s: it is not our folder any more (%v)", path, err))
+	if err := noLink(f); err != nil {
+		report(err)
 		return
 	}
-	entries, err := f.ReadDir(1)
-	if err != nil {
+	switch entries, err := f.ReadDir(1); {
+	case err != nil && !errors.Is(err, io.EOF): // io.EOF: it is empty
 		report(fmt.Errorf("%s: %w", path, err))
-		return
-	}
-	if len(entries) > 0 {
-		return // it holds something that is not ours: leave it and its contents
-	}
-	if err := remove(f); err != nil {
-		report(fmt.Errorf("%s: %w", path, err))
+	case len(entries) > 0: // it holds something that is not ours
+	default:
+		if err := removeEntry(f); err != nil {
+			report(err)
+		}
 	}
 }

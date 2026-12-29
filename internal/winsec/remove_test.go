@@ -2,6 +2,7 @@ package winsec
 
 import (
 	"fmt"
+	"io/fs"
 	"sort"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func (f fakeRemover) Entries() ([]string, error) {
 func (f fakeRemover) Open(name string) (EntryKind, Remover, error) {
 	n, ok := f.dir.children[name]
 	if !ok {
-		return 0, nil, fmt.Errorf("%s/%s: not there", f.path, name)
+		return 0, nil, fmt.Errorf("%s/%s: %w", f.path, name, fs.ErrNotExist)
 	}
 	if n.kind == EntryDir {
 		return EntryDir, fakeRemover{dir: n, path: f.path + "/" + name, removed: f.removed}, nil
@@ -143,5 +144,15 @@ func TestRemoveTreeEmptiesADirectoryThroughItsOwnHandle(t *testing.T) {
 	}
 	if _, ok := dir.children["kept"]; !ok {
 		t.Error("an entry beside the directory was removed")
+	}
+}
+
+// TestRemoveTreeAcceptsWhatIsNotThere: a name that is not there needs no removal.
+func TestRemoveTreeAcceptsWhatIsNotThere(t *testing.T) {
+	var removed []string
+	rm := fakeRemover{dir: &fakeNode{kind: EntryDir}, path: "/data", removed: &removed}
+	RemoveTree(rm, "none", func(err error) { t.Errorf("reported %v", err) })
+	if len(removed) > 0 {
+		t.Errorf("removed %v", removed)
 	}
 }

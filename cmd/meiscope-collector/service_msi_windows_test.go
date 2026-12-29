@@ -66,7 +66,8 @@ type installedService struct {
 	*mgr.Service
 	t          *testing.T
 	exe, outer string
-	seen       int // the newest event before the step; -1: not looked yet
+	seen       int  // the newest event before the step; -1: not looked yet
+	deleted    bool // the test has deleted the service itself
 }
 
 func must(t *testing.T, err error) {
@@ -102,7 +103,11 @@ func install(t *testing.T) *installedService {
 		_ = s.ResetRecoveryActions()
 		_, _ = s.Control(svc.Stop)
 		i.waitFor(svc.Stopped, time.Minute)
-		if err := errors.Join(s.Delete(), s.Close(), m.Disconnect(), os.RemoveAll(outer)); err != nil {
+		var deleted error
+		if !i.deleted {
+			deleted = s.Delete()
+		}
+		if err := errors.Join(deleted, s.Close(), m.Disconnect(), os.RemoveAll(outer)); err != nil {
 			t.Error(err)
 		}
 		for end := time.Now().Add(30 * time.Second); os.Remove(exe) != nil; { // its process ends a moment later
@@ -516,6 +521,7 @@ func (i *installedService) badLogs(logs string) {
 		for what, c := range map[string]struct {
 			make func() func()
 			want string
+			runs bool // the service itself can work with it
 		}{
 			"a folder": {
 				make: func() func() {
@@ -546,6 +552,7 @@ func (i *installedService) badLogs(logs string) {
 					return func() { must(t, os.Remove(path)) }
 				},
 				want: "others may read or change it",
+				runs: true,
 			},
 		} {
 			must(t, os.Rename(path, path+".kept"))
@@ -555,7 +562,15 @@ func (i *installedService) badLogs(logs string) {
 				t.Errorf("%s: prepare says %v: %s", what, err, out)
 			}
 			must(t, i.SetRecoveryActionsOnNonCrashFailures(false))
-			i.refused(what, winservice.BadLogFolder)
+			if c.runs { // the installer refuses it, the service writes its log
+				must(t, i.Start())
+				i.waitFor(svc.Running, 30*time.Second)
+				i.healthy()
+				i.stopNow()
+				i.wantEvents(winservice.Started, winservice.NotEnrolled, winservice.Stopped)
+			} else {
+				i.refused(what, winservice.BadLogFolder)
+			}
 			undo()
 			must(t, os.Rename(path+".kept", path))
 		}

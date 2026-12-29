@@ -4,16 +4,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/url"
+	"net/netip"
 	"path/filepath"
-	"strconv"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -26,6 +21,54 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
+
+// enrolReady is what the enrol command of the installed build checks before it asks
+// for the code: the service with which the enrolment takes effect.
+func enrolReady() func() error { return serviceReady }
+
+// serviceReady says why this user could not restart the installed service with a new
+// identity, or nil. It changes nothing.
+func serviceReady() error {
+	return withService(func(s *mgr.Service) error {
+		c, err := s.Config()
+		if err != nil {
+			return err
+		}
+		if err := (winservice.Installed{Type: c.ServiceType, Account: c.ServiceStartName}).CheckAccount(); err != nil {
+			return fmt.Errorf("%w. Repair the installation", err)
+		}
+		if c.StartType == mgr.StartDisabled {
+			return fmt.Errorf("the service %s is disabled, so Windows would not start it: set its start type to automatic first", winservice.Name)
+		}
+		return nil
+	})
+}
+
+// withService runs do with the installed service, open with every right. The error is
+// a didNotRun when the service could not be opened.
+func withService(do func(s *mgr.Service) error) error {
+	m, err := mgr.Connect()
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return didNotRun{notElevated(err)}
+	}
+	if err != nil {
+		return didNotRun{fmt.Errorf("the service manager of Windows: %w", err)}
+	}
+	defer func() { _ = m.Disconnect() }()
+	s, err := m.OpenService(winservice.Name)
+	switch {
+	case errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
+		return didNotRun{fmt.Errorf("%w: the installer makes it. Repair the installation", errNoService)}
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
+		return didNotRun{notElevated(err)}
+	case err != nil:
+		return didNotRun{fmt.Errorf("the service %s: %w", winservice.Name, err)}
+	}
+	defer func() { _ = s.Close() }()
+	return do(s)
+}
+
+var errNoService = errors.New("there is no service " + winservice.Name)
 
 // enrolFinish is the finish of the enrol command in the installed build: it
 // flushes the identity, reports success, restarts the service and waits for it
@@ -42,187 +85,146 @@ func finishEnrol(ctx context.Context, cfg platform.Config, saved *identity.Store
 		fmt.Fprintf(stderr, "warning: the identity could not be written out to the disk (%v); the enrolment worked and the code is used\n", err)
 	}
 	printEnrolled(stdout, saved, dir)
-	svc, err := defaultEnrolService(cfg.HealthAddr)
+	log := filepath.Join(installDir(), logDir, logFile)
+	at, err := healthTarget(cfg.HealthAddr)
 	if err != nil {
-		return enrolNotUp(err, filepath.Join(installDir(), logDir, logFile))
+		return enrolNotUp(didNotRun{err}, log)
 	}
-	if err := restartAndWait(ctx, svc, saved.CollectorID(), clock.System{}); err != nil {
-		return enrolNotUp(err, svc.logFile)
+	if err := restartAndWait(ctx, installedAsService(at, log), saved.CollectorID(), clock.System{}); err != nil {
+		return enrolNotUp(err, log)
 	}
 	fmt.Fprintf(stdout, "the service %s is running and enrolled\n", winservice.Name)
 	return nil
 }
 
-// defaultEnrolService returns the installed collector as a Windows service,
-// wired to the real service manager and the real TCP table.
-func defaultEnrolService(healthAddr string) (enrolService, error) {
-	port, err := healthPort(healthAddr)
-	if err != nil {
-		return enrolService{}, err
-	}
-	c := controller{port: port}
+// installedAsService is the installed collector as a Windows service, wired to the
+// real service manager and the real TCP table. It answers at the address at.
+func installedAsService(at netip.AddrPort, log string) enrolService {
 	return enrolService{
-		restart: c.restart,
-		pid:     c.pid,
-		portPID: c.portPID,
-		status:  c.status,
-		logFile: filepath.Join(installDir(), logDir, logFile),
-	}, nil
+		restart: func(context.Context) error {
+			if err := withService(stopInstalled); err != nil {
+				return didNotRun{err}
+			}
+			return withService(startInstalled)
+		},
+		pid: func() (pid uint32, err error) {
+			err = withService(func(s *mgr.Service) error {
+				q, err := s.Query()
+				pid = q.ProcessId
+				return err
+			})
+			return pid, err
+		},
+		portPID: func() (uint32, error) { return tcpPortOwner(at) },
+		status:  func(ctx context.Context) (string, error) { return readStatus(ctx, at) },
+		logFile: log,
+	}
 }
 
-// healthPort returns the port of the collector's health address.
-func healthPort(addr string) (uint16, error) {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return 0, fmt.Errorf("MEISCOPE_HEALTH_ADDR %q: %w", addr, err)
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return 0, fmt.Errorf("MEISCOPE_HEALTH_ADDR %q: no usable port", addr)
-	}
-	return uint16(n), nil //nolint:gosec // bounded above
-}
+// stateLimit is how long a step of the service may take. It stops within StopLimit.
+const stateLimit = time.Minute
 
-// controller drives the installed service through the real service manager.
-type controller struct{ port uint16 }
-
-// restart stops the service when it runs and starts it again, returning only
-// when Windows says that it runs.
-func (c controller) restart(context.Context) error {
-	m, err := mgr.Connect()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = m.Disconnect() }()
-	s, err := m.OpenService(winservice.Name)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close() }()
-	if q, err := s.Query(); err == nil && q.State != svc.Stopped {
-		if _, err := s.Control(svc.Stop); err != nil {
+// stopInstalled stops the service, if it runs, and returns when it has stopped.
+func stopInstalled(s *mgr.Service) error {
+	asked := false
+	for end := time.Now().Add(stateLimit); ; time.Sleep(50 * time.Millisecond) {
+		q, err := s.Query()
+		if err != nil {
 			return err
 		}
-		for end := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-			if q, err := s.Query(); err != nil {
+		if q.State == svc.Stopped {
+			return nil
+		}
+		// While it starts or already stops, Windows takes no command: wait then.
+		if !asked && q.State == svc.Running {
+			_, err := s.Control(svc.Stop)
+			switch {
+			case err == nil:
+				asked = true
+			case errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE), errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL):
+			default:
 				return err
-			} else if q.State == svc.Stopped {
-				break
-			} else if time.Now().After(end) {
-				return errors.New("the service did not stop")
+			}
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the service did not stop within %v", stateLimit)
+		}
+	}
+}
+
+// startInstalled starts the service, unless it runs, and returns when it has done its
+// own checks and runs. The error is a didNotRun when Windows did not start it at all.
+func startInstalled(s *mgr.Service) error {
+	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+		return didNotRun{err}
+	}
+	for end := time.Now().Add(stateLimit); ; time.Sleep(50 * time.Millisecond) {
+		q, err := s.Query()
+		switch {
+		case err != nil:
+			return err
+		case q.State == svc.Running:
+			return nil
+		case q.State == svc.Stopped:
+			return stoppedWith(q)
+		case time.Now().After(end):
+			return fmt.Errorf("the service did not start within %v", stateLimit)
+		}
+	}
+}
+
+// stoppedWith is the error of a service that ended while it started.
+func stoppedWith(q svc.Status) error {
+	if q.ServiceSpecificExitCode != 0 { // the number of its event
+		for _, e := range winservice.Events() {
+			if e.ID == q.ServiceSpecificExitCode {
+				return fmt.Errorf("the service ended at once: %s", e.Text)
 			}
 		}
 	}
-	if err := s.Start(); err != nil {
-		return err
-	}
-	for end := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-		if q, err := s.Query(); err != nil {
-			return err
-		} else if q.State == svc.Running {
-			return nil
-		} else if time.Now().After(end) {
-			return errors.New("the service did not start")
-		}
-	}
-}
-
-// pid is the process id that the service manager names for the service.
-func (c controller) pid() (uint32, error) {
-	m, err := mgr.Connect()
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = m.Disconnect() }()
-	s, err := m.OpenService(winservice.Name)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = s.Close() }()
-	q, err := s.Query()
-	if err != nil {
-		return 0, err
-	}
-	return q.ProcessId, nil
-}
-
-// portPID is the process id of the process that holds the collector's port.
-func (c controller) portPID() (uint32, error) { return tcpPortOwner(c.port) }
-
-// status reads the collector id that the running service reports.
-func (c controller) status(ctx context.Context) (string, error) {
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(c.port)))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/status", nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := statusClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("/status answered %d", resp.StatusCode)
-	}
-	var st struct {
-		Enrolled    bool   `json:"enrolled"`
-		CollectorID string `json:"collector_id"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		return "", err
-	}
-	if !st.Enrolled {
-		return "", errors.New("the service is not enrolled")
-	}
-	return st.CollectorID, nil
-}
-
-// statusClient calls nothing but the loopback of this machine and takes no
-// proxy, whatever the machine or the settings say.
-var statusClient = &http.Client{
-	Timeout:   2 * time.Second,
-	Transport: &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, nil }},
+	return fmt.Errorf("the service ended at once with the code %d (%d)", q.Win32ExitCode, q.ServiceSpecificExitCode)
 }
 
 // iphlpapi is always loaded from the system's own directory.
 var (
-	iphlpapi            = syscall.NewLazyDLL("iphlpapi.dll")
-	getExtendedTcpTable = iphlpapi.NewProc("GetExtendedTcpTable")
+	iphlpapi            = windows.NewLazySystemDLL("iphlpapi.dll")
+	getExtendedTCPTable = iphlpapi.NewProc("GetExtendedTcpTable")
 )
 
-// The table class and the address family of the extended TCP table whose rows
-// name the owning process.
-const (
-	afInet              = 2
-	tcpTableOwnerPIDAll = 5
-	// A row is six uint32s: state, local address, local port, remote address,
-	// remote port, owning process.
-	tcpRowSize = 24
-)
+// tcpTableOwnerPIDListener asks for the sockets that listen, with their processes.
+const tcpTableOwnerPIDListener = 3
 
-// tcpPortOwner returns the process id that holds the TCP port port. The
-// standard library has no call for it: it asks Windows for the extended TCP
-// table, which names the owning process of every local endpoint.
-func tcpPortOwner(port uint16) (uint32, error) {
-	var size uint32
-	if r, _, _ := getExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, afInet, tcpTableOwnerPIDAll, 0); windows.Errno(r) != windows.ERROR_INSUFFICIENT_BUFFER { //nolint:gosec // the call needs the address
-		return 0, fmt.Errorf("GetExtendedTcpTable: %v", windows.Errno(r))
-	}
-	buf := make([]byte, size)
-	if r, _, _ := getExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, afInet, tcpTableOwnerPIDAll, 0); r != 0 { //nolint:gosec // as above
-		return 0, fmt.Errorf("GetExtendedTcpTable: %v", windows.Errno(r))
-	}
-	n := *(*uint32)(unsafe.Pointer(&buf[0]))
-	for i := uint32(0); i < n; i++ {
-		off := 4 + i*tcpRowSize
-		local := *(*uint32)(unsafe.Pointer(&buf[off+8])) // the local port, in network byte order
-		if hostPort(uint16(local)) == port {
-			return *(*uint32)(unsafe.Pointer(&buf[off+20])), nil // the owning process
+// tcpPortOwner returns the process that answers at the address at. The standard
+// library has no call for it: Windows has a table for each address family.
+func tcpPortOwner(at netip.AddrPort) (uint32, error) {
+	var all []listener
+	for _, family := range []uintptr{windows.AF_INET, windows.AF_INET6} {
+		b, err := tcpTable(family)
+		if family == windows.AF_INET6 && errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
+			continue // this machine has no IPv6
 		}
+		if err != nil {
+			return 0, err
+		}
+		some, err := parseListeners(b, family == windows.AF_INET6)
+		if err != nil {
+			return 0, err
+		}
+		all = append(all, some...)
 	}
-	return 0, errors.New("no process holds the port")
+	return portOwner(all, at)
 }
 
-// hostPort turns the port as the table gives it (network byte order) into the
-// order of this machine.
-func hostPort(v uint16) uint16 { return v<<8 | v>>8 }
+func tcpTable(family uintptr) ([]byte, error) {
+	size := uint32(4096)
+	for {
+		b := make([]byte, size)
+		r, _, _ := getExtendedTCPTable.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&size)), 0, family, tcpTableOwnerPIDListener, 0) //nolint:gosec // the call needs the addresses
+		switch err := windows.Errno(r); {
+		case r == 0:
+			return b, nil
+		case !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || int(size) <= len(b):
+			return nil, fmt.Errorf("GetExtendedTcpTable: %w", err)
+		}
+	}
+}

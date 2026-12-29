@@ -1,5 +1,10 @@
 package winsec
 
+import (
+	"errors"
+	"io/fs"
+)
+
 // EntryKind is what an entry of an open directory is.
 type EntryKind int
 
@@ -33,9 +38,12 @@ type Remover interface {
 // RemoveTree removes name and, when it is a directory, everything in it,
 // through rm. A link is removed as a link and never entered, and a directory
 // is emptied through its own handle. What cannot be removed is given to
-// report, and the removal goes on.
+// report, and the removal goes on. What is not there is no failure.
 func RemoveTree(rm Remover, name string, report func(error)) {
 	kind, sub, err := rm.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	if err != nil {
 		report(err)
 		return

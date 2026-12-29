@@ -132,6 +132,11 @@ func TestEvents(t *testing.T) {
 		{40, Error, []string{"because of an error"}},
 		{41, Error, []string{"cannot listen", "another program uses the port", "MEISCOPE_HEALTH_ADDR"}},
 		{42, Error, []string{"cannot listen", "does not have the address", "MEISCOPE_HEALTH_ADDR"}},
+		{50, Error, []string{"takes back what it changed", "other rights"}},
+		{51, Error, []string{"collector.env", "takes back what it changed", "service prepare"}},
+		{52, Error, []string{"could not start", "The installation stays", "The way back: remove this version without DELETESTATE=1, then install the MSI of the version before"}},
+		{53, Info, []string{"were deleted", "takes back the removal", "a new enrolment"}},
+		{54, Error, []string{"were not deleted completely", "a new enrolment"}},
 	}
 	all := Events()
 	if len(all) != len(want) {
@@ -351,5 +356,19 @@ func TestOpenCrashLog(t *testing.T) {
 	}
 	if got := write("new"); got != "new" {
 		t.Fatalf("%d bytes: not emptied", len(got))
+	}
+}
+
+// TestEventWith: what stays on the disk follows the text, and a long list is cut.
+func TestEventWith(t *testing.T) {
+	if got, want := StateNotDeleted.With([]string{"one", "two"}).Text, StateNotDeleted.Text+"\r\none\r\ntwo"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	long := StateNotDeleted.With(slices.Repeat([]string{"entry"}, 25)).Text
+	if n := strings.Count(long, "entry"); n != 20 || !strings.HasSuffix(long, "\r\nand 5 more") {
+		t.Errorf("%d entries: %q", n, long)
+	}
+	if strings.Contains(StateNotDeleted.Text, "\n") {
+		t.Error("the event itself was changed")
 	}
 }
