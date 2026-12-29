@@ -46,7 +46,7 @@ func TestRecheckChangedModeBlocksUntilRestart(t *testing.T) {
 	f.env[envPrivacyMode] = modeMetadataOnly // the new mode is complete and valid
 	clk.Advance(time.Minute)
 	rt.idle()
-	if rt.status().Blocked == "" {
+	if rt.shown.current().Valid() {
 		t.Fatal("a changed mode did not block the service")
 	}
 	if !strings.Contains(log.String(), "the privacy mode changed") {
@@ -57,7 +57,7 @@ func TestRecheckChangedModeBlocksUntilRestart(t *testing.T) {
 		clk.Advance(time.Minute)
 		rt.idle()
 	}
-	if rt.status().Blocked == "" {
+	if rt.shown.current().Valid() {
 		t.Error("the mode-changed block lifted without a restart")
 	}
 }
@@ -72,7 +72,7 @@ func TestRecheckRunsOnAnEarlyTick(t *testing.T) {
 	}
 	clk.Advance(time.Minute - time.Second) // the second tick is one second early
 	rt.idle()
-	if rt.status().Blocked == "" {
+	if rt.shown.current().Valid() {
 		t.Fatalf("the early tick skipped the check; log: %s", log.String())
 	}
 }
