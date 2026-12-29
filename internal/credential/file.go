@@ -165,10 +165,7 @@ func (f FileSource) Refs() ([]string, error) {
 // LockFile is the lock under which the credential file beside it is changed.
 const LockFile = statedir.CredentialsLock
 
-const (
-	lockWait = statedir.LockWait
-	maxFile  = statedir.MaxSetup
-)
+const maxFile = statedir.MaxSetup
 
 // openBeside opens the directory path is in and returns it with the name path
 // has there.
@@ -319,7 +316,7 @@ func (f FileSource) WithLock(ctx context.Context, create bool, do func(*Locked) 
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	lock, err := d.Lock(ctx, LockFile, statedir.Exclusive, lockWait)
+	lock, err := d.Lock(ctx, LockFile, statedir.Exclusive, statedir.LockWait)
 	if err != nil {
 		return fmt.Errorf("%w; nothing was changed", err)
 	}

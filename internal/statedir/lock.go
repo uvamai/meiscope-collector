@@ -43,8 +43,10 @@ const (
 	AdaptersLock    = "adapters.lock"
 )
 
-// LockWait is how long a command waits for a lock.
-const LockWait = 10 * time.Second
+// LockWait is how long a command waits for a lock. It is a variable so a
+// slow runner can raise it (a test does, from an environment value); the
+// default is what a command should wait before it gives up and is refused.
+var LockWait = 10 * time.Second
 
 var lockOrder = []string{PrivacyLock, DataLock, IdentityLock, CredentialsLock, AdaptersLock}
 

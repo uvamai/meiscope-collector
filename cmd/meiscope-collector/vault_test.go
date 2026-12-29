@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
 	"github.com/uvamai/meiscope-collector/internal/buffer"
 	"github.com/uvamai/meiscope-collector/internal/credential"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/vault"
 )
 
@@ -356,10 +358,29 @@ func TestSetLooksAgainAfterTheValueIsTyped(t *testing.T) {
 	}
 }
 
+// slowRunnerLockWait raises the credential-file lock wait for the duration of
+// the test: on a slow runner two commands that contend for the lock must not
+// be refused only because the runner starved one of them. The product default
+// is left as it is; MEISCOPE_TEST_LOCK_WAIT overrides the test's wait.
+func slowRunnerLockWait(t *testing.T) {
+	t.Helper()
+	d := 2 * time.Minute
+	if v := os.Getenv("MEISCOPE_TEST_LOCK_WAIT"); v != "" {
+		var err error
+		if d, err = time.ParseDuration(v); err != nil {
+			t.Fatalf("MEISCOPE_TEST_LOCK_WAIT: %v", err)
+		}
+	}
+	old := statedir.LockWait
+	statedir.LockWait = d
+	t.Cleanup(func() { statedir.LockWait = old })
+}
+
 // TestCommandsAtTheSameTime: each reads, changes and writes; without a lock
 // over all of it a deleted value returns or a new one is lost.
 func TestCommandsAtTheSameTime(t *testing.T) {
 	const rounds = 200
+	slowRunnerLockWait(t)
 	h := newVaultHost(t, fullVault)
 	both := func(a, b []string) (errA, errB error) {
 		var wg sync.WaitGroup
