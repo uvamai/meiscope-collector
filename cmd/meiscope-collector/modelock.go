@@ -121,6 +121,8 @@ func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
 	rt.shown.set(p) // before anything can be logged that was collected
 	rt.mu.Lock()
 	rt.policy, rt.policyErr = p, err
+	rt.startPolicy, rt.startErr = p, err
+	rt.rechecking = false
 	rt.mu.Unlock()
 	switch {
 	case err != nil:
@@ -134,6 +136,11 @@ func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
 // blockedByModeMessage is logged when the mode does not allow the service to
 // collect.
 const blockedByModeMessage = "nothing is scanned or polled; the certificate is still renewed and scopes are still fetched; restart the service when the cause is removed"
+
+// modeResumedMessage is logged when the one-minute re-check finds the
+// credential files right again after it had blocked the service. The line has
+// no path and no key.
+const modeResumedMessage = "the credential files are right again: scanning and polling resume"
 
 // mayCollect reports whether the service has a mode to collect in.
 func (rt *enrolledRuntime) mayCollect() bool { return rt.currentMode().Valid() }

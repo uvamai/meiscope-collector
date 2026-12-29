@@ -222,6 +222,15 @@ type enrolledRuntime struct {
 	mode         *statedir.Lock // nothing is scanned or polled without it (waitForMode)
 	policy       privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
 	policyErr    error          // why there is none
+	// The mode that loadMode accepted at the start, and why it did not. The
+	// one-minute re-check of the credential file (checkCredentialFile) may take
+	// the mode away and may give back only this one; a service that started
+	// blocked (startErr != nil) stays blocked until it is restarted.
+	startPolicy privacy.Policy
+	startErr    error
+	// rechecking is set while the re-check has blocked the service, so that it
+	// looks again every minute until both files are right again.
+	rechecking bool
 	denyErr      error          // why the internal deny line cannot be read: every scan is refused
 	allowErr     error          // why the internal allow line cannot be read: no private address is scanned
 	allowMissing bool           // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
@@ -628,7 +637,10 @@ func (rt *enrolledRuntime) watchCredentialFile(getenv func(string) string) {
 
 // checkCredentialFile re-reads the credential files once a minute. On a
 // change of the bytes or when a file becomes unreadable it logs one line and
-// runs the key checks again, which decide whether the service may go on.
+// runs the key checks again, which decide whether the service may go on. A
+// service that started blocked stays blocked: the re-check never lifts that.
+// While a re-check has blocked the service it looks again every minute, so
+// that it resumes once both files are right again.
 func (rt *enrolledRuntime) checkCredentialFile() {
 	if len(rt.credPaths) == 0 {
 		return
@@ -646,18 +658,59 @@ func (rt *enrolledRuntime) checkCredentialFile() {
 			changed = true
 		}
 	}
-	if !changed {
+	rt.mu.Lock()
+	startErr, rechecking := rt.startErr, rt.rechecking
+	rt.mu.Unlock()
+	if startErr != nil {
+		// A service that starts blocked stays blocked until it is restarted: a
+		// file that is gone, or a key seen meanwhile, never lifts the block.
 		return
 	}
-	rt.log.Warn(credentialChangedMessage)
+	if !changed && !rechecking {
+		return
+	}
 	if rt.readMode == nil {
 		return
 	}
+	if changed {
+		rt.log.Warn(credentialChangedMessage)
+	}
+	rt.recheckMode()
+}
+
+// errModeChanged is the error of a re-check that found a privacy mode other
+// than the one the service started with. A change of the mode needs a restart.
+var errModeChanged = plain("the privacy mode changed since the service started; restart the service to collect in the new mode")
+
+// recheckMode reads the mode again after a change of the credential file, or
+// once a minute while an earlier re-check has blocked the service. It may take
+// the mode away and may give back only the mode that loadMode accepted at the
+// start, never another.
+func (rt *enrolledRuntime) recheckMode() {
 	p, err := rt.readMode(context.Background())
 	rt.shown.set(p)
 	rt.mu.Lock()
-	rt.policy, rt.policyErr = p, err
+	startPolicy := rt.startPolicy
+	wasBlocked := rt.policyErr != nil
+	switch {
+	case err != nil:
+		rt.policy, rt.policyErr = privacy.Policy{}, err
+	case p.Epoch() != startPolicy.Epoch() || p.KeyID() != startPolicy.KeyID():
+		rt.policy, rt.policyErr = privacy.Policy{}, errModeChanged
+	default:
+		rt.policy, rt.policyErr = p, nil
+	}
+	rt.rechecking = rt.policyErr != nil
+	policyErr := rt.policyErr
 	rt.mu.Unlock()
+
+	// The stop is named with its reason, the resume without a path or a key.
+	switch {
+	case policyErr != nil && !wasBlocked:
+		rt.log.ErrorContext(context.Background(), blockedByModeMessage, "error", policyErr)
+	case policyErr == nil && wasBlocked:
+		rt.log.InfoContext(context.Background(), modeResumedMessage)
+	}
 }
 
 // idle is called every idle interval by serve.
@@ -810,7 +863,9 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		st.InternalAllow = internalAllowMissing
 	}
 	st.Privacy = statusOf(rt.policy)
-	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}
+	// CT polling starts only once the mode is loaded (run), so a service that
+	// is blocked must not say that CT is enabled.
+	st.CT = ctPollState{Enabled: rt.ctPoll != nil && rt.policy.Valid(), LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}
 	if rt.ctPoll != nil {
 		st.CT.Interval = rt.ctEvery.String()
 	}
