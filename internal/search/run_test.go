@@ -167,9 +167,11 @@ func TestRunExpiry(t *testing.T) {
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
-		Probe:        func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome { return ProbeOutcome{Outcome: submit.OutcomeRefused} },
-		Emit:         sink.emit,
-		NotAfter:     clk.Now().Add(time.Hour), // not yet
+		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+			return ProbeOutcome{Outcome: submit.OutcomeRefused}
+		},
+		Emit:     sink.emit,
+		NotAfter: clk.Now().Add(time.Hour), // not yet
 	}, fixedSecret(), addrs, []int{443})
 	// Advance the clock past the order's end before the run.
 	clk.Advance(2 * time.Hour)
@@ -228,9 +230,11 @@ func TestRunLogTotalsOnly(t *testing.T) {
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
-		Probe:        func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome { return ProbeOutcome{Outcome: submit.OutcomeRefused} },
-		Emit:         sink.emit,
-		Logger:       log,
+		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+			return ProbeOutcome{Outcome: submit.OutcomeRefused}
+		},
+		Emit:   sink.emit,
+		Logger: log,
 	}, fixedSecret(), addrs, []int{443})
 	if _, _, err := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true}); err != nil {
 		t.Fatal(err)

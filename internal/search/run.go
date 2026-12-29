@@ -65,14 +65,14 @@ func (p ProbeOutcome) answered() bool {
 // Options configure a search run. Probe and Emit are hooks the tests replace
 // with a fake dialer; no real network and no sleep over 50 ms is needed.
 type Options struct {
-	Clock         clock.Clock
-	Pacing        *runner.SharedPacer
-	Policy        scope.ScanPolicy // the search's own limits (1/s, burst 1, 5 s)
-	MaxPerSecond  int              // the total rate, 1..10
-	Probe         func(ctx context.Context, addr netip.Addr, port int) ProbeOutcome
-	Emit          func(submit.Observation) error
-	Logger        *slog.Logger // nil: no log; the log holds totals only
-	NotAfter      time.Time    // the order's own end time
+	Clock            clock.Clock
+	Pacing           *runner.SharedPacer
+	Policy           scope.ScanPolicy // the search's own limits (1/s, burst 1, 5 s)
+	MaxPerSecond     int              // the total rate, 1..10
+	Probe            func(ctx context.Context, addr netip.Addr, port int) ProbeOutcome
+	Emit             func(submit.Observation) error
+	Logger           *slog.Logger // nil: no log; the log holds totals only
+	NotAfter         time.Time    // the order's own end time
 	HealthCandidates []netip.Addr // known servers to seed the health check, at most 50
 
 	// SkipAddrs and SkipPorts are addresses and ports taken out of the order;
