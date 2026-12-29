@@ -126,9 +126,7 @@ func (p *pacer) wait(ctx context.Context, a netip.Addr) error {
 	if err := p.check(); err != nil {
 		return err
 	}
-	d, booked := p.reserve(a)
-	td, tBooked := p.reserveTotal()
-	d = max(d, td)
+	d, booked, tBooked := p.reserveBoth(a)
 	if err := p.shared.clk.Sleep(ctx, d); err != nil {
 		p.release(a, booked)
 		p.releaseTotal(tBooked)
@@ -152,10 +150,14 @@ func (p *pacer) check() error {
 	return nil
 }
 
-// reserve books the next start in a's network and returns how long to wait
-// for it (GCRA: at most Burst starts at once, then one per interval), and
-// the booking, for release.
-func (p *pacer) reserve(a netip.Addr) (time.Duration, booking) {
+// reserveBoth books the next start in a's network and in the collector-wide
+// total rate, in one critical section, and returns how long to wait and both
+// bookings, for release. One section, and the network slot pushed out to the
+// total gate's time, keep two starts in one network at least the network's
+// interval apart: booked separately, a start the total gate delays could fall
+// inside the gap before its neighbour (seen as 0.5 to 0.9 s gaps on slow CI
+// runners).
+func (p *pacer) reserveBoth(a netip.Addr) (time.Duration, booking, booking) {
 	k := NetworkOf(a)
 	p.mu.Lock()
 	shift := p.failures[k]
@@ -174,23 +176,22 @@ func (p *pacer) reserve(a netip.Addr) (time.Duration, booking) {
 		st.tat = now
 	}
 	st.tat = st.tat.Add(iv)
-	wait := st.tat.Sub(now) - time.Duration(p.policy.Burst)*iv
-	return max(wait, 0), booking{tat: st.tat, iv: iv}
-}
+	wait := max(st.tat.Sub(now)-time.Duration(p.policy.Burst)*iv, 0)
 
-// reserveTotal books the next start in the collector-wide total rate and
-// returns how long to wait for it and the booking, for release.
-func (p *pacer) reserveTotal() (time.Duration, booking) {
-	p.shared.mu.Lock()
-	defer p.shared.mu.Unlock()
-	iv := time.Duration(float64(time.Second) / p.totalRate)
-	now := p.shared.clk.Now()
+	tiv := time.Duration(float64(time.Second) / p.totalRate)
 	if p.shared.total.Before(now) {
 		p.shared.total = now
 	}
-	p.shared.total = p.shared.total.Add(iv)
-	wait := p.shared.total.Sub(now) - time.Duration(totalBurst)*iv
-	return max(wait, 0), booking{tat: p.shared.total, iv: iv}
+	p.shared.total = p.shared.total.Add(tiv)
+	twait := max(p.shared.total.Sub(now)-time.Duration(totalBurst)*tiv, 0)
+
+	if twait > wait {
+		// The total gate delays this start: move the network slot to the
+		// real start, so the next slot in the network keeps its distance.
+		st.tat = st.tat.Add(twait - wait)
+		wait = twait
+	}
+	return wait, booking{tat: st.tat, iv: iv}, booking{tat: p.shared.total, iv: tiv}
 }
 
 // booking is one reservation: the arrival time it set and its interval.

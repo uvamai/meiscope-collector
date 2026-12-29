@@ -145,12 +145,35 @@ func TestPacerReleaseNeverOverbooks(t *testing.T) {
 	pc := newPacer(clk, scope.ScanPolicy{RatePer24: 1, Burst: 1}, func() bool { return false })
 	a := netip.MustParseAddr("10.10.10.11")
 
-	pc.reserve(a)         // starts at t0
-	_, b := pc.reserve(a) // t0+1s, cancelled below
-	w, _ := pc.reserve(a) // t0+2s, still booked
+	pc.reserveBoth(a)            // starts at t0
+	_, b, _ := pc.reserveBoth(a) // t0+1s, cancelled below
+	w, _, _ := pc.reserveBoth(a) // t0+2s, still booked
 	pc.release(a, b)
-	next, _ := pc.reserve(a)
+	next, _, _ := pc.reserveBoth(a)
 	if w != 2*time.Second || next != 3*time.Second {
 		t.Fatalf("waits %v then %v, want 2s then 3s (no shared slot)", w, next)
+	}
+}
+
+// A start the total gate delays must not fall inside the network interval of
+// its neighbour: the network slot moves to the real start. Before the repair,
+// bookings paired across workers could give two starts in one /24 only 0.5 to
+// 0.9 s apart on a slow runner.
+func TestTotalGateKeepsNetworkSpacing(t *testing.T) {
+	clk := &startClock{t0: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}
+	pc := newPacer(clk, scope.ScanPolicy{RatePer24: 1, Burst: 1}, func() bool { return false })
+	a := netip.MustParseAddr("10.10.10.11")
+	// Other networks' scans hold the total gate for 900 ms (10/s, 8 bookings
+	// past the burst).
+	for range 9 {
+		pc.reserveBoth(netip.MustParseAddr("10.20.30.40"))
+	}
+	first, _, _ := pc.reserveBoth(a)  // the burst start, delayed by the total gate
+	second, _, _ := pc.reserveBoth(a) // the next in the same /24
+	if first != 900*time.Millisecond {
+		t.Fatalf("first start at %v, want 900ms (the total gate)", first)
+	}
+	if gap := second - first; gap < time.Second {
+		t.Fatalf("starts %v and %v are %v apart, want >= 1s", first, second, gap)
 	}
 }
