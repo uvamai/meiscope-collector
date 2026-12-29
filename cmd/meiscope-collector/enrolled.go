@@ -395,7 +395,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	return rt, nil
 }
 
-// run calls the core until ctx ends or the certificate expires: renewal,
+// run calls the core until ctx ends or the certificate expires while it runs: renewal,
 // scope refresh and CT polling, each in its own goroutine. It returns when
 // all of them have stopped. Without the lock of the state directory only the
 // renewal runs, and without a mode only that and the scope refresh. After an expiry nothing calls the core again.
@@ -408,9 +408,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 		"certificate_not_after", rt.store.NotAfter(), "renew_at", rt.store.RenewAt(),
 		"scope_refresh", rt.refresh.String(), "ct_interval", ctInterval)
 	rt.renewer.Settle(ctx) // before anything calls the core
-	if !rt.clk.Now().Before(rt.store.NotAfter()) {
-		_, _ = rt.renewer.Step(ctx) // logs and records the expiry; calls nothing
-		rt.expire()
+	if !rt.outlastWrongClock(ctx) {
 		return
 	}
 	coreCtx, stop := context.WithCancel(ctx)
@@ -434,13 +432,46 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	wg.Wait()
 }
 
+// certificateExpired is why nothing runs, in the log and in GET /status.
+const certificateExpired = "the collector certificate expired"
+
+// expiredLook is how often a collector looks at the clock again whose certificate
+// has ended at the start.
+const expiredLook = time.Minute
+
+// outlastWrongClock returns when the certificate has not ended by the clock, or
+// false when ctx ends first. A host can start with a wrong clock and get the right
+// one from its time server later. Until then nothing calls the core. A certificate
+// that has really ended is waited for until somebody stops the collector.
+func (rt *enrolledRuntime) outlastWrongClock(ctx context.Context) bool {
+	valid := func() bool { return rt.clk.Now().Before(rt.store.NotAfter()) }
+	if valid() {
+		return true
+	}
+	_, _ = rt.renewer.Step(ctx) // logs and records the expiry; calls nothing
+	rt.setExpired(true)
+	for !valid() {
+		if rt.clk.Sleep(ctx, expiredLook) != nil {
+			return false
+		}
+		rt.renewer.Settle(ctx) // a saved renewal that could not be read before
+	}
+	rt.setExpired(false)
+	rt.log.InfoContext(ctx, "by the clock of this host the collector certificate has not ended any more: going on", "certificate_not_after", rt.store.NotAfter())
+	return true
+}
+
+func (rt *enrolledRuntime) setExpired(yes bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.expired = yes
+}
+
 // expire stops everything that would call the core with a dead certificate.
 func (rt *enrolledRuntime) expire() {
-	rt.mu.Lock()
-	rt.expired = true
-	rt.mu.Unlock()
-	rt.scopes.Stop("the collector certificate expired")
-	rt.sched.stopAll("the collector certificate expired")
+	rt.setExpired(true)
+	rt.scopes.Stop(certificateExpired)
+	rt.sched.stopAll(certificateExpired)
 }
 
 func (rt *enrolledRuntime) isExpired() bool {
@@ -695,6 +726,12 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.expired { // also while the clock is looked at again (outlastWrongClock)
+		st.Scopes.Stopped = certificateExpired
+		if st.Probing.State == "active" {
+			st.Probing.State = "stopped"
+		}
+	}
 	if state == "refused" {
 		st.Certificate.RefusedSince = refusedSince
 		if st.Probing.State == "active" {

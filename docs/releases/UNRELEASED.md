@@ -45,7 +45,8 @@ This file is renamed to the version at its release.
 - The service looks at least once an hour whether its certificate must be renewed.
   A corrected clock or a host that stood still no longer makes a renewal late. A
   clock that is past the end of the certificate for less than an hour, while the
-  service is running, no longer stops the collector.
+  service is running, no longer stops the collector. A service that starts with
+  such a clock calls nothing and goes on by itself when the clock is corrected.
 - `enrol` has the new option `--core-url`, which can take the place of the setting
   `MEISCOPE_CORE_URL`. When both name different cores, `enrol` stops before the
   code is used.

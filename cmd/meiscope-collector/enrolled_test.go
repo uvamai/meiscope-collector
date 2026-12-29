@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,18 +335,79 @@ func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 	}
 }
 
-func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
-	clk := clock.NewFake(time.Now().Truncate(time.Second))
-	f := newEnrolledFixture(t, clk, time.Hour)
+// wrongClock is ahead of the time that its sleeps count, as the clock of a host
+// that has not asked its time server yet.
+type wrongClock struct {
+	*clock.Manual
+	ahead atomic.Int64
+}
+
+func (c *wrongClock) Now() time.Time { return c.Manual.Now().Add(time.Duration(c.ahead.Load())) }
+
+// expiredAtStart starts a runtime whose certificate has ended by the clock. It
+// returns when the runtime waits for its next look.
+func expiredAtStart(t *testing.T) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, end func()) {
+	t.Helper()
+	clk = &wrongClock{Manual: clock.NewManual(time.Now().Truncate(time.Second))}
+	f = newEnrolledFixture(t, clk, 30*24*time.Hour)
 	f.env[envCTInterval] = "1h"
-	rt := f.runtime(t, platform.Config{})
-	clk.Advance(2 * time.Hour)
-	before := f.core.TotalRequests()
-	rt.run(context.Background()) // returns at once
-	if f.core.TotalRequests() != before || rt.status().Certificate.State != "expired" {
-		t.Fatalf("calls %d -> %d, status %+v", before, f.core.TotalRequests(), rt.status().Certificate)
+	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
+	rt = f.runtime(t, platform.Config{})
+	clk.ahead.Store(int64(365 * 24 * time.Hour))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); rt.run(ctx) }()
+	waitSleepers(t, clk.Manual, 1)
+	return f, clk, rt, func() {
+		t.Helper()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the runtime did not stop")
+		}
 	}
-	if b := rt.status().Blocked; b != "" {
-		t.Errorf("blocked %q: the certificate is the reason, not a lock", b)
+}
+
+func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
+	f, clk, rt, end := expiredAtStart(t)
+	defer end()
+	before := f.core.TotalRequests()
+	for range 5 {
+		clk.Advance(expiredLook)
+		waitSleepers(t, clk.Manual, 1)
+	}
+	st := rt.status()
+	if f.core.TotalRequests() != before || st.Certificate.State != "expired" || !st.Certificate.Renewal.Expired {
+		t.Fatalf("calls %d -> %d, status %+v", before, f.core.TotalRequests(), st.Certificate)
+	}
+	if st.Scopes.Stopped == "" || st.Probing.State != "stopped" {
+		t.Errorf("scopes %+v, probing %+v", st.Scopes, st.Probing)
+	}
+	if st.Blocked != "" {
+		t.Errorf("blocked %q: the certificate is the reason, not a lock", st.Blocked)
+	}
+}
+
+// A machine can start with a wrong clock and get the right one from its time
+// server a moment later. The collector then goes on by itself.
+func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
+	f, clk, rt, end := expiredAtStart(t)
+	defer end()
+	before := f.core.TotalRequests()
+	clk.ahead.Store(0)
+	if n := f.core.TotalRequests(); n != before {
+		t.Fatalf("%d calls before it looked again", n-before)
+	}
+	clk.Advance(expiredLook)
+	waitSleepers(t, clk.Manual, 2) // the renewal and the scopes
+	for deadline := time.Now().Add(30 * time.Second); rt.scopes.Status().Count == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("it does not go on: %+v", rt.status())
+		}
+	}
+	st := rt.status()
+	if st.Certificate.State != "valid" || st.Certificate.Renewal.Expired || rt.isExpired() || st.Scopes.Stopped != "" || rt.sched.isStopped() {
+		t.Fatalf("status %+v", st)
 	}
 }
