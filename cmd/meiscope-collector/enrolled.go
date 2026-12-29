@@ -376,9 +376,6 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
 	rt.scopes.ErrorText = rt.renewer.ErrorText
-	// loadStop reads the own mode (through the mode closure above) to tell a
-	// hashing collector from a clear one, so it runs once rt is set.
-	dm.loadStop()
 	// The probe schedule runs exactly the scopes the set holds now and
 	// verifies each again against the pinned keys, read on every tick (a
 	// renewal may rotate them). Nothing runs once the collector certificate

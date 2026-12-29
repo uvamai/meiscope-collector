@@ -125,6 +125,10 @@ func (rt *enrolledRuntime) loadMode(ctx context.Context) bool {
 	rt.rechecking = false
 	rt.modeLoaded = true
 	rt.mu.Unlock()
+	// The stop file is read only now, after the mode: a hashing collector (its
+	// key is known here) removes a stale stop instead of being blocked by it
+	// for good. The command paths (adapter run, ct-poll) do the same order.
+	rt.dm.loadStop()
 	switch {
 	case err != nil:
 		rt.log.ErrorContext(ctx, blockedByModeMessage, "error", err)
