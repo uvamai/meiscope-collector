@@ -107,7 +107,6 @@ type Options struct {
 // schedule; a search order is still refused at verification.
 type Runner struct {
 	o          Options
-	secret     [32]byte
 	ports      []int
 	totalRate  float64
 	attemptSeq []attempt // the flattened (port, address) order
@@ -133,7 +132,7 @@ func NewRunner(o Options, secret [32]byte, addrs []netip.Addr, ports []int) *Run
 			seq = append(seq, attempt{port: port, addr: a})
 		}
 	}
-	return &Runner{o: o, secret: secret, ports: ports, totalRate: float64(o.MaxPerSecond), attemptSeq: seq}
+	return &Runner{o: o, ports: ports, totalRate: float64(o.MaxPerSecond), attemptSeq: seq}
 }
 
 // Report summarises one run of a search.
