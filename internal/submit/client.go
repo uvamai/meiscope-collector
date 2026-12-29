@@ -48,6 +48,27 @@ type Gate interface {
 	Check(obs []Observation) error
 }
 
+// HeaderDataMode is the header in which the collector and the core tell each
+// other the data mode: the collector sends its own, the core its answer.
+const HeaderDataMode = "Meiscope-Data-Mode"
+
+// The values of HeaderDataMode. An empty value with the header present counts
+// as DataModeUnknown, never as missing.
+const (
+	DataModeFull         = "full"
+	DataModeMetadataOnly = "metadata_only"
+	DataModeUnknown      = "unknown"
+)
+
+// DataModeAnswer is what the core answered with the header: the HTTP status,
+// the header value, and whether the header was present at all. A present header
+// counts with every status; only its absence is judged by the status.
+type DataModeAnswer struct {
+	Status  int
+	Value   string
+	Present bool
+}
+
 // Client submits observation batches.
 type Client struct {
 	base      *url.URL
@@ -59,6 +80,14 @@ type Client struct {
 	maxWire   int
 	userAgent string
 	log       *slog.Logger
+
+	// sendMode is the collector's own data mode, sent in HeaderDataMode on
+	// every request. It returns "" while the mode is not known, and nothing is
+	// sent then.
+	sendMode func() string
+	// modeAnswer is called for every answer, with the header of the core, if
+	// any. It is not called for a network error, which has no answer.
+	modeAnswer func(DataModeAnswer)
 
 	mu      sync.Mutex
 	unknown map[string]bool // unknown rejection codes already logged, at most maxUnknownCodes and otherUnknownCodes
@@ -88,6 +117,16 @@ func WithLogger(l *slog.Logger) Option { return func(cl *Client) { cl.log = l } 
 
 // WithUserAgent sets the User-Agent header.
 func WithUserAgent(ua string) Option { return func(cl *Client) { cl.userAgent = ua } }
+
+// WithDataMode sets the collector's own data mode, sent in HeaderDataMode. An
+// empty answer sends no header.
+func WithDataMode(mode func() string) Option { return func(cl *Client) { cl.sendMode = mode } }
+
+// WithDataModeAnswer reports the header of every answer of the core, with its
+// status. It is not called for a network error.
+func WithDataModeAnswer(fn func(DataModeAnswer)) Option {
+	return func(cl *Client) { cl.modeAnswer = fn }
+}
 
 // New returns a client for the core at base (an absolute URL). hc carries the
 // collector's mTLS identity once enrolment exists. gate is asked about every
@@ -347,7 +386,20 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, want 
 		if c.userAgent != "" {
 			req.Header.Set("User-Agent", c.userAgent)
 		}
+		if c.sendMode != nil {
+			if m := c.sendMode(); m != "" {
+				req.Header.Set(HeaderDataMode, m)
+			}
+		}
 		resp, err := c.hc.Do(req)
+		if err == nil && c.modeAnswer != nil {
+			values, present := resp.Header[HeaderDataMode]
+			value := ""
+			if len(values) > 0 {
+				value = values[0]
+			}
+			c.modeAnswer(DataModeAnswer{Status: resp.StatusCode, Value: value, Present: present})
+		}
 		var hdr http.Header
 		switch {
 		case err != nil:
