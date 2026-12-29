@@ -108,10 +108,15 @@ type enrolDeps struct {
 	caBundle func() []byte
 	// refuseTokenArg refuses --token.
 	refuseTokenArg bool
+	// finish, when set, is called after the identity is saved, its locks are
+	// given back and the token file is wiped; it reports success and makes
+	// the enrolment take effect. The installed build restarts the Windows
+	// service and waits for it; other builds print how to start it.
+	finish func(ctx context.Context, cfg platform.Config, saved *identity.Store, dir string, stdout, stderr io.Writer) error
 }
 
 func defaultEnrolDeps() enrolDeps {
-	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM, refuseTokenArg: installed}
+	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM, refuseTokenArg: installed, finish: enrolFinish()}
 }
 
 func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps enrolDeps) error {
@@ -229,12 +234,20 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 			fmt.Fprintf(stderr, "warning: could not wipe the token file %s (%v); the code is used, but delete the file\n", tf.path, werr)
 		}
 	}
-	fmt.Fprintf(stdout, "enrolled as collector %s\ncertificate valid until %s (renewed automatically from %s)\nidentity kept in %s\n",
-		s.CollectorID(), s.NotAfter().UTC().Format(time.RFC3339), s.RenewAt().UTC().Format(time.RFC3339), dir)
+	if deps.finish != nil {
+		return deps.finish(ctx, cfg, s, dir, stdout, stderr)
+	}
+	printEnrolled(stdout, s, dir)
 	// A collector that was started before it was enrolled reads the identity
 	// only when it starts.
 	fmt.Fprintf(stdout, "start the collector, or restart it if it is already running: %s\n", advice.Restart(runtime.GOOS))
 	return nil
+}
+
+// printEnrolled reports the new identity to the reader.
+func printEnrolled(stdout io.Writer, s *identity.Store, dir string) {
+	fmt.Fprintf(stdout, "enrolled as collector %s\ncertificate valid until %s (renewed automatically from %s)\nidentity kept in %s\n",
+		s.CollectorID(), s.NotAfter().UTC().Format(time.RFC3339), s.RenewAt().UTC().Format(time.RFC3339), dir)
 }
 
 // enrolConfig is platform.LoadConfig with the core of --core-url, if it is given.
@@ -272,7 +285,7 @@ func notEnrolled(dir string) error {
 		return err
 	}
 	if s, lerr := identity.Load(dir); lerr == nil {
-		return fmt.Errorf("already enrolled as collector %s in %s; to enrol again, stop the collector and move that directory away", s.CollectorID(), dir)
+		return fmt.Errorf("already enrolled as collector %s in %s; %s", s.CollectorID(), dir, advice.Restart(runtime.GOOS))
 	}
 	return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 }
