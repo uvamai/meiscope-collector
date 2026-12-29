@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Windows installer of the Meiscope collector, made with WiX Toolset v7,
+  core only (no extension). The program inside is built with -tags msi.
+
+  What the installer does:
+    - puts only the program, the licence files and the CA bundle copy into
+      C:\Program Files\Meiscope Collector\ (a fixed place only administrators
+      can write; another folder is refused);
+    - installs the service: own process, account NT SERVICE\MeiscopeCollector,
+      automatic (delayed) start, quoted path;
+    - registers the event log source MeiscopeCollector (the program does not);
+    - runs "service prepare" once as a deferred action to make and check the
+      folders and harden the service (repair does the same, shows no window);
+    - starts the service;
+    - on a real removal, runs "service remove-state" from a copy of the program
+      kept in the binary table, as the last action, after the service and the
+      installed files are gone.
+
+  A failed service start does not undo an update; the message of the start
+  action says so. Roll-back removes what this run made, never the state folder.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Meiscope Collector"
+    Manufacturer="UVAMAI"
+    Version="$(var.Version)"
+    UpgradeCode="B7E4D2A1-5C3F-4A9E-8D6B-2F1A3C4E5B6D"
+    Scope="perMachine"
+    Language="1033"
+    InstallerVersion="500"
+    Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of the Meiscope collector is already installed. Remove it first, or install the newer MSI." />
+
+    <!-- Windows older than Server 2022 (build 20348) cannot run the collector.
+         WindowsBuild is the standard property of the build number. -->
+    <Launch Condition="WindowsBuild &gt;= 20348" Message="This version of Windows cannot run the collector. Install it on a newer server in the same network: from there it reads the certificates of this machine over the network." />
+
+    <!-- The install location is fixed. A folder property from outside is
+         refused: the program runs only from a place only administrators can
+         write, so that nobody can replace the program. -->
+    <Launch Condition="INSTALLFOLDER = &quot;C:\Program Files\Meiscope Collector\&quot;" Message="The Meiscope collector installs only into C:\Program Files\Meiscope Collector\." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Meiscope Collector">
+        <Component Id="ProgramComponent" Guid="C1D2E3F4-A5B6-4C7D-8E9F-0A1B2C3D4E5F" Bitness="always64">
+          <File Id="ExeFile" Source="dist\msi\meiscope-collector.exe" KeyPath="yes">
+            <ServiceInstall
+              Id="CollectorService"
+              Name="MeiscopeCollector"
+              DisplayName="Meiscope collector"
+              Description="The Meiscope collector: outbound-only TLS probe and adapter runner."
+              Type="ownProcess"
+              Start="auto"
+              Account="NT SERVICE\MeiscopeCollector"
+              ErrorControl="normal"
+              Arguments="service run"
+              Vital="yes">
+              <ServiceConfig DelayedAutoStart="yes" OnInstall="yes" OnReinstall="yes" />
+            </ServiceInstall>
+            <ServiceControl Id="StartCollector" Name="MeiscopeCollector" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+          </File>
+        </Component>
+
+        <Component Id="LicenceComponent" Guid="D2E3F4A5-B6C7-4D8E-9F0A-1B2C3D4E5F6A" Bitness="always64">
+          <File Id="LicenceFile" Source="LICENSE" KeyPath="yes" />
+          <File Id="NoticeFile" Source="NOTICE" />
+          <File Id="ThirdPartyNoticesFile" Source="THIRD-PARTY-NOTICES" />
+        </Component>
+
+        <Component Id="CABundleComponent" Guid="E3F4A5B6-C7D8-4E9F-0A1B-2C3D4E5F6A1B" Bitness="always64">
+          <File Id="CABundleFile" Source="internal\cabundle\meiscope-collector-ca.pem" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- The event log source. The program never registers it; the installer
+         makes it and removes it. -->
+    <Component Id="EventSourceComponent" Guid="F4A5B6C7-D8E9-4F0A-1B2C-3D4E5F6A1B2C" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\MeiscopeCollector">
+        <RegistryValue Name="EventMessageFile" Type="string" Value="[INSTALLFOLDER]meiscope-collector.exe" />
+        <RegistryValue Name="TypesSupported" Type="integer" Value="7" />
+      </RegistryKey>
+    </Component>
+
+    <!-- The copy of the program for the removal: it sits in the binary table,
+         because the installed files are gone when it runs. -->
+    <Binary Id="RemoveStateExe" SourceFile="dist\msi\meiscope-collector.exe" />
+
+    <!-- Run "service prepare" after the files are in place, before the service
+         starts; also on a repair and on an update (the new version installs
+         fresh). It shows no window and takes nothing from the user. -->
+    <CustomAction Id="PrepareService" FileRef="ExeFile" ExeCommand="service prepare" Execute="deferred" Impersonate="no" Return="check" />
+
+    <!-- The removal's switches reach the deferred action through the property
+         of the same name, which Windows Installer puts on its command line. -->
+    <CustomAction Id="SetRemoveStateData" Property="RemoveState" Value="DELETESTATE=[DELETESTATE] DISABLEROLLBACK=[DISABLEROLLBACK]" />
+    <CustomAction Id="RemoveState" BinaryRef="RemoveStateExe" ExeCommand="service remove-state" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="PrepareService" Before="StartServices">NOT Installed OR REINSTALL</Custom>
+      <Custom Action="SetRemoveStateData" After="InstallValidate">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="RemoveState" After="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

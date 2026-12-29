@@ -1,0 +1,60 @@
+# Builds the Windows installer (MSI) on a hosted Windows runner and runs the
+# tests that read the finished MSI back. The WiX version and the SHA-512 of its
+# package are pinned here, in one place. The MSI is kept only as an artifact of
+# this run; it is never published.
+#
+# Signing: none. This workflow signs nothing and calls nothing.
+name: windows-msi
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-msi-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+  GO_VERSION: "1.27.5"
+  # WiX Toolset, pinned exactly. The package is checked against this SHA-512
+  # before it runs (packaging/windows/build.sh); a mismatch stops the build.
+  WIX_VERSION: "7.0.1"
+  WIX_URL: "https://github.com/wixtoolset/wix/releases/download/v7.0.1/wix-7.0.1.zip"
+  WIX_SHA512: "REPLACE-WITH-THE-SHA-512-OF-THE-PINNED-WIX-PACKAGE"
+
+jobs:
+  msi:
+    name: build and read the MSI
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: build the MSI
+        run: packaging/windows/build.sh
+        env:
+          WIX_VERSION: ${{ env.WIX_VERSION }}
+          WIX_URL: ${{ env.WIX_URL }}
+          WIX_SHA512: ${{ env.WIX_SHA512 }}
+      - name: read the MSI back
+        run: go test -count=1 -run 'TestMSI' ./packaging/windows/
+      - name: keep the MSI
+        uses: actions/upload-artifact@4f8f1a7f7c34a4e7a2e7c3f2a1b0c9d8e7f6a5b4 # v4.7.0
+        with:
+          name: meiscope-collector-msi
+          path: dist/*.msi
+          if-no-files-found: error
