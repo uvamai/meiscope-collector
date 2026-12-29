@@ -41,7 +41,7 @@ const enrolWorked = "The enrolment itself worked and the code is used: do not as
 // what the administrator must know: the enrolment worked, the code is used,
 // and the log has the reason.
 func enrolNotUp(err error, logFile string) error {
-	return fmt.Errorf("%w. %s The log %s says why the service is not enrolled.", err, enrolWorked, logFile) //nolint:revive // error-strings: this text is read by an administrator and has two sentences
+	return fmt.Errorf("%w. %s The log %s says why the service is not enrolled.", err, enrolWorked, logFile) //nolint:revive,staticcheck // error-strings: this text is read by an administrator and has two sentences
 }
 
 // restartAndWait restarts the service and waits until it is enrolled. Only nil
