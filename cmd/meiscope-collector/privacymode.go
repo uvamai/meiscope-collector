@@ -12,6 +12,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // envPrivacyMode is one of the two signs of metadata-only mode, the other is
@@ -195,6 +196,13 @@ func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, 
 		text, err = src.Get(ctx, credential.RefHostnameKey)
 	}
 	if err != nil {
+		// A credential file place that the settings name and that is not there
+		// (or not a regular file, or not readable) has no key: the same answer
+		// as for a file without one, and never an error that shows the path.
+		named := getenv(envCredentialFile) != "" && getenv(envCredentialKey) != ""
+		if named && (errors.Is(err, credential.ErrNoFile) || errors.Is(err, statedir.ErrRefused) || errors.Is(err, fs.ErrPermission)) {
+			err = credential.ErrNotFound
+		}
 		return privacy.Key{}, tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent",
 			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup%s; nothing is collected or sent", credential.RefHostnameKey, err, orKeyLost))
 	}

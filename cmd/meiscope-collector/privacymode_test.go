@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -316,4 +317,59 @@ func TestTheServiceInAnotherMode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestKeyPlaceThatIsNotThereIsNoKey: when the settings name a credential file
+// that is missing, a directory, or cannot be read, the key check says that the
+// key was not found, as for a file without the key, and never shows the path.
+func TestKeyPlaceThatIsNotThereIsNoKey(t *testing.T) {
+	offerMode(t)
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	other := t.TempDir()
+	src := filesIn(other)
+	setMark(t, dir, privacy.NewKey().ID())
+	env := map[string]string{
+		envStateDir: dir, envPrivacyMode: modeMetadataOnly,
+		envCredentialFile: src.Path, envCredentialKey: src.IdentityPath,
+	}
+	get := func() error {
+		_, err := loadPrivacy(context.Background(), envOf(env), true)
+		return err
+	}
+	storeCredentials(t, other, `{"api_token":"one"}`) // there, but without a key
+	want := "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: credential not found. Put the credential file and its key file back from your backup"
+	if err := get(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("no key in the file: %v", err)
+	}
+	for name, spoil := range map[string]func(){
+		"missing file": func() { _ = os.RemoveAll(src.Path) },
+		"a directory": func() {
+			_ = os.RemoveAll(src.Path)
+			_ = os.MkdirAll(filepath.Join(src.Path, "zz"), 0o700)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_ = os.RemoveAll(src.Path)
+			storeCredentials(t, other, `{"api_token":"one"}`)
+			spoil()
+			err := get()
+			if err == nil || strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want no-key text without a path", err)
+			}
+		})
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("cannot make a file unreadable for this user")
+	}
+	t.Run("unreadable file", func(t *testing.T) {
+		_ = os.RemoveAll(src.Path)
+		storeCredentials(t, other, `{"api_token":"one"}`)
+		if err := os.Chmod(src.Path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(src.Path, 0o600) })
+		if err := get(); err == nil || strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want no-key text without a path", err)
+		}
+	})
 }
