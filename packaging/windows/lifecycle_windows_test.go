@@ -57,7 +57,7 @@ func msiexec(t *testing.T, args ...string) (code int, log string) {
 	log = string(utf16.Decode(u))
 	t.Logf("msiexec %s: code %d after %v", strings.Join(args, " "), code, time.Since(start).Round(100*time.Millisecond))
 	if dir := os.Getenv("MEISCOPE_MSI_LOGS"); dir != "" { // to keep them
-		must(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.log", t.Name(), start.UnixMilli())), b, 0o600))
+		must(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.log", t.Name(), start.UnixMilli())), b, 0o600)) //nolint:gosec // a log in the folder of the test run
 	}
 	return code, log
 }
@@ -560,7 +560,7 @@ func TestMSIFailedUpdate(t *testing.T) {
 	}
 	must(t, os.WriteFile(m.config, []byte("MEISCOPE_NONE=synthetic\r\n"), 0o600))
 	untouched("a refused setting", winservice.PrepareSettings)
-	must(t, os.WriteFile(m.config, good, 0o600))
+	must(t, os.WriteFile(m.config, good, 0o600)) //nolint:gosec // the settings file of the test installation
 	rights := winsectest.Rights(t, m.logs)
 	setRights(t, m.logs, winsectest.Loose)
 	untouched("a folder that others may change", winservice.PrepareFailed)
