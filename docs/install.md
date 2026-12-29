@@ -995,6 +995,35 @@ running. A plain removal keeps the state, the settings and the logs;
 `msiexec /x <msi> DELETESTATE=1` removes them too, and the event log says
 what stayed or could not be deleted.
 
+### The service in the event log
+
+The service writes to the Windows event log under the source "Meiscope
+Collector". What a crash of the program itself prints goes to
+`C:\ProgramData\Meiscope Collector\logs\crash.log` (on other systems it goes
+to standard error).
+
+A start the service refuses is reported with one event naming the check that
+refused it: 20 wrong account, 21 the account is an administrator, 22 wrong
+privileges, 23 not a restricted service, 24/25 a debug variable that would
+leak, 26/27/28 the program, state or logs folder is missing or has wrong
+rights, 29 the settings file `collector.env` is refused, 30 a development
+variable on a release build. Windows then starts the service again by the
+installed recovery settings: after 5 seconds, then 30 seconds, then every 5
+minutes (the count resets after a day), with one event per refusal.
+
+While it runs: 41 says the local status address is in use or kept by Windows,
+42 that the address in `MEISCOPE_HEALTH_ADDR` is not an address of this
+machine or its name cannot be looked up. The renewal clock writes event 12
+when, by this machine's clock, the certificate has expired at the start
+(nothing is collected, the service checks every minute and goes on by
+itself), and event 14 when the clock is right again and the certificate has
+not ended. The installer's own events are 50 to 54, including 53/54 for what
+`DELETESTATE=1` deleted or could not delete.
+
+The program folder is installed where only administrators can write; whoever
+moves it elsewhere must keep that true, because `service prepare` and every
+start check the folder's rights and refuse a writable one (event 26).
+
 ## Network
 
 Outbound HTTPS to the core only, on the port in `MEISCOPE_CORE_URL`: for

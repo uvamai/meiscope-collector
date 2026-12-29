@@ -96,7 +96,7 @@ func NewCore() (*Core, error) { return NewCoreWithSpec(SpecPath()) }
 // (cloud_resource targets), which the core has not adopted (api/proposed).
 func CloudProposedSpecPath() string {
 	_, file, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..", "..", "api", "proposed", "collector-0.11.0-proposed.yaml")
+	return filepath.Join(filepath.Dir(file), "..", "..", "..", "api", "proposed", "collector-0.12.0-proposed.yaml")
 }
 
 // NewCloudProposedCore starts a fake core for the proposed contract 0.11.0.

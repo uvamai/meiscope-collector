@@ -137,6 +137,9 @@ MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll
 # process takes a renewed collector certificate only at a 401 or once its own
 # has expired (install.md). An enrolled "run" already polls CT itself.
 meiscope-collector ct-poll --every 1h
+# When the core answers that the tenant is in metadata-only mode, a clear
+# collector reads no CT logs and "ct-poll --every" stays refused until the
+# command is started again (the enrolled service looks again by itself).
 
 # Coverage against the crt.sh baseline for one domain
 meiscope-collector ct-baseline --domain example.com [--json]

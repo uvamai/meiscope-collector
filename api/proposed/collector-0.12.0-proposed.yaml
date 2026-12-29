@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.11.0-proposed
+  version: 0.12.0-proposed
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -30,10 +30,33 @@ info:
     core must adopt this version BEFORE a collector sends any of it. The
     collector keeps all of it behind MEISCOPE_FEATURE_CLOUD_RESOURCE_V1 (off
     by default).
+    Order of a new request field: the core refuses a field it does not know
+    at enrolment and certificate renewal (400), so the field goes into the
+    core first, and a collector sends it only after that core is live.
+    Otherwise renewal fails and the collector's certificate runs out.
     Every request is authenticated by the collector's mTLS client certificate,
     which identifies its tenant and collector record; no request body names a
     tenant. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.12.0 (additive): every answer to an authenticated collector, and the
+    201 of POST /enrol, carries the header Meiscope-Data-Mode: the tenant's
+    data mode, which a collector reads before it sends anything (see
+    components/headers/DataMode). In metadata-only mode more than host and
+    sni must be hashed or left out (Target, AdapterEvidence, TLSParams), and
+    this is checked before anything else that depends on the tenant or this
+    core.
+    POST /enrol refuses a collector older than 0.5.0, which does not read the
+    header, and a test build; the refusal does not use up the code.
+    0.11.0: the scope field search, the observation field origin,
+    POST /health and GET /scan-state are defined. The core does not use them
+    yet: it sends no scope with search, refuses an observation with origin,
+    and answers 503 with the code not_in_use on the two routes once a request
+    is found valid. So a collector that uses them too early is told, and
+    nothing it sends is dropped in silence. A collector that does not know
+    them is not affected, with one rule to keep: a scope with a field it
+    does not know, search included, is refused whole and nothing of it is
+    scanned, also when its targets list is empty. The list may be empty from
+    this version on, in a scope with search only.
     0.10.0 (V1-30, ONB-V1 design.md r5 §5.4; Board item B1, breaking): the
     enrolment request carries the collector's configured name and its
     platform (os, arch, package, version), both required. A code is bound to
@@ -45,6 +68,11 @@ info:
     /observations, and on every mTLS route it also means the collector could
     not be authenticated just now (the check itself failed); retry with
     backoff.
+    0.10.3 (LONG-ISSUER, description only): AdapterEvidence says that a
+    certificate known by its metadata only is refused for now.
+    0.10.2 (#266 I-2, description only): Target.path says that a file
+    observation's locator key must fit in 2048 characters (the core has
+    refused a longer one as invalid_target since #266 L-1). No schema change.
     0.9.0 (D1b, additive): collector enrolment, certificate renewal and
     signed scope delivery; local-store observations (O-07: target kinds
     store and file, adapter evidence), rebased from the collector's
@@ -70,6 +98,8 @@ tags:
     description: Collector enrolment and client certificates
   - name: scopes
     description: Signed scan scopes
+  - name: status
+    description: State of the collector and of its scans
 paths:
   /enrol:
     post:
@@ -96,7 +126,9 @@ paths:
         collector request. The request names the collector, its device type
         and its architecture; a name, os, arch or package that differs is
         403 enrolment_refused, the code stays usable, and the fifth refusal
-        burns it.
+        burns it. From 0.12.0 a platform.version older than 0.5.0, or one that
+        is not a release version (such as "dev"), is refused the same way, but
+        does not count as one of the five.
       tags: [enrolment]
       requestBody:
         required: true
@@ -107,6 +139,9 @@ paths:
       responses:
         "201":
           description: Enrolled; the collector stores the certificate and pins the CA bundle and scope-signing keys.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -169,12 +204,18 @@ paths:
       responses:
         "201":
           description: The new certificate.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CollectorCredentials"
         "400":
           description: The body or the CSR is refused, or it carries private-key material.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -193,12 +234,18 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "413":
           description: The body exceeds 64 KiB.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
           description: Certificate issuance is not configured, the CA did not issue, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -219,6 +266,9 @@ paths:
       responses:
         "200":
           description: The tenant's current scopes (possibly none).
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -237,12 +287,18 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "500":
           description: The scopes could not be read; retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
           description: Scope signing is not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -258,6 +314,9 @@ paths:
       responses:
         "200":
           description: The owned domains, sorted by name.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -276,12 +335,18 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "500":
           description: The list could not be read; retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
           description: Owned domains are not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -310,7 +375,10 @@ paths:
         observed_at as one already stored from this collector is counted as a
         duplicate and changes nothing, so a batch can be retried safely.
         Observations that fail validation are listed in `rejected`; the rest
-        of the batch is still accepted.
+        of the batch is still accepted. In a metadata-only tenant every
+        observation is checked for clear values first (message
+        "host_not_masked:"), so that one is never answered
+        "local_store_disabled:", which would mean: keep it and send it again.
       tags: [observations]
       requestBody:
         required: true
@@ -321,12 +389,18 @@ paths:
       responses:
         "202":
           description: The batch was stored; accepted observations will be ingested.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ObservationBatchResult"
         "400":
           description: The body is not a valid observation batch.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -345,12 +419,18 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "413":
           description: The body exceeds the size limits.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
         "415":
           description: Unsupported content type or content encoding.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
@@ -362,6 +442,8 @@ paths:
             was stored; resubmit it unchanged after Retry-After seconds. The
             detail names the limit.
           headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
             Retry-After:
               description: Seconds until the batch can be resubmitted.
               schema:
@@ -373,17 +455,223 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "500":
           description: The batch could not be stored; retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
           description: Ingest is not configured on this core, or the collector could not be authenticated just now (the check itself failed); retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /health:
+    post:
+      operationId: postCollectorHealth
+      summary: Report the state of the collector
+      description: |
+        The body is read strictly: an unknown field, a field given twice, a
+        null, a value outside its list or limit is 400, and nothing of the
+        report is taken. A report holds numbers, times, ids the core issued
+        and words from fixed lists, the same whether the tenant is in full or
+        metadata-only mode: no host name, no address, no path, no error text
+        and no key material (400). A lost report does no harm, because the
+        next one holds the same totals. A report is about the calling
+        collector only.
+      tags: [status]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HealthReport"
+      responses:
+        "204":
+          description: The report was taken.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+        "400":
+          description: The report is not valid. The detail names the field, never a value; for a field that is not known or is there twice it names only the part of the report that holds it, never the field.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: The collector is not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The body exceeds 16 KiB.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: Content-Type is not application/json.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: Code not_in_use, this core takes no reports (the report was valid and nothing of it is kept); or code authentication_unavailable, the collector could not be authenticated just now (the check itself failed), retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /scan-state:
+    get:
+      operationId: getCollectorScanState
+      summary: Whether the collector may scan
+      description: |
+        Two numbers, each for the calling collector alone: number for the
+        stop set in the portal, search_continue for a search that stopped
+        itself. They follow the same rules, each by itself.
+
+        What the collector does with an answer. K is the number it has
+        stored, N the number in the answer.
+        1. paused true is always obeyed, whatever N is.
+        2. N is stored only when it is above K and at most 1000 above it. A
+           number further above is never stored and never sent as known,
+           also when it came with a stop: the stop is obeyed and K stays.
+           So one wrong, very large number cannot block every later resume.
+           A number below K is never stored either.
+        3. paused false ends a stop only when N is above K and at most 1000
+           above it. With N equal to K, below it, or more than 1000 above
+           it, nothing changes: a stopped collector stays stopped, a running
+           one goes on.
+        4. A search that stopped itself goes on only when search_continue is
+           above the stored one and at most 1000 above it. The limit of 1000
+           holds for search_continue as it does for number.
+        5. A collector with no stored number (new, or its state is lost)
+           sends 0 and needs one answer before its first scan. It takes that
+           first answer as it is: paused true stops it, paused false lets it
+           scan, and it stores N whatever its size, 0 and numbers above 1000
+           included. One exception: the largest number, 9007199254740991, is
+           obeyed and not stored, because no number could follow it; the
+           next answer is then a first answer again. A first search_continue
+           is stored in the same way and lets no search go on by itself.
+        6. Without an answer (no connection, a 5xx, an answer that is not
+           valid) the collector keeps the last state it knows; one that has
+           never had an answer does not scan.
+
+        What the core answers. C is its own number, known the one sent.
+        1. known at most C: its state, with C. It never answers with a
+           number below known.
+        2. known above C by at most 1000: the core has lost its number. It
+           takes known as its own, counts itself as stopped and answers
+           paused true with known, until a person resumes; that resume has
+           the next number, so it works.
+        3. known above C by more than 1000: the core stores nothing and
+           answers paused true with known. Scanning stays stopped until
+           Meiscope staff have repaired the numbers.
+        The same holds for search_known: in cases 2 and 3 the core answers
+        with search_known and no search goes on by itself.
+        The file collector-cases.json beside this contract holds the cases
+        that both sides must pass.
+        Examples (K or known, answer or C): K 5, paused true 9000: stop, K
+        stays 5. K 5, paused false 6: scan. K 5, paused false 1005: scan. K
+        5, paused false 1006: no change. K 5, paused false 5: no change. No
+        K, paused false 0: scan, K is 0. No K, paused true 5000: stop, K is
+        5000. No K, paused true 9007199254740991: stop, no K.
+      tags: [status]
+      parameters:
+        - name: known
+          in: query
+          required: true
+          description: The highest number the collector knows; 0 for none.
+          schema:
+            $ref: "#/components/schemas/StateNumber"
+        - name: search_known
+          in: query
+          required: true
+          description: The highest search_continue the collector knows; 0 for none.
+          schema:
+            $ref: "#/components/schemas/StateNumber"
+      responses:
+        "200":
+          description: The state (no-store).
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanState"
+        "400":
+          description: A parameter is missing, given twice, not known or not a number in its limits.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: The collector is not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: Code not_in_use, this core keeps no scan state, which is no answer (the collector keeps the last state it knows); or code authentication_unavailable, the collector could not be authenticated just now (the check itself failed), retry with backoff.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
 components:
+  headers:
+    DataMode:
+      description: |
+        0.12.0. The tenant's data mode. full: host names may be sent in
+        clear or hashed. metadata_only: only hashed (Target.host); a
+        collector that is not set up to hash sends nothing. unknown: the core
+        cannot say, so a collector that does not hash sends nothing, keeps
+        its results and asks again; read any other value, and an empty one,
+        as unknown. The core never tells a collector to stop hashing. Absent
+        from a successful answer: the core is older than 0.12.0 and nothing
+        may be sent. Absent from any other answer (401, 403, 429 or 5xx): it
+        says nothing about the mode. The header is the tenant's mode also
+        while the tenant is suspended or being closed; whether the core
+        still takes results then is not said by this header.
+      schema:
+        type: string
+        x-extensible-enum: [full, metadata_only, unknown]
   schemas:
     Health:
       type: object
@@ -448,6 +736,18 @@ components:
           $ref: "#/components/schemas/CTEntry"
         adapter:
           $ref: "#/components/schemas/AdapterEvidence"
+        origin:
+          type: string
+          enum: [search]
+          description: |
+            0.11.0. search: the attempt was made for a scope with search.
+            Absent for every other observation. Allowed only with method probe
+            and a host_port_sni target, and only when a search of the calling
+            collector covers it; otherwise this one observation is rejected
+            with code invalid_origin. A null, any other value, or the field
+            given twice is rejected in the same way: an observation that
+            names origin in any form is never stored as an ordinary one. The
+            same word in metadata-only mode.
     AdapterEvidence:
       type: object
       additionalProperties: true
@@ -460,9 +760,30 @@ components:
         and ignored, so the collector can add fields; known properties are
         validated. When the source reports certificate metadata but not the
         certificate itself (the osquery certificates table), certificate
-        carries it and outcome cert_seen is allowed without served_chain. A
+        carries it and outcome cert_seen is allowed without served_chain;
+        this version of the core cannot store such an observation yet and
+        refuses it (chain_outcome_mismatch), the rest of the batch is kept. A
         file target carries file and outcome reached. Never carries private
         keys, keystore passwords or key-alias secrets.
+        In metadata-only mode (0.12.0) certificate.subject, issuer and
+        common_name are left out, and these are left out unless they have one
+        of these values, in any case of letters. key_algorithm: rsaEncryption,
+        RSA, rsassaPss, dsaEncryption, DSA, id-ecPublicKey, EC, ECC, ECDSA,
+        ED25519, ED448. key_strength: digits. signing_algorithm:
+        <md5|sha1|sha224|sha256|sha384|sha512> followed by RSA, ECDSA or
+        WithRSAEncryption, or ecdsa-with-<SHA1|SHA224|SHA256|SHA384|SHA512>,
+        rsassaPss, ED25519, ED448. serial: 1 to 21 bytes as pairs of hex
+        digits, each pair after the first optionally after one colon
+        ("00a1b2", "00:A1:b2"; not "::", not an odd digit). subject_key_id
+        and authority_key_id: the same form, 8 to 64 bytes. A collector
+        writes a serial with a leading 0 where it has an odd count of
+        digits, and leaves the field out, not the observation, for a
+        negative serial, a serial over 21 bytes and a key id under 8 or
+        over 64 bytes. file.owner:
+        digits, S-1-5-18, S-1-5-19 or S-1-5-20. file.permissions: 3 or 4
+        octal digits. source is then one of osquery, entra_id, defender_tvm,
+        azure_app_gateway, azure_app_service, azure_key_vault, exactly so.
+        Otherwise the observation is rejected with "host_not_masked:".
       required: [source]
       properties:
         source:
@@ -719,7 +1040,11 @@ components:
             least 32 random bytes, kept only in the collector configuration;
             the core never receives it. Observations with a host or sni not
             in this form are rejected with code invalid_target and a message
-            starting "host_not_masked:". In full mode
+            starting "host_not_masked:", which names the field and never its
+            value. For kind store and file the key is not the masking key but
+            HMAC-SHA-256(masking key, "\x00meiscope-adapter-host-v1"), so the
+            hash of a machine is not the hash of a scan target of that name. A
+            collector must not send method import. In full mode
             both clear and hashed hosts are accepted. Test vector: key
             000102...1f (the 32 bytes 0x00..0x1f), host "www.example.com" ->
             "h1:4qf5a2mrnovkwma6up63lma76w37xpkmkjff74co5s5eewiv7zbq".
@@ -743,11 +1068,28 @@ components:
             0.9.0. Store locator for kind store, slash-separated:
             "<platform>/<location>/<store>", for example
             "windows/LocalMachine/Personal" or "posix/system".
+            In metadata-only mode every part between slashes is, in any case,
+            one of posix, system, windows, CurrentUser, LocalMachine,
+            Services, Users, unknown, defender, other, Personal, MY, Root, CA,
+            Trust, TrustedPublisher, TrustedPeople, Disallowed, AuthRoot,
+            WebHosting, Remote Desktop, S-1-5-18, S-1-5-19, S-1-5-20; any
+            other part is "s1:" + base32(HMAC-SHA-256(masking key,
+            "\x00meiscope-store-v1\x00" + canonical host + "\x00" + part)).
         path:
           type: string
           minLength: 1
           maxLength: 4096
-          description: 0.9.0. Absolute file path on host for kind file (or the file a store entry was read from).
+          description: |
+            0.9.0. Absolute file path on host for kind file (or the file a
+            store entry was read from). For kind file the core keys the
+            target as "file|<host>|<path>" (host in canonical form: an
+            address normalised, a name lower-cased without a trailing dot),
+            and that key must fit in 2048 characters (counted as
+            characters, not bytes); a longer one is refused for that
+            observation alone with invalid_target, although path itself may
+            be up to 4096. In metadata-only mode "/p1:" +
+            base32(HMAC-SHA-256(masking key, "\x00meiscope-path-v1\x00" +
+            canonical host + "\x00" + path)), base32 as under host.
         provider:
           type: string
           pattern: "^[a-z][a-z0-9_]{0,31}$"
@@ -772,7 +1114,17 @@ components:
     TLSParams:
       type: object
       additionalProperties: false
-      description: Negotiated connection parameters, stored as tls_params evidence.
+      description: |
+        Negotiated connection parameters, stored as tls_params evidence.
+        In metadata-only mode (0.12.0) each text field is left out or has one
+        of these values, exactly so, also in the case of letters; otherwise
+        the observation is rejected with "host_not_masked:". version: SSLv3,
+        TLS 1.0, TLS 1.1, TLS 1.2, TLS 1.3. cipher_suite: the IANA name, TLS_
+        followed by 3 to 80 of A-Z, 0-9 and "_" (a suite without a name is
+        left out). alpn: h2, http/1.1. protocol: tls, https, ldaps, smtps,
+        imaps, pop3s, winrm-https, smtp-starttls, imap-starttls,
+        pop3-starttls, ldap-starttls, rdp, postgres, mysql, mssql. plugin:
+        probe.
       properties:
         version:
           type: string
@@ -830,6 +1182,7 @@ components:
             - invalid_served_chain
             - chain_outcome_mismatch
             - invalid_ct_entry
+            - invalid_origin
         message:
           type: string
     OwnedDomainList:
@@ -881,7 +1234,7 @@ components:
         version:
           type: string
           maxLength: 40
-          description: The collector's semantic version.
+          description: The collector's semantic version, of letters, digits and ". + ~ -" only, with or without a leading v. Any other text is refused with 400, like a name that does not fit its pattern, and the code is not used up.
     CertificateRenewalRequest:
       type: object
       additionalProperties: false
@@ -968,6 +1321,12 @@ components:
         Reserved: the names cidrs, hosts and ports are not supported in v1.
         The core never emits them and the collector refuses a payload that
         contains any of them, even as an empty array.
+        0.11.0: search is defined for a scope whose targets is empty. A scope
+        without search has at least one target, and the core signs no other;
+        a collector refuses a scope whose targets is empty and that has no
+        search. A collector that does not know search refuses a scope with
+        it whole, as it does for every field it does not know. The core
+        sends no scope with search yet.
       required: [id, tenant_id, version, targets, scan_policy, authorisation, not_before, not_after]
       properties:
         id:
@@ -983,11 +1342,12 @@ components:
           description: Rises whenever the payload changes; never decreases for an id. One version always has the same bytes.
         targets:
           type: array
-          minItems: 1
           maxItems: 20000
-          description: The endpoints to probe; no host:port appears twice.
+          description: The endpoints to probe; no host:port appears twice. At least one, except in a scope with search, where the list is empty.
           items:
             $ref: "#/components/schemas/ScopeTarget"
+        search:
+          $ref: "#/components/schemas/ScopeSearch"
         domains:
           type: array
           description: |
@@ -1023,6 +1383,580 @@ components:
             type: array
             items:
               type: string
+    ScopeSearch:
+      type: object
+      additionalProperties: false
+      description: |
+        0.11.0. Private IPv4 networks to try on a few ports. A scope has
+        either targets or search, never both, and with search no names_by_ip.
+        The windows, exclusions, rate per network and time limit are those of
+        scan_policy; with search, deny holds addresses and networks only,
+        dry_run is false and rescan_interval_seconds is at least 86400. The
+        core signs no scope that breaks a rule here, and the collector
+        refuses the whole scope when one is broken; nothing of it is tried.
+
+        How the limits are counted, the same on both sides. The file
+        collector-cases.json beside this contract holds the cases that both
+        must pass.
+        1. Addresses: the sizes of the ranges added up, at most 65536. A /24
+           counts 256 and a /32 counts 1. Exclusions (scan_policy.deny), the
+           collector's own settings and the two skipped addresses of rule 3
+           do not lower the count, so the ranges alone decide and a later
+           exclusion never changes whether a scope is valid.
+        2. Attempts: that count of addresses times the number of ports, at
+           most 262144. A /16 with 4 ports is 262144 and allowed; a /16 with
+           5 ports is 327680 and refused, also with half of it excluded.
+           Attempts with a server name are made out of the same 262144: the
+           collector makes one only while planned and name_attempts
+           together stay within it, and counts the others in names_left_out.
+        3. Skipped addresses: in a range of /24 or larger the first and the
+           last address are never tried. In a smaller range every address is
+           tried. A skipped address is in none of the counts of a report.
+        4. Ports that are refused in a search: 23, 102, 104, 502, 515, 631,
+           789, 1911, 1962, 2222, 2404, 2455, 2575, 2761, 2762, 3671,
+           4001 to 4010, 4840, 4843, 4911, 5006, 5007, 5094, 9100 to 9107,
+           9600, 10001, 11112, 11740, 18245, 18246, 19998, 19999, 20000,
+           20547, 44818 and 47808. One of them refuses the whole scope.
+        5. Metadata-only mode: in every /24 that a range touches, at least
+           14 addresses to try must remain after scan_policy.deny, or none;
+           ranges inside the same /24 count together, skipped addresses do
+           not count. A scope that breaks this is refused whole. When only the
+           collector's own settings bring a /24 below 14, the scope stands:
+           the collector leaves that /24 out and counts it in
+           blocks_left_out.
+        6. One search for each collector. When the list holds two scopes
+           with search, the collector keeps the one whose id it already
+           searches for; when it searches for neither, the one with the
+           earlier not_before, and with the same time the one whose id
+           sorts first as text. It refuses the other whole.
+      required: [ranges, ports, max_per_second]
+      properties:
+        ranges:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          description: |
+            Networks inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, each
+            from /16 to /32, written with its first address, none overlapping
+            another; together at most 65536 addresses (rule 1). The pattern
+            is wider than the rule: 172.15.0.0/16 fits the pattern and is
+            refused. Other parts of this contract name a range by its
+            position in this list.
+          items:
+            type: string
+            maxLength: 18
+            pattern: "^(10|172|192)(\\.(0|[1-9][0-9]{0,2})){3}/(1[6-9]|2[0-9]|3[0-2])$"
+        ports:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          description: The ports to try on every address; addresses times ports is at most 262144 (rule 2). The ports of rule 4 are refused.
+          items:
+            type: integer
+            minimum: 1
+            maximum: 65535
+        max_per_second:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: New connections per second in total.
+    HealthReport:
+      type: object
+      additionalProperties: false
+      description: 0.11.0. State of the collector; at most 16 KiB. The parts searches and not_allowed are absent when they have nothing to report.
+      required: [sent_at, version, buffer, sender, streams, side, expired_total, lost_to_damage, clock, scans]
+      properties:
+        sent_at:
+          type: string
+          format: date-time
+          description: The collector's clock when it sends this report, from 1970 to 2200. All other times in the report are by the same clock.
+        version:
+          type: string
+          maxLength: 24
+          pattern: "^(dev|(0|[1-9][0-9]{0,3})(\\.(0|[1-9][0-9]{0,3})){2}(-(alpha|beta|rc)(\\.?[0-9]{1,3})?)?)$"
+          description: The collector's version, for example 1.4.0 or 1.4.0-rc.1; dev for a build without one.
+        buffer:
+          $ref: "#/components/schemas/BufferState"
+        sender:
+          $ref: "#/components/schemas/SenderState"
+        streams:
+          type: array
+          maxItems: 2
+          description: One entry for each kind of result that is collected, each kind once.
+          items:
+            $ref: "#/components/schemas/StreamState"
+        side:
+          $ref: "#/components/schemas/SideCounts"
+        expired_total:
+          $ref: "#/components/schemas/ResultCount"
+        lost_to_damage:
+          $ref: "#/components/schemas/ResultCount"
+        clock:
+          $ref: "#/components/schemas/ClockState"
+        scans:
+          $ref: "#/components/schemas/ScansState"
+        searches:
+          type: array
+          maxItems: 2
+          description: The current search and the last finished one; at most one of each.
+          items:
+            $ref: "#/components/schemas/SearchReport"
+        not_allowed:
+          $ref: "#/components/schemas/NotAllowedReport"
+    ResultCount:
+      type: integer
+      format: int64
+      minimum: 0
+      maximum: 1000000000
+      description: |
+        A number of results. expired_total and lost_to_damage count since the
+        collector was installed: results that were too old to send, and
+        results lost to a damaged file.
+    BufferState:
+      type: object
+      additionalProperties: false
+      description: The store on the collector's own disk that holds results until they are sent.
+      required: [state, bytes, max_bytes]
+      properties:
+        state:
+          type: string
+          enum: [ok, full, disk_low, unavailable, unsupported_state]
+          description: unsupported_state is a file of a newer version.
+        bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1099511627776
+        max_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1099511627776
+        oldest_hours:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Age of the oldest result in it, in full hours; absent when it is empty.
+    SenderState:
+      type: object
+      additionalProperties: false
+      required: [state, since]
+      properties:
+        state:
+          type: string
+          enum: [ok, retrying, stopped, blocked, metadata_only, mode_unknown, server_too_old, hashes_refused]
+          description: |
+            blocked: see blocked_reason. metadata_only: the tenant wants
+            hashed host names and the collector does not hash. mode_unknown:
+            the core did not name its mode. server_too_old: the core sent no
+            mode at all. hashes_refused: the core refused hashed names.
+        since:
+          type: string
+          format: date-time
+        blocked_reason:
+          type: string
+          enum: [setting_missing, init_missing, mark_unreadable, key_missing, key_mismatch, rewrite_failed, other]
+          description: |
+            Present exactly when state is blocked. What is wrong with the
+            local set-up for hashed host names: the setting or the first
+            step is missing, the mark cannot be read, the key is missing or
+            another one, or waiting results could not be hashed.
+    StreamState:
+      type: object
+      additionalProperties: false
+      required: [kind, state, waiting]
+      properties:
+        kind:
+          type: string
+          enum: [scan, ct]
+        state:
+          type: string
+          enum: [ok, retrying, limited, core_error, refused, waiting_for_core, unsupported_state]
+          description: |
+            limited: the core answers 429. core_error: it answers 500.
+            refused: it answers 400 or 413. waiting_for_core: the core has
+            switched this kind off.
+        waiting:
+          $ref: "#/components/schemas/ResultCount"
+    SideCounts:
+      type: object
+      additionalProperties: false
+      description: Results set aside, by reason.
+      required: [not_masked, future, refused]
+      properties:
+        not_masked:
+          $ref: "#/components/schemas/ResultCount"
+        future:
+          $ref: "#/components/schemas/ResultCount"
+        refused:
+          $ref: "#/components/schemas/ResultCount"
+    ClockState:
+      type: object
+      additionalProperties: false
+      required: [confirmed, offset_seconds]
+      properties:
+        confirmed:
+          type: boolean
+          description: Whether the collector could compare its clock with the core's.
+        offset_seconds:
+          type: integer
+          format: int64
+          minimum: -10000000000
+          maximum: 10000000000
+          description: How far the collector's clock is ahead of the core's; 0 when not confirmed.
+    ScansState:
+      type: object
+      additionalProperties: false
+      required: [state, since, accepted, refused]
+      properties:
+        state:
+          type: string
+          enum: [ok, paused, no_scope, scope_refused, blocked]
+        since:
+          type: string
+          format: date-time
+        accepted:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Scopes the collector has accepted and runs, or would run if it were not paused or blocked.
+        refused:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Scopes it has refused.
+        refused_reason:
+          type: string
+          enum: [signature, unknown_key, version, validity, list_unreadable, keys_unreadable, other]
+          description: Present exactly when state is scope_refused.
+        last_attempt:
+          type: string
+          format: date-time
+          description: When the collector last tried to read the list of scopes; absent before the first time.
+        last_success:
+          type: string
+          format: date-time
+          description: When it last read the list.
+        last_finished:
+          type: string
+          format: date-time
+          description: When a scan last ran to its end.
+    SearchReport:
+      type: object
+      additionalProperties: false
+      description: One search of the scope scope_id in its version.
+      required: [scope_id, version, state, counts]
+      properties:
+        scope_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        state:
+          type: string
+          enum: [not_allowed, trial, waiting_after_trial, running, outside_window, stopped, finished, finished_incomplete]
+          description: |
+            not_allowed: the collector's own settings do not allow the whole
+            search, so none of it runs. trial and waiting_after_trial: the
+            first small part and the wait after it. outside_window: waits for
+            a window. stopped: see stop_reason. finished: every planned
+            attempt was made (tried equals planned). finished_incomplete:
+            ended without some of them.
+        stop_reason:
+          type: string
+          enum: [person, health_check, no_known_server, trial_check, cannot_reach_network, repeated_restarts, state_damaged]
+          description: |
+            Present exactly when state is stopped. person: a pause set by a
+            person. health_check: known servers stopped answering.
+            no_known_server: none answered at the start. trial_check: servers
+            of the trial did not answer again. cannot_reach_network: errors on
+            the collector's own side. repeated_restarts: three starts without
+            progress. state_damaged: the saved position cannot be read.
+        started_at:
+          type: string
+          format: date-time
+          description: When the first connection was allowed; absent when state is not_allowed, required when it ended.
+        ended_at:
+          type: string
+          format: date-time
+          description: Present exactly when state is finished or finished_incomplete; not before started_at.
+        counts:
+          $ref: "#/components/schemas/SearchCounts"
+        blocks_too_small:
+          $ref: "#/components/schemas/BlockCount"
+        blocks_mostly_silent:
+          $ref: "#/components/schemas/BlockCount"
+        blocks_skipped:
+          $ref: "#/components/schemas/BlockCount"
+        blocks_left_out:
+          $ref: "#/components/schemas/BlockCount"
+    BlockCount:
+      type: integer
+      minimum: 0
+      maximum: 288
+      description: |
+        A number of /24 networks in the whole search, never which ones; absent
+        means 0. too_small: too few known servers to judge silence.
+        mostly_silent: more than half of the known servers did not answer.
+        skipped: left after a known server stopped answering. left_out: too
+        few addresses remained after exclusions (metadata-only mode).
+    SearchCounts:
+      type: object
+      additionalProperties: false
+      description: |
+        Totals since the search started. Every list has the same length:
+        either one number for each range, in the order of search.ranges, or
+        exactly one number for the whole search. A collector that hashes host
+        names always sends one number, so that a small range does not tell
+        which address answered.
+
+        The sums, which the core checks; a report that breaks one is 400.
+        1. At every position, certificates, tls_without_certificate,
+           open_without_tls, refused, no_answer and own_errors add up to
+           tried: every attempt made has exactly one of the six results.
+        2. tried is at most planned at every position. In the state finished
+           it is equal at every position; in finished_incomplete it is
+           lower at one position at least.
+        3. Attempts with a server name are in name_attempts only: not in
+           planned, not in tried, and their results not in the six, so a
+           certificate that only such an attempt read is not in
+           certificates.
+        4. Over all positions, planned and name_attempts together are at
+           most 262144, and each of the lists of addresses adds up to at
+           most 65536. name_attempts and names_left_out together are at
+           most 1048576: 16 names for each of 65536 addresses.
+        5. planned is the addresses to try times the ports: the addresses of
+           the range, less the skipped ones (ScopeSearch rule 3), less
+           addresses_excluded, less addresses_denied. An address counts in
+           one of the two only, in addresses_excluded when both hold it,
+           and a skipped address in neither. The addresses of a /24 that is
+           left out (blocks_left_out) count in addresses_denied.
+      required: [planned, tried, certificates, tls_without_certificate, open_without_tls, refused, no_answer, own_errors, name_attempts, names_left_out, addresses_answered, addresses_excluded, addresses_denied, known_silent]
+      properties:
+        planned:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: "Attempts to make: addresses times ports."
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        tried:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts made of those planned, never more.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        certificates:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts that read a certificate.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        tls_without_certificate:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts that found TLS and got no certificate.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        open_without_tls:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts that found an open port without TLS.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        refused:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts that were refused.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        no_answer:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts without an answer.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        own_errors:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts that failed on the collector's own side.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        name_attempts:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Further attempts with a server name; not in planned or tried.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 262144
+        names_left_out:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Attempts with a server name that were not made, because the 262144 attempts of the search were used up.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 1048576
+        addresses_answered:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Addresses that answered on any port.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 65536
+        addresses_excluded:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Addresses left out by the scope.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 65536
+        addresses_denied:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Addresses left out by the collector's own settings.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 65536
+        known_silent:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Endpoints found by an earlier search that did not answer now.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 65536
+    NotAllowedReport:
+      type: object
+      additionalProperties: false
+      description: |
+        What the collector's own settings kept it from contacting: positions
+        in the scope the core sent, never an address, a name or the content
+        of a setting.
+      required: [allow_line, deny_line, scopes]
+      properties:
+        allow_line:
+          $ref: "#/components/schemas/SettingState"
+        deny_line:
+          $ref: "#/components/schemas/SettingState"
+        scopes:
+          type: array
+          maxItems: 32
+          description: The scopes with entries that were not contacted, each once. While deny_line is unreadable nothing at all is contacted and the list is empty.
+          items:
+            $ref: "#/components/schemas/NotAllowedScope"
+        scopes_left_out:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          description: Further scopes that did not fit; absent means 0. More than 0 only when scopes is full.
+    SettingState:
+      type: string
+      enum: [ok, missing, unreadable]
+      description: State of one local setting.
+    NotAllowedScope:
+      type: object
+      additionalProperties: false
+      description: |
+        The entries of one scope that were not contacted, by reason. An entry
+        is a position in targets (or in search.ranges), counted from 0, so it
+        is only valid for exactly this version. All three lists together hold
+        at most 100 positions and never more than total; each is in rising
+        order and no position is in two of them. A collector leaves positions
+        out, never total, to keep the report within its size.
+      required: [scope_id, version, total, denied, always_refused, not_in_allow]
+      properties:
+        scope_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        total:
+          type: integer
+          minimum: 1
+          maximum: 20000
+          description: All entries of this scope that were not contacted.
+        denied:
+          type: array
+          maxItems: 100
+          description: The local list of denied addresses holds the address.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 19999
+        always_refused:
+          type: array
+          maxItems: 100
+          description: The address is of a kind that is never contacted.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 19999
+        not_in_allow:
+          type: array
+          maxItems: 100
+          description: A private address that the local list of allowed networks does not hold.
+          items:
+            type: integer
+            minimum: 0
+            maximum: 19999
+    StateNumber:
+      type: integer
+      format: int64
+      minimum: 0
+      maximum: 9007199254740991
+      description: Rises with every change of a state and never falls.
+    ScanState:
+      type: object
+      additionalProperties: false
+      required: [paused, number, search_continue]
+      properties:
+        paused:
+          type: boolean
+          description: Whether a person stopped scanning in the portal. A pause set on the collector is separate; the collector scans only when both are off.
+        number:
+          $ref: "#/components/schemas/StateNumber"
+        search_continue:
+          $ref: "#/components/schemas/StateNumber"
     ScopeTarget:
       type: object
       additionalProperties: false
@@ -1112,3 +2046,9 @@ components:
           type: integer
         detail:
           type: string
+        code:
+          type: string
+          description: |
+            A fixed word for a refusal that a program must tell from others
+            with the same status: source_ip_not_allowed (403), not_in_use and
+            authentication_unavailable (503). Absent otherwise.
