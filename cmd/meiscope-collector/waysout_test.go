@@ -79,9 +79,12 @@ func outlets(dir string, fset *token.FileSet, files []*ast.File) (c code) {
 						c.wrong = append(c.wrong, in+": the path that takes observations")
 					}
 				case *ast.CallExpr:
-					if imported(info, n.Fun) == submitPath+".New" && len(n.Args) > 2 && types.TypeString(info.TypeOf(n.Args[2]), nil) == thisCommand+".modeSource" {
-						made[ast.Unparen(n.Fun)] = true
-						c.clients++
+					if imported(info, n.Fun) == submitPath+".New" && len(n.Args) > 2 {
+						switch types.TypeString(info.TypeOf(n.Args[2]), nil) {
+						case thisCommand + ".modeSource", "*" + thisCommand + ".dataMode":
+							made[ast.Unparen(n.Fun)] = true
+							c.clients++
+						}
 					}
 				case *ast.Ident:
 					if o := info.Uses[n]; o != nil && o.Pkg() != nil && o.Pkg().Path() == thisCommand && o.Name() == "writeDryRun" {

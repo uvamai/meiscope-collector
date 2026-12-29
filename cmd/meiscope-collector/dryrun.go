@@ -18,7 +18,7 @@ import (
 // redirected to a file or kept in a journal, so a private key must not
 // reach it either. Nothing is written when the guard refuses. indent is
 // the JSON indent ("" for one line).
-func writeDryRun(ctx context.Context, w io.Writer, mode modeSource, obs []submit.Observation, indent string, log *slog.Logger) error {
+func writeDryRun(ctx context.Context, w io.Writer, mode submitMode, obs []submit.Observation, indent string, log *slog.Logger) error {
 	obs, err := dryRunForm(ctx, mode, obs, log)
 	if err != nil {
 		return err
@@ -30,7 +30,7 @@ func writeDryRun(ctx context.Context, w io.Writer, mode modeSource, obs []submit
 
 // dryRunForm returns obs as writeDryRun writes them, or why they may not be
 // written.
-func dryRunForm(ctx context.Context, mode modeSource, obs []submit.Observation, log *slog.Logger) ([]submit.Observation, error) {
+func dryRunForm(ctx context.Context, mode submitMode, obs []submit.Observation, log *slog.Logger) ([]submit.Observation, error) {
 	if err := submit.CheckObservations(obs); err != nil {
 		return nil, err
 	}

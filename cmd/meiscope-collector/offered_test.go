@@ -68,6 +68,18 @@ func TestTheModeIsNotOffered(t *testing.T) {
 						t.Errorf("%s: the switch is set", c.fset.Position(n.Pos()))
 					}
 				}
+			case *ast.ValueSpec:
+				// The declaration itself must say false: earlier tests may have
+				// set the variable back, so the run-time check above cannot see
+				// a shipped "= true".
+				for j, nm := range n.Names {
+					if nm.Name != "metadataOnlyOffered" || len(n.Values) <= j {
+						continue
+					}
+					if i, ok := n.Values[j].(*ast.Ident); !ok || i.Name != "false" {
+						t.Errorf("%s: the switch is not declared false", c.fset.Position(n.Pos()))
+					}
+				}
 			case *ast.UnaryExpr:
 				if i, ok := n.X.(*ast.Ident); ok && n.Op == token.AND && i.Name == "metadataOnlyOffered" {
 					t.Errorf("%s: the switch can be set from elsewhere", c.fset.Position(n.Pos()))

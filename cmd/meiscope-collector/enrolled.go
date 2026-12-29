@@ -256,6 +256,8 @@ type enrolledRuntime struct {
 
 	readMode func(context.Context) (privacy.Policy, error) // see loadMode
 
+	dm *dataMode // reads the core's answer about its data mode; the gate of submissions
+
 	mu        sync.Mutex
 	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
 	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
@@ -342,9 +344,12 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		rt.noteCoreAnswer(ctx, gen, status)
 	}}), time.Minute)
 	// Until the mode is read nothing is sent; renewal, scopes and owned domains
-	// do not pass the gate.
+	// do not pass the gate. The gate also reads the core's answer about its own
+	// data mode and gates sending on it.
 	mode := modeSource(func() privacy.Policy { return rt.currentMode() })
-	sub, err := submit.New(store.CoreURL(), hc, mode, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log))
+	dm := newDataMode(mode, deps.clk, log, true, stopFilePath(getenv))
+	sub, err := submit.New(store.CoreURL(), hc, dm, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log),
+		submit.WithDataMode(dm.header), submit.WithDataModeAnswer(dm.note))
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +370,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		return nil, fmt.Errorf("pinned scope-signing keys in %s: %w", dir, err)
 	}
 	rt = &enrolledRuntime{
-		store: store, sub: sub, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
+		store: store, sub: sub, dm: dm, refresh: refresh, ctEvery: ctEvery, clk: deps.clk, log: log,
 		renewer:  &enrol.Renewer{Store: store, Client: ecl, Clock: deps.clk, Log: log, SaveFirst: deps.saveFirst, ErrorText: func(err error) string { return rt.shown.text(err) }},
 		readMode: func(ctx context.Context) (privacy.Policy, error) { return modeToCollect(ctx, getenv, true) },
 	}
@@ -414,14 +419,14 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		rt.log.WarnContext(context.Background(), allowMissingMessage)
 	}
 	rt.sched = newSchedule(func() ([]scope.Signed, error) {
-		if !rt.mayCollect() || rt.denyErr != nil {
+		if !rt.mayCollect() || !rt.dm.collectingAllowed() || rt.denyErr != nil {
 			return nil, nil
 		}
 		return rt.scopes.Signed(), nil
 	}, keys, schedTracker, log, deny, allow, allowUnreadable)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
-	send := submitTo(mode, sub, log)
+	send := submitTo(dm, sub, log)
 	rt.sched.submit = func(ctx context.Context, obs []submit.Observation) error {
 		// A refused collector sends nothing: what the cancelled run gathered
 		// under scopes the core has withdrawn is discarded.
@@ -452,7 +457,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 			return nil, err
 		}
 		rt.ctPoll = func(ctx context.Context) error {
-			return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, "", io.Discard, log)
+			return pollOnce(ctx, poller, st, ctCfg.StateFile, dm, sub, "", io.Discard, log)
 		}
 	}
 	rt.watchCredentialFile(getenv)
@@ -651,6 +656,9 @@ func (rt *enrolledRuntime) isRefused() bool {
 // refusal is confirmed is cancelled there (noteCoreAnswer), so it submits
 // nothing and keeps no progress; what it found is found again after recovery.
 func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
+	if !rt.dm.collectingAllowed() {
+		return nil // the core's answer does not allow polling
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	rt.mu.Lock()
@@ -844,11 +852,19 @@ const blockedByLock = "state_directory_locked"
 // blockedByMode: the mode does not allow it (loadMode). The log has the cause.
 const blockedByMode = "privacy_mode"
 
+// blockedByStop: a clear-mode host_not_masked, or the stop file it left,
+// keeps the collector from scanning and sending until a genuine full answer.
+const blockedByStop = "privacy_stop"
+
 // privacyStatus says in which form observations are sent. KeyID and Dropped are
-// there in metadata-only mode only.
+// there in metadata-only mode only. CoreMode is what the core reported its own
+// data mode to be.
 type privacyStatus struct {
 	Mode  string `json:"mode"` // full, metadata_only or unknown
 	KeyID string `json:"key_id,omitempty"`
+	// CoreMode is what the core answered with the data-mode header: full,
+	// metadata_only, unknown, or server_too_old; empty until it has answered.
+	CoreMode string `json:"core_mode,omitempty"`
 	// Dropped counts, by reason, the observations since the start that had no
 	// form without names.
 	Dropped map[privacy.Reason]int64 `json:"dropped,omitempty"`
@@ -959,6 +975,8 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		st.Blocked = blockedByMode
 	case rt.denyErr != nil:
 		st.Blocked = blockedByDeny
+	case rt.dm.isEnded():
+		st.Blocked = blockedByStop
 	}
 	switch {
 	case rt.allowErr != nil:
@@ -969,6 +987,7 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		st.InternalAllow = internalAllowMissing
 	}
 	st.Privacy = statusOf(rt.policy)
+	st.Privacy.CoreMode = rt.dm.status()
 	// CT polling starts only once the mode is loaded (run), so a service that
 	// is blocked must not say that CT is enabled.
 	st.CT = ctPollState{Enabled: rt.ctPoll != nil && rt.policy.Valid(), LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}

@@ -252,7 +252,7 @@ func TestEnrolledRunRenewsAndUsesTheNewCertificate(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- serveWith(ctx, ln, quietLog(), time.Hour, nil, rt, false) }()
 
-	waitSleepers(t, clk, 2) // the renewer waits for RenewAt, the scopes for the next refresh
+	waitSleepers(t, clk, 2) // the renewer waits for RenewAt and the scopes for the next refresh
 	first := f.core.SerialsFor(submit.ScopesPath)
 	if len(first) != 1 || first[0] == "" || f.core.Requests(enrol.CertificatePath) != 0 {
 		t.Fatalf("scopes %v, renewals %d", first, f.core.Requests(enrol.CertificatePath))
@@ -479,7 +479,7 @@ func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
 	}
 	events.want(t, winservice.CertificateExpired)
 	clk.Advance(time.Second)
-	waitSleepers(t, clk.Manual, 2) // the renewal and the scopes
+	waitSleepers(t, clk.Manual, 3) // the renewal, the scopes and CT
 	for deadline := time.Now().Add(30 * time.Second); rt.scopes.Status().Count == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("it does not go on: %+v", rt.status())

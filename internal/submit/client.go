@@ -48,6 +48,27 @@ type Gate interface {
 	Check(obs []Observation) error
 }
 
+// HeaderDataMode is the header in which the collector and the core tell each
+// other the data mode: the collector sends its own, the core its answer.
+const HeaderDataMode = "Meiscope-Data-Mode"
+
+// The values of HeaderDataMode. An empty value with the header present counts
+// as DataModeUnknown, never as missing.
+const (
+	DataModeFull         = "full"
+	DataModeMetadataOnly = "metadata_only"
+	DataModeUnknown      = "unknown"
+)
+
+// DataModeAnswer is what the core answered with the header: the HTTP status,
+// the header value, and whether the header was present at all. A present header
+// counts with every status; only its absence is judged by the status.
+type DataModeAnswer struct {
+	Status  int
+	Value   string
+	Present bool
+}
+
 // Client submits observation batches.
 type Client struct {
 	base      *url.URL
@@ -59,6 +80,14 @@ type Client struct {
 	maxWire   int
 	userAgent string
 	log       *slog.Logger
+
+	// sendMode is the collector's own data mode, sent in HeaderDataMode on
+	// every request. It returns "" while the mode is not known, and nothing is
+	// sent then.
+	sendMode func() string
+	// modeAnswer is called for every answer, with the header of the core, if
+	// any. It is not called for a network error, which has no answer.
+	modeAnswer func(DataModeAnswer)
 
 	mu      sync.Mutex
 	unknown map[string]bool // unknown rejection codes already logged, at most maxUnknownCodes and otherUnknownCodes
@@ -88,6 +117,16 @@ func WithLogger(l *slog.Logger) Option { return func(cl *Client) { cl.log = l } 
 
 // WithUserAgent sets the User-Agent header.
 func WithUserAgent(ua string) Option { return func(cl *Client) { cl.userAgent = ua } }
+
+// WithDataMode sets the collector's own data mode, sent in HeaderDataMode. An
+// empty answer sends no header.
+func WithDataMode(mode func() string) Option { return func(cl *Client) { cl.sendMode = mode } }
+
+// WithDataModeAnswer reports the header of every answer of the core, with its
+// status. It is not called for a network error.
+func WithDataModeAnswer(fn func(DataModeAnswer)) Option {
+	return func(cl *Client) { cl.modeAnswer = fn }
+}
 
 // New returns a client for the core at base (an absolute URL). hc carries the
 // collector's mTLS identity once enrolment exists. gate is asked about every
@@ -183,7 +222,7 @@ func (c *Client) sendSplit(ctx context.Context, obs []Observation, offset int, r
 		}
 		return c.sendSplit(ctx, obs[half:], offset+half, res)
 	}
-	br, err := c.post(ctx, body, len(obs))
+	br, err := c.post(ctx, body, len(obs), func() error { return c.gate.Check(obs) })
 	if err != nil {
 		return err
 	}
@@ -270,10 +309,12 @@ func (c *Client) encode(obs []Observation) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// post sends a batch of n observations.
-func (c *Client) post(ctx context.Context, body []byte, n int) (ObservationBatchResult, error) {
+// post sends a batch of n observations. recheck is asked again before every
+// attempt of the request, retries included, so that a batch the core's answer
+// has since forbidden is not sent again; its error ends the call.
+func (c *Client) post(ctx context.Context, body []byte, n int, recheck func() error) (ObservationBatchResult, error) {
 	var out ObservationBatchResult
-	err := c.do(ctx, http.MethodPost, ObservationsPath, body, http.StatusAccepted, answerBase+int64(n)*answerPerObs, func(b []byte) (err error) {
+	err := c.do(ctx, http.MethodPost, ObservationsPath, body, http.StatusAccepted, answerBase+int64(n)*answerPerObs, recheck, func(b []byte) (err error) {
 		out, err = decodeBatchResult(b, n)
 		return err
 	})
@@ -287,7 +328,7 @@ func (c *Client) post(ctx context.Context, body []byte, n int) (ObservationBatch
 // /collector/v1/owned-domains), the domains the CT poller queries.
 func (c *Client) OwnedDomains(ctx context.Context) ([]string, error) {
 	var out []string
-	err := c.do(ctx, http.MethodGet, OwnedDomainsPath, nil, http.StatusOK, maxResponseBytes, func(b []byte) (err error) {
+	err := c.do(ctx, http.MethodGet, OwnedDomainsPath, nil, http.StatusOK, maxResponseBytes, nil, func(b []byte) (err error) {
 		var a struct {
 			Domains json.RawMessage `json:"domains"`
 		}
@@ -307,7 +348,7 @@ func (c *Client) OwnedDomains(ctx context.Context) ([]string, error) {
 // trusted until each is verified with the pinned keys (scope.VerifyKeyring).
 func (c *Client) Scopes(ctx context.Context) ([]scope.Signed, error) {
 	var out []scope.Signed
-	err := c.do(ctx, http.MethodGet, ScopesPath, nil, http.StatusOK, maxResponseBytes, func(b []byte) (err error) {
+	err := c.do(ctx, http.MethodGet, ScopesPath, nil, http.StatusOK, maxResponseBytes, nil, func(b []byte) (err error) {
 		var a struct {
 			Scopes json.RawMessage `json:"scopes"`
 		}
@@ -327,10 +368,18 @@ func (c *Client) Scopes(ctx context.Context) ([]scope.Signed, error) {
 
 // do sends one request, retrying network errors, 429 and 5xx with back-off,
 // and gives the body of a want-status answer, at most limit bytes, to decode.
-// Any other status is a PermanentError.
-func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, limit int64, decode func([]byte) error) error {
+// Any other status is a PermanentError. recheck, when not nil, is asked again
+// before every retry (the first send is already gated by the caller's encode);
+// its error ends the call, so a gate that the first answer made refuse stops
+// the retries.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, limit int64, recheck func() error, decode func([]byte) error) error {
 	endpoint := c.base.JoinPath(path).String()
 	for attempt := 0; ; attempt++ {
+		if attempt > 0 && recheck != nil {
+			if err := recheck(); err != nil {
+				return err
+			}
+		}
 		var rd io.Reader
 		if body != nil {
 			rd = bytes.NewReader(body)
@@ -347,7 +396,20 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, want 
 		if c.userAgent != "" {
 			req.Header.Set("User-Agent", c.userAgent)
 		}
+		if c.sendMode != nil {
+			if m := c.sendMode(); m != "" {
+				req.Header.Set(HeaderDataMode, m)
+			}
+		}
 		resp, err := c.hc.Do(req)
+		if err == nil && c.modeAnswer != nil {
+			values, present := resp.Header[HeaderDataMode]
+			value := ""
+			if len(values) > 0 {
+				value = values[0]
+			}
+			c.modeAnswer(DataModeAnswer{Status: resp.StatusCode, Value: value, Present: present})
+		}
 		var hdr http.Header
 		switch {
 		case err != nil:

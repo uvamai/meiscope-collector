@@ -457,16 +457,18 @@ func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *sco
 }
 
 // submitTo sends observations with sub, in the form of the mode, and logs the
-// core's answer.
-func submitTo(mode modeSource, sub *submit.Client, log *slog.Logger) func(context.Context, []submit.Observation) error {
+// core's answer. Records the core refused wrongly are offered again.
+func submitTo(mode submitMode, sub *submit.Client, log *slog.Logger) func(context.Context, []submit.Observation) error {
 	return func(ctx context.Context, obs []submit.Observation) error {
 		obs, lost, err := mode.apply(ctx, obs, log)
 		if err != nil {
 			return err
 		}
 		lost() // a run is not repeated for them
+		obs = append(mode.held(), obs...)
 		res, err := sub.Submit(ctx, obs)
 		if err == nil {
+			mode.noteResult(obs, res)
 			log.InfoContext(ctx, "observations submitted", "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", len(res.Rejected))
 		}
 		return err

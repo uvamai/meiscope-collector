@@ -19,6 +19,36 @@ func inMode(p privacy.Policy) modeSource { return func() privacy.Policy { return
 // Check implements submit.Gate.
 func (m modeSource) Check(obs []submit.Observation) error { return m().Check(obs) }
 
+// submitMode is what every way of sending observations needs: the form of the
+// mode, and what to do with the core's answer and its rejections.
+type submitMode interface {
+	policy() privacy.Policy
+	apply(ctx context.Context, obs []submit.Observation, log *slog.Logger) (out []submit.Observation, lost func(), err error)
+	Check(obs []submit.Observation) error
+	// held returns the observations a previous answer refused wrongly, to be
+	// offered again; the zero mode holds none.
+	held() []submit.Observation
+	// noteResult acts on the core's rejections.
+	noteResult(obs []submit.Observation, res submit.Result)
+	// collectingAllowed reports whether reading the sources is allowed now. A
+	// command without a core answer always collects; the dataMode stops a
+	// clear collector on metadata_only.
+	collectingAllowed() bool
+}
+
+// policy is the mode itself.
+func (m modeSource) policy() privacy.Policy { return m() }
+
+// held: a command without a core answer holds nothing.
+func (m modeSource) held() []submit.Observation { return nil }
+
+// noteResult: a command without a core answer does nothing with rejections.
+func (m modeSource) noteResult([]submit.Observation, submit.Result) {}
+
+// collectingAllowed: a command without a core answer always collects; the form
+// of the observations is checked by apply, which refuses a missing mode.
+func (m modeSource) collectingAllowed() bool { return true }
+
 // apply returns obs in the form of the mode. Everything that sends observations
 // calls it first; Check then finds what did not go through it. What the mode does
 // not let out is counted in the log and for GET /status, never named, when the

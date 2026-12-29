@@ -67,6 +67,9 @@ func serviceFor(t *testing.T, mode modeSource) (*enrolledFixture, *enrolledRunti
 		return privacy.Policy{}, privacy.ErrNoPolicy
 	}
 	rt.loadMode(context.Background())
+	// As in run, the core's answer is read from the scopes fetched before any
+	// submission; the service's gate sends nothing until then.
+	rt.dm.note(submit.DataModeAnswer{Status: http.StatusOK, Value: submit.DataModeFull, Present: true})
 	return f, rt
 }
 

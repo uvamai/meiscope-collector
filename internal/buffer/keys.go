@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -47,6 +48,10 @@ import (
 const (
 	keyPrefix = "key-"
 	maxKeyAge = 24 * time.Hour
+	// keyNameFlushWait is how long the name of a new key file may take to reach
+	// the disk before the change waits for it. On Windows a write-out can be
+	// refused for a moment while somebody still has the file open.
+	keyNameFlushWait = 3 * time.Second
 )
 
 // key is a data key; the one of Options.Key has the number 0.
@@ -174,6 +179,27 @@ func (b *Buffer) settleKeys(all []found, damaged []uint32, temps []string) error
 	if len(b.keys) == 0 {
 		return b.newKey()
 	}
+	// The current key is the highest one, but a key that was made and could not
+	// reach the disk cannot be the current one: data under it would lose its key
+	// in a power loss. Only the highest can be such a key, so it is the one to
+	// check; if its name cannot be made durable it is put aside and the previous
+	// key stays.
+	if b.namesCanBeLost() {
+		n := slices.Max(slices.Collect(maps.Keys(b.keys)))
+		if err := b.flushKeyName(b.keyPath(n)); err != nil {
+			if !errors.Is(err, fsutil.ErrNotFlushed) {
+				return err
+			}
+			if err := b.setAside(b.keyPath(n), keyName(n)); err != nil {
+				return err
+			}
+			b.opts.Log.Error("buffer: "+b.asideText()+" a key whose name could not be made durable; what it encrypted is lost", "key", n)
+			delete(b.keys, n)
+			if len(b.keys) == 0 {
+				return b.newKey()
+			}
+		}
+	}
 	b.key = b.keys[slices.Max(slices.Collect(maps.Keys(b.keys)))]
 	return nil
 }
@@ -253,10 +279,77 @@ func (b *Buffer) newKey() error {
 		}
 		return err
 	}
+	// A key is judged as soon as it is made, not only when it is read again at
+	// the next start: one that is not a private file of this user is removed
+	// before anything is written under it.
+	if err := b.judgeKey(path); err != nil {
+		_ = b.fs.Remove(path)
+		return err
+	}
+	made := key{number, aead, b.opts.Clock.Now()}
 	b.lastKey = number
-	b.key = key{number, aead, b.opts.Clock.Now()}
-	b.keys[number] = b.key
+	b.keys[number] = made
+	// The new key is of no use while its name can be lost: a power loss would
+	// then take the key back after the old one is gone. Until its name is on
+	// the disk, the previous key stays current and the change waits; rewrite
+	// makes it current once the name is there.
+	if b.namesCanBeLost() {
+		if err := b.flushKeyName(path); err != nil {
+			return namePending(err)
+		}
+	}
+	b.key = made
 	return nil
+}
+
+// namesCanBeLost reports whether a name that was written out can still be taken
+// back by a power loss (Windows): then a name must be confirmed on the disk
+// before data that needs it is relied on. On the other systems the directory
+// sync of a write already made the name durable.
+func (b *Buffer) namesCanBeLost() bool {
+	_, ok := b.fs.(fsutil.NameSyncer)
+	return ok
+}
+
+// judgeKey opens a key file the way readKeys does and says whether it is fit to
+// use: a private file of this user only. What openPrivate refuses is a file
+// another user can read or change.
+func (b *Buffer) judgeKey(path string) error {
+	f, err := openPrivate(b.fs, path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// flushKeyName makes the name of a new key file durable. A name that cannot be
+// written out is tried again for keyNameFlushWait; only when it is still not on
+// the disk after that is the error returned, so the caller keeps the previous
+// key and tries later.
+func (b *Buffer) flushKeyName(path string) error {
+	deadline := b.opts.Clock.Now().Add(keyNameFlushWait)
+	for {
+		err := fsutil.SyncName(b.fs, path)
+		if err == nil || !errors.Is(err, fsutil.ErrNotFlushed) {
+			return err
+		}
+		if !b.opts.Clock.Now().Before(deadline) {
+			return err
+		}
+		if err := b.opts.Clock.Sleep(context.Background(), time.Second); err != nil {
+			return err
+		}
+	}
+}
+
+// namePending is the error of a name that could not be made durable during a
+// key change: ErrNoRoom when it is worth another try (so the previous key stays
+// and the change waits), the error itself otherwise.
+func namePending(err error) error {
+	if errors.Is(err, fsutil.ErrNotFlushed) {
+		return fmt.Errorf("%w: %w", ErrNoRoom, err)
+	}
+	return err
 }
 
 // KeyChangeWaits says what to do when KeyChangePending is true, for a log or a
@@ -337,6 +430,19 @@ func (b *Buffer) dropIdleKeys() {
 
 // rewrite does steps 2 to 4 for everything that is not under the current key.
 func (b *Buffer) rewrite() error {
+	// A key that was made but not yet activated, because its name could not be
+	// made durable, becomes the current key only once its name is on the disk:
+	// until then data must not be written under it, or a power loss could leave
+	// the data without its key.
+	if b.namesCanBeLost() && len(b.keys) > 1 {
+		highest := slices.Max(slices.Collect(maps.Keys(b.keys)))
+		if highest != b.key.number {
+			if err := b.flushKeyName(b.keyPath(highest)); err != nil {
+				return namePending(err)
+			}
+			b.key = b.keys[highest]
+		}
+	}
 	if len(b.keys) == 1 {
 		return nil // every segment in use has one of the keys
 	}
@@ -354,6 +460,14 @@ func (b *Buffer) rewrite() error {
 			if err := s.rewriteSegment(seg); err != nil {
 				return err
 			}
+			// The segment now holds the new key, but its name is not durable
+			// yet. It must be on the disk before the old key goes, or a power
+			// loss brings back the old form without its key.
+			if b.namesCanBeLost() {
+				if err := fsutil.SyncName(b.fs, s.path(seg)); err != nil {
+					return namePending(err)
+				}
+			}
 		}
 		// A failed call may have left the file with the next number behind
 		// (undo). It would be taken for a loss without its key.
@@ -363,6 +477,13 @@ func (b *Buffer) rewrite() error {
 		if s.positioned && s.positionKey != b.key.number {
 			if err := s.ack(s.acked); err != nil {
 				return noRoom(err)
+			}
+			// The position, like the segments, is under the new key now; its
+			// name has to be durable before the old key goes.
+			if b.namesCanBeLost() {
+				if err := fsutil.SyncName(b.fs, filepath.Join(s.dir(), positionName)); err != nil {
+					return namePending(err)
+				}
 			}
 		}
 		// A deleted segment must not come back after a power loss when its

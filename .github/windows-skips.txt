@@ -38,6 +38,7 @@ cmd/meiscope-collector tokenfile_unix_test.go # POSIX owners, symbolic links, re
 cmd/meiscope-collector vault_unix_test.go # POSIX modes and owners; Windows: vault_windows_test.go
 internal/buffer private_unix_test.go # POSIX owners; Windows: windows_test.go
 internal/buffer fulldisk_unix_test.go # small file systems that are really full
+internal/buffer keys_judge_unix_test.go # POSIX owners and modes of the key judge; Windows: windows_test.go
 internal/credential shared_unix_test.go # POSIX owners and links; Windows: file_windows_test.go
 internal/enrol fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil/fulldisk fulldisk_unix_test.go # small file systems that are really full
