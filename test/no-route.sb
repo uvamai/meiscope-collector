@@ -2,11 +2,11 @@
 ;; with: sandbox-exec -f test/no-route.sb go test ./pkg/probe/
 ;; The profile allows network only to the loopback, so a probe test that dials
 ;; a non-loopback address fails. Files and processes are left to the sandbox's
-;; usual defaults; only network is narrowed.
+;; allowed (allow default); only network is narrowed to the loopback.
 (version 1)
+(allow default)
 (deny network-outbound)
 (deny network-inbound)
-(allow network-outbound (remote ip "127.0.0.0/8"))
-(allow network-outbound (remote ip "::1"))
-(allow network-inbound (local ip "127.0.0.0/8"))
-(allow network-inbound (local ip "::1"))
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network* (local ip "localhost:*") (remote ip "localhost:*"))

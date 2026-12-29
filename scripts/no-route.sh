@@ -11,10 +11,14 @@ export MEISCOPE_NO_ROUTE=1
 
 case "$(uname -s)" in
   Darwin)
-    exec sandbox-exec -f test/no-route.sb go test -count=1 ./pkg/probe/
+    GO_BIN="$(command -v go)"
+    exec sandbox-exec -f test/no-route.sb "$GO_BIN" test -count=1 ./pkg/probe/
     ;;
   Linux)
-    exec unshare -n sh -c 'ip link set lo up && exec go test -count=1 ./pkg/probe/'
+    # unshare needs CAP_SYS_ADMIN: on CI runners that means sudo. -E keeps the
+    # Go environment; the inner shell reuses this go binary by full path.
+    GO_BIN="$(command -v go)"
+    exec sudo -E unshare -n sh -c "ip link set lo up && exec \"$GO_BIN\" test -count=1 ./pkg/probe/"
     ;;
   *)
     echo "no-route barrier: no support for $(uname -s)" >&2
