@@ -48,7 +48,7 @@ func TestRemoveStateDeletesTheState(t *testing.T) {
 		return ""
 	}
 	var stderr strings.Builder
-	if err := removeStateCmd(&stderr, getenv); err != nil {
+	if err := removeStateCmd(&stderr, getenv, nil); err != nil {
 		t.Fatalf("remove-state: %v (%s)", err, stderr.String())
 	}
 	if _, err := os.Lstat(outer); !os.IsNotExist(err) {
@@ -71,7 +71,7 @@ func TestRemoveStateKeepsTheStateWithoutDeleteState(t *testing.T) {
 	makeDataFolder(t)
 	getenv := func(string) string { return "" }
 	var stderr strings.Builder
-	if err := removeStateCmd(&stderr, getenv); err != nil {
+	if err := removeStateCmd(&stderr, getenv, nil); err != nil {
 		t.Fatalf("remove-state: %v (%s)", err, stderr.String())
 	}
 	state := identity.DefaultDir()
@@ -95,7 +95,7 @@ func TestRemoveStateStopsForTheService(t *testing.T) {
 		return ""
 	}
 	var stderr strings.Builder
-	if err := removeStateCmd(&stderr, getenv); err == nil || !strings.Contains(err.Error(), "still there") {
+	if err := removeStateCmd(&stderr, getenv, nil); err == nil || !strings.Contains(err.Error(), "still there") {
 		t.Fatalf("remove-state: %v", err)
 	}
 	if _, err := os.Lstat(installDir()); err != nil {

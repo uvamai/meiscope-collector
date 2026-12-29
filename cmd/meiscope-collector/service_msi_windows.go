@@ -46,13 +46,17 @@ const (
 // they are in, and the service has no standard error to complain to.
 func serviceCmd(args []string, stdout, stderr io.Writer, process func(string) string) int {
 	var err error
-	switch strings.Join(args, " ") {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage+serviceUsage)
+		return 2
+	}
+	switch args[0] {
 	case "run":
 		err = winservice.Run(func(ctx context.Context) (winservice.Job, error) { return startService(ctx, process) })
 	case "prepare":
 		err = prepareService(stdout)
 	case "remove-state":
-		err = removeStateCmd(stderr, process)
+		err = removeStateCmd(stderr, process, args[1:])
 	default:
 		fmt.Fprint(stderr, usage+serviceUsage)
 		return 2
@@ -271,10 +275,24 @@ func notOurs(err error) error {
 // removeStateCmd removes the state, logs and settings of a collector that the
 // installer has removed. It runs only when the service is gone. The state goes
 // only with DELETESTATE=1, and never when Windows rollback is switched off.
-// What cannot be removed is named and the removal goes on.
-func removeStateCmd(stderr io.Writer, getenv func(string) string) error {
-	deleteState := strings.TrimSpace(getenv("DELETESTATE")) == "1"
-	rollbackOff := strings.TrimSpace(getenv("DISABLEROLLBACK")) == "1"
+// What cannot be removed is named and the removal goes on. args are the
+// KEY=value pairs the installer puts after the command (DELETESTATE=1,
+// DISABLEROLLBACK=1); the process environment is checked before them.
+func removeStateCmd(stderr io.Writer, getenv func(string) string, args []string) error {
+	passed := map[string]string{}
+	for _, a := range args {
+		if k, v, ok := strings.Cut(a, "="); ok {
+			passed[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	lookup := func(name string) string {
+		if v, ok := passed[name]; ok {
+			return v
+		}
+		return getenv(name)
+	}
+	deleteState := strings.TrimSpace(lookup("DELETESTATE")) == "1"
+	rollbackOff := strings.TrimSpace(lookup("DISABLEROLLBACK")) == "1"
 	if err := removeStateDecide(serviceGone, deleteState, rollbackOff); err != nil {
 		return err
 	}
