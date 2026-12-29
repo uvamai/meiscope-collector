@@ -56,7 +56,9 @@ func TestManagedIdentityBypassesProxy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = c.Get("http://169.254.169.254/metadata/identity/oauth2/token")
+			if resp, err := c.Get("http://169.254.169.254/metadata/identity/oauth2/token"); err == nil {
+				_ = resp.Body.Close()
+			}
 			select {
 			case seen := <-got:
 				t.Fatalf("the proxy saw the metadata request: %q", seen)

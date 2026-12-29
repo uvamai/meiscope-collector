@@ -242,13 +242,13 @@ func TestRecheckBlockSurvivesRemovedFile(t *testing.T) {
 	}{
 		"a key without a mark appears": {
 			func(t *testing.T, dir string) { storeHostnameKey(t, dir, privacy.NewKey().Text()) },
-			func(t *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, credential.DefaultFile)) },
+			func(_ *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, credential.DefaultFile)) },
 		},
 		"the file is damaged": {
-			func(t *testing.T, dir string) {
+			func(_ *testing.T, dir string) {
 				_ = os.WriteFile(filepath.Join(dir, credential.DefaultFile), []byte("x"), 0o600)
 			},
-			func(t *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, credential.DefaultFile)) },
+			func(_ *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, credential.DefaultFile)) },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -317,8 +317,8 @@ func TestRestoreFilesInEitherOrderResumes(t *testing.T) {
 		runUntilTheEnd(t, rt)
 		waitSleepers(t, clk, 3)
 		cf, kf := filepath.Join(f.dir, credential.DefaultFile), filepath.Join(f.dir, credential.DefaultKeyFile)
-		oc, _ := os.ReadFile(cf)
-		ok, _ := os.ReadFile(kf)
+		oc, _ := os.ReadFile(cf) //nolint:gosec // G304: a path under the test directory
+		ok, _ := os.ReadFile(kf) //nolint:gosec // G304: a path under the test directory
 		_ = os.WriteFile(cf, []byte("x"), 0o600)
 		_ = os.Remove(kf)
 		clk.Advance(time.Hour)
@@ -327,9 +327,9 @@ func TestRestoreFilesInEitherOrderResumes(t *testing.T) {
 		b1 := rt.status()
 		put := func(k bool) {
 			if k {
-				_ = os.WriteFile(kf, ok, 0o600)
+				_ = os.WriteFile(kf, ok, 0o600) //nolint:gosec // G703: a path under the test directory
 			} else {
-				_ = os.WriteFile(cf, oc, 0o600)
+				_ = os.WriteFile(cf, oc, 0o600) //nolint:gosec // G703: a path under the test directory
 			}
 		}
 		put(keyFirst)
