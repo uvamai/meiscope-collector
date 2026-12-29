@@ -214,8 +214,9 @@ func TestNotUsedWithoutAFlush(t *testing.T) {
 			}
 			s.accepted()
 			s.requests(1)
-			if n := strings.Count(s.log.String(), "is not used; trying again"); n != 1 || !strings.Contains(s.log.String(), "did not confirm") {
-				t.Fatalf("%d warnings: %s", n, s.log.String())
+			hours := int(c.until / time.Hour)
+			if n := strings.Count(s.log.String(), "is not used; trying again"); n < hours-1 || n > hours+1 || !strings.Contains(s.log.String(), "did not confirm") {
+				t.Fatalf("%d warnings in %v, want about one an hour: %s", n, c.until, s.log.String())
 			}
 		})
 	}
@@ -419,6 +420,84 @@ func TestSavedRenewalThatCannotBeUsed(t *testing.T) {
 		s.isNew(true)
 		s.accepted()
 	})
+}
+
+// TestSavedRenewalWarningTextWithoutTheFileName: a failure whose message holds
+// a random temporary file name is the same warning; it is logged once, again an
+// hour later, and a different failure is logged at once.
+func TestSavedRenewalWarningTextWithoutTheFileName(t *testing.T) {
+	s := newSavedRun(t)
+	fail, calls, what := false, 0, ""
+	ran := enrol.OnFlush(
+		func(st *identity.Store) error {
+			if !fail {
+				return st.FlushRenewal()
+			}
+			calls++
+			if what != "" {
+				return errors.New(what)
+			}
+			return fmt.Errorf("write renewal.pending: openat .renewal.pending-%d: permission denied", calls)
+		},
+		func(st *identity.Store) error { return st.FlushIdentity() })
+	defer ran()
+	s.due()
+	const warning = "is not used; trying again"
+	fail = true
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	if n := strings.Count(s.log.String(), warning); n != 1 {
+		t.Fatalf("%d warnings after the first failure, want 1:\n%s", n, s.log.String())
+	}
+	first := s.clk.Now()
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	if n := strings.Count(s.log.String(), warning); n != 1 {
+		t.Fatalf("%d warnings for the same failure with another temporary file name, want 1:\n%s", n, s.log.String())
+	}
+	s.clk.Advance(first.Add(59 * time.Minute).Sub(s.clk.Now()))
+	s.step(enrol.UseAfter)
+	if n := strings.Count(s.log.String(), warning); n != 1 {
+		t.Fatalf("%d warnings 59 minutes after the first, want 1:\n%s", n, s.log.String())
+	}
+	s.clk.Advance(first.Add(time.Hour).Sub(s.clk.Now()))
+	s.step(enrol.UseAfter)
+	if n := strings.Count(s.log.String(), warning); n != 2 {
+		t.Fatalf("%d warnings an hour after the first, want 2:\n%s", n, s.log.String())
+	}
+	what = "disk full"
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	if n := strings.Count(s.log.String(), warning); n != 3 {
+		t.Fatalf("%d warnings after a different failure, want 3:\n%s", n, s.log.String())
+	}
+}
+
+// TestSavedRenewalStatusKeepsTheLastError: after a failure and then a success,
+// the status shows the success and still the error text of the last failure,
+// through the same error text hook.
+func TestSavedRenewalStatusKeepsTheLastError(t *testing.T) {
+	s := newSavedRun(t)
+	s.r.ErrorText = func(err error) string { return "shown: " + err.Error() }
+	var fail error
+	ran := enrol.OnFlush(
+		func(st *identity.Store) error { return errors.Join(fail, st.FlushRenewal()) },
+		func(st *identity.Store) error { return st.FlushIdentity() })
+	defer ran()
+	s.due()
+	fail = errors.New("disk error before use")
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	if st := s.r.Status(); st.Failures != 1 || st.LastError != "shown: disk error before use" {
+		t.Fatalf("after the failure: %+v", st)
+	}
+	fail = nil
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	st := s.r.Status()
+	if st.Failures != 0 || st.LastRenewed.IsZero() || st.LastError != "shown: disk error before use" {
+		t.Fatalf("after the success: %+v", st)
+	}
 }
 
 // TestTimesOfASavedRenewal: other tests use the constant, so only this one

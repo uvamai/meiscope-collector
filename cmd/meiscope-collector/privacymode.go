@@ -12,6 +12,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // envPrivacyMode is one of the two signs of metadata-only mode, the other is
@@ -32,6 +33,11 @@ var metadataOnlyOffered = false
 // errModeNotOffered refuses to collect in metadata-only mode while the switch is
 // off, and to set it up.
 var errModeNotOffered = plain("metadata-only mode is not available in this version of the collector: nothing is collected or sent while this collector is set up for it")
+
+// errCredentialRefused is the text of a named credential file that is there but
+// refused for its owner, rights or form (for example a directory in its
+// place), reported without the path.
+var errCredentialRefused = errors.New("not a regular file, or its owner or rights")
 
 // modeBeforeCollecting is the mode of the log until the mode to collect in is
 // known. Names are shown only when neither sign is there: what cannot be read
@@ -195,6 +201,19 @@ func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, 
 		text, err = src.Get(ctx, credential.RefHostnameKey)
 	}
 	if err != nil {
+		// A credential file place that the settings name and that is not there
+		// has no key: the same answer as for a file without one. One that is
+		// there but refused for its owner, rights or form says so. Neither ever
+		// shows the path.
+		named := getenv(envCredentialFile) != "" && getenv(envCredentialKey) != ""
+		if named {
+			switch {
+			case errors.Is(err, credential.ErrNoFile):
+				err = credential.ErrNotFound
+			case errors.Is(err, statedir.ErrRefused) || errors.Is(err, fs.ErrPermission):
+				err = errCredentialRefused
+			}
+		}
 		return privacy.Key{}, tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent",
 			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup%s; nothing is collected or sent", credential.RefHostnameKey, err, orKeyLost))
 	}

@@ -73,7 +73,7 @@ func (h *logHandler) WithGroup(name string) slog.Handler {
 // ids and names of keys which the core has chosen.
 var logTexts = []string{
 	"adapter", "advice", "component", "ct_interval", "lock", "max_age", "mode", "retry_in",
-	"scope_refresh", "source", "starttls", "stream", "switches", "trusts", "version",
+	"scope_refresh", "source", "starttls", "stream", "switches", "trusts", "use_in", "version",
 }
 
 // logReasons are the reasons of this program under the key "reason", beside the

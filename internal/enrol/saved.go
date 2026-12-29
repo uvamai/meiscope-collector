@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io/fs"
+	"regexp"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/identity"
@@ -39,6 +40,7 @@ type savedRenewal struct {
 	flushed time.Time         // the system first said that it is written out; zero: never
 	leaf    *x509.Certificate // while it is not used
 	said    string            // the last warning, to log each only once
+	saidAt  time.Time         // when said was last logged
 }
 
 // A test replaces these.
@@ -173,7 +175,7 @@ func (r *Renewer) use(ctx context.Context) (time.Duration, bool) {
 	now := r.Clock.Now()
 	r.saved = savedRenewal{stage: stageUsed, since: now}
 	r.mu.Lock()
-	r.failures, r.lastErr, r.lastRenewed = 0, nil, now
+	r.failures, r.lastRenewed = 0, now // the last error stays until another one comes
 	r.mu.Unlock()
 	r.log().InfoContext(ctx, "collector certificate renewed",
 		"collector_id", r.Store.CollectorID(), "not_after", r.Store.NotAfter(), "renew_at", r.Store.RenewAt())
@@ -222,10 +224,28 @@ func (r *Renewer) savedFailed(err error) bool {
 	return r.isNew(err)
 }
 
-// isNew says whether err is another one than the last, so that each is logged
-// once and not every UseAfter.
+// isNew says whether err is another one than the last, or the same one after
+// an hour, so that each is logged once and not every UseAfter. File names and
+// random temporary names do not make an error another one.
 func (r *Renewer) isNew(err error) bool {
-	last := r.saved.said
-	r.saved.said = err.Error()
-	return r.saved.said != last
+	text := withoutFileName(err.Error())
+	now := r.Clock.Now()
+	if text == r.saved.said && now.Before(r.saved.saidAt.Add(time.Hour)) {
+		return false
+	}
+	r.saved.said, r.saved.saidAt = text, now
+	return true
+}
+
+// The two forms of a file name in an error of the system: a path, and a
+// temporary name in the directory of a file.
+var (
+	errPath = regexp.MustCompile(`(^|[\s:'"(])(?:[A-Za-z]:)?[^\s:'"()]*[\\/][^\s:'"()]*`)
+	errTemp = regexp.MustCompile(`(^|[\s:'"(])\.[A-Za-z0-9._-]+-[^\s:'"()]+`)
+)
+
+// withoutFileName is the text of an error with its file names left out.
+func withoutFileName(text string) string {
+	text = errPath.ReplaceAllString(text, "${1}<file>")
+	return errTemp.ReplaceAllString(text, "${1}<file>")
 }

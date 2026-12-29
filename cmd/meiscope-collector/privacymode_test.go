@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -315,5 +316,86 @@ func TestTheServiceInAnotherMode(t *testing.T) {
 				t.Errorf("a credential file was made: %v", err)
 			}
 		})
+	}
+}
+
+// TestKeyPlaceThatIsNotThereIsNoKey: when the settings name a credential file
+// that is missing, or a directory, the key check says what is wrong, never
+// with the path.
+func TestKeyPlaceThatIsNotThereIsNoKey(t *testing.T) {
+	offerMode(t)
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	other := t.TempDir()
+	src := filesIn(other)
+	setMark(t, dir, privacy.NewKey().ID())
+	env := map[string]string{
+		envStateDir: dir, envPrivacyMode: modeMetadataOnly,
+		envCredentialFile: src.Path, envCredentialKey: src.IdentityPath,
+	}
+	get := func() error {
+		_, err := loadPrivacy(context.Background(), envOf(env), true)
+		return err
+	}
+	const (
+		noKey   = "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: credential not found. Put the credential file and its key file back from your backup"
+		refused = "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: not a regular file, or its owner or rights. Put the credential file and its key file back from your backup"
+	)
+	storeCredentials(t, other, `{"api_token":"one"}`) // there, but without a key
+	if err := get(); err == nil || !strings.Contains(err.Error(), noKey) {
+		t.Fatalf("no key in the file: %v", err)
+	}
+	for name, c := range map[string]struct {
+		spoil func()
+		want  string
+	}{
+		"missing file": {func() { _ = os.RemoveAll(src.Path) }, noKey},
+		"a directory": {
+			func() {
+				_ = os.RemoveAll(src.Path)
+				_ = os.MkdirAll(filepath.Join(src.Path, "zz"), 0o700)
+			},
+			refused,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_ = os.RemoveAll(src.Path)
+			storeCredentials(t, other, `{"api_token":"one"}`)
+			c.spoil()
+			err := get()
+			if err == nil || strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want text without a path", err)
+			}
+		})
+	}
+}
+
+// TestKeyPlaceThatIsNotThereIsNoKeyUnreadable: a named credential file that is
+// refused for its owner or rights says so, without the path. It is skipped
+// where the file cannot be made unreadable for the user running the test.
+func TestKeyPlaceThatIsNotThereIsNoKeyUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("cannot make a file unreadable for this user")
+	}
+	offerMode(t)
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	other := t.TempDir()
+	src := filesIn(other)
+	setMark(t, dir, privacy.NewKey().ID())
+	env := map[string]string{
+		envStateDir: dir, envPrivacyMode: modeMetadataOnly,
+		envCredentialFile: src.Path, envCredentialKey: src.IdentityPath,
+	}
+	get := func() error {
+		_, err := loadPrivacy(context.Background(), envOf(env), true)
+		return err
+	}
+	storeCredentials(t, other, `{"api_token":"one"}`)
+	if err := os.Chmod(src.Path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(src.Path, 0o600) })
+	want := "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: not a regular file, or its owner or rights. Put the credential file and its key file back from your backup"
+	if err := get(); err == nil || strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want refused text without a path", err)
 	}
 }
