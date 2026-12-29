@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uvamai/meiscope-collector/internal/advice"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/enrol/enroltest"
 	"github.com/uvamai/meiscope-collector/internal/identity"
@@ -63,10 +64,10 @@ func TestEnrolCommandEndToEnd(t *testing.T) {
 	}
 
 	// A second enrolment into the same directory is refused, before any
-	// token is spent.
+	// token is spent, and it names the restart command.
 	before := core.Requests("/collector/v1/enrol")
 	_, _, err = runEnrol(t, getenv, "", "--token", "mse1_another")
-	if err == nil || !strings.Contains(err.Error(), "already enrolled") {
+	if err == nil || !strings.Contains(err.Error(), "already enrolled") || !strings.Contains(err.Error(), advice.Restart(runtime.GOOS)) {
 		t.Fatalf("second enrol: %v", err)
 	}
 	if core.Requests("/collector/v1/enrol") != before {
