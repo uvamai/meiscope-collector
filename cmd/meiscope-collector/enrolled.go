@@ -656,9 +656,9 @@ func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 // file changed or became unreadable.
 const credentialCheckEvery = time.Minute
 
-// credentialChangedMessage is logged once for a change of the credential file.
+// fileChangedMessage is logged once for a change of the credential file.
 // It holds no path and no content.
-const credentialChangedMessage = "the credential file changed or cannot be read; the privacy mode and its key are checked again"
+const fileChangedMessage = "the credential file changed or cannot be read; the privacy mode and its key are checked again"
 
 // credFileState is what the service remembers of one credential file: its
 // bytes when it can be read, that it is not there, or that it cannot be read.
@@ -722,7 +722,7 @@ func (rt *enrolledRuntime) checkCredentialFile() {
 	if !changed {
 		return
 	}
-	rt.log.Warn(credentialChangedMessage)
+	rt.log.Warn(fileChangedMessage)
 	if rt.readMode == nil {
 		return
 	}
