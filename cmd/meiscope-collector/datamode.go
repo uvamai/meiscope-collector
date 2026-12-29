@@ -35,7 +35,7 @@ const (
 	coreModeServerTooOld
 )
 
-// status names the state for GET /status and the health report. The zero state
+// status names the state for GET /status. The zero state
 // (no answer yet) is empty, so it is left out.
 func (s coreModeState) status() string {
 	switch s {
