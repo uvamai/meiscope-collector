@@ -109,10 +109,14 @@ func (r *redactor) add(v string) {
 	if v == "" {
 		return
 	}
-	enc := base64.StdEncoding.EncodeToString([]byte(v))
 	r.mu.Lock()
-	r.values = append(r.values, enc, v)
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	for _, have := range r.values {
+		if have == v {
+			return // the value is already redacted: keep it once, not per CONNECT
+		}
+	}
+	r.values = append(r.values, base64.StdEncoding.EncodeToString([]byte(v)), v)
 }
 
 // wrap returns rt with the redaction of r, or rt itself when there is nothing
@@ -161,6 +165,15 @@ func (t *redacting) RoundTrip(req *http.Request) (*http.Response, error) {
 		err = t.red.err(err)
 	}
 	return resp, err
+}
+
+// Direct returns the *http.Transport the wrapper wraps, or nil when the
+// wrapped round tripper is not one. A caller that must reach a link-local
+// service without the proxy (the Azure adapter's managed identity) takes this
+// transport and removes the proxy from a copy of it.
+func (t *redacting) Direct() *http.Transport {
+	tr, _ := t.next.(*http.Transport)
+	return tr
 }
 
 func (t *redacting) CloseIdleConnections() {
