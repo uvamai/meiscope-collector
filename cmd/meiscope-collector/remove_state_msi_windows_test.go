@@ -160,7 +160,7 @@ func TestRemoveStateStopsForTheService(t *testing.T) {
 // TestServiceCommandsNeedTheirExactWords: help or a wrong word runs nothing.
 func TestServiceCommandsNeedTheirExactWords(t *testing.T) {
 	outer := emptyMachine(t)
-	for _, args := range [][]string{{}, {"--help"}, {"prepare", "--help"}, {"prepare", "other"}, {"start", "now"}, {"stop", "-h"}, {"run", "x"}, {"remove"}} {
+	for _, args := range [][]string{{}, {"--help"}, {"prepare", "--help"}, {"prepare", "other"}, {"start", "now"}, {"check", "it"}, {"stop", "-h"}, {"run", "x"}, {"remove"}} {
 		var out, errb strings.Builder
 		if code := serviceCmd(args, &out, &errb, os.Getenv); code != 2 || !strings.Contains(errb.String(), "Usage:") {
 			t.Errorf("%q: code %d, %q", args, code, errb.String())

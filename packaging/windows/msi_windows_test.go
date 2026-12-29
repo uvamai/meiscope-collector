@@ -1,281 +1,316 @@
-//go:build windows
+//go:build msi
 
 // Package windows tests the finished MSI: it reads the MSI back through the
-// Windows installer interface and compares it with a fixed list. These tests
-// run on the Windows machine only, after packaging/windows/build.sh has made
-// the MSI. They are pointed at the MSI by MEISCOPE_MSI, else they look in dist.
-//
-//nolint:gosec,errcheck // a test that calls the Windows installer interface through syscalls and runs the tools it just built; paths are the test's own
+// Windows Installer interface, compares it with a fixed list, and installs,
+// repairs, updates and removes it. The tests change this machine, so they are
+// built only with the tag msi, and they need an administrator and a machine
+// without a collector. packaging/windows/build.sh makes the three MSIs that they
+// use; they look for them in dist, or where MEISCOPE_MSI_DIR says.
 package windows
 
 import (
+	"debug/buildinfo"
+	"errors"
+	"flag"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// msiPath returns the path of the MSI under test.
-func msiPath(t *testing.T) string {
+var update = flag.Bool("update", false, "write testdata/msi.txt anew from the MSI")
+
+func must(t *testing.T, err error) {
 	t.Helper()
-	if p := os.Getenv("MEISCOPE_MSI"); p != "" {
-		return p
+	if err != nil {
+		t.Fatal(err)
 	}
-	matches, err := filepath.Glob(filepath.Join("..", "..", "dist", "*.msi"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("one MSI in dist, got %v (%v); set MEISCOPE_MSI", matches, err)
+}
+
+// msis are the paths of the MSI under test, of one with a higher version and of a
+// still higher one whose program always fails.
+func msis(t *testing.T) (msi, next, broken string) {
+	t.Helper()
+	dir := os.Getenv("MEISCOPE_MSI_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "dist")
 	}
-	return matches[0]
+	dir, err := filepath.Abs(dir)
+	must(t, err)
+	found, err := filepath.Glob(filepath.Join(dir, "meiscope-collector_*_windows_amd64.msi"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("want one MSI in %s, got %v (%v): run packaging/windows/build.sh, or set MEISCOPE_MSI_DIR", dir, found, err)
+	}
+	return found[0], filepath.Join(dir, "msi-test", "next.msi"), filepath.Join(dir, "msi-test", "broken.msi")
 }
 
 var (
-	msiDLL          = syscall.NewLazyDLL("msi.dll")
-	msiOpenDatabase = msiDLL.NewProc("MsiOpenDatabaseW")
-	msiOpenView     = msiDLL.NewProc("MsiDatabaseOpenViewW")
-	msiViewExecute  = msiDLL.NewProc("MsiViewExecute")
-	msiViewFetch    = msiDLL.NewProc("MsiViewFetch")
-	msiRecordString = msiDLL.NewProc("MsiRecordGetStringW")
-	msiCloseHandle  = msiDLL.NewProc("MsiCloseHandle")
+	msiDLL                = windows.NewLazySystemDLL("msi.dll")
+	msiOpenDatabase       = msiDLL.NewProc("MsiOpenDatabaseW")
+	msiOpenView           = msiDLL.NewProc("MsiDatabaseOpenViewW")
+	msiViewExecute        = msiDLL.NewProc("MsiViewExecute")
+	msiViewFetch          = msiDLL.NewProc("MsiViewFetch")
+	msiRecordString       = msiDLL.NewProc("MsiRecordGetStringW")
+	msiCloseHandle        = msiDLL.NewProc("MsiCloseHandle")
+	msiOpenPackageEx      = msiDLL.NewProc("MsiOpenPackageExW")
+	msiSetProperty        = msiDLL.NewProc("MsiSetPropertyW")
+	msiEvaluateCondition  = msiDLL.NewProc("MsiEvaluateConditionW")
+	msiSetInternalUI      = msiDLL.NewProc("MsiSetInternalUI")
+	msiSummaryInformation = msiDLL.NewProc("MsiGetSummaryInformationW")
+	msiSummaryProperty    = msiDLL.NewProc("MsiSummaryInfoGetPropertyW")
 )
 
-// readTable returns the rows of one MSI table, each a slice of its string
-// columns, in order.
-func readTable(t *testing.T, path, table string, columns []string) [][]string {
+// handle is an MSIHANDLE.
+type handle uint32
+
+// call calls p, whose result is an error number.
+func call(t *testing.T, what string, p *windows.LazyProc, args ...uintptr) {
 	t.Helper()
-	query := "SELECT " + strings.Join(columns, ", ") + " FROM " + table
-	pw, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
+	if r, _, _ := p.Call(args...); r != 0 {
+		t.Fatalf("%s: %v", what, windows.Errno(r))
 	}
-	qw, err := syscall.UTF16PtrFromString(query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var db uintptr
-	if r, _, _ := msiOpenDatabase.Call(uintptr(unsafe.Pointer(pw)), 0, uintptr(unsafe.Pointer(&db))); r != 0 {
-		t.Fatalf("open %s: error %d", table, r)
-	}
-	defer msiCloseHandle.Call(db)
-	var view uintptr
-	if r, _, _ := msiOpenView.Call(db, uintptr(unsafe.Pointer(qw)), uintptr(unsafe.Pointer(&view))); r != 0 {
-		t.Fatalf("view %s: error %d", table, r)
-	}
-	defer msiCloseHandle.Call(view)
-	if r, _, _ := msiViewExecute.Call(view, 0); r != 0 {
-		t.Fatalf("execute %s: error %d", table, r)
-	}
-	var rows [][]string
+}
+
+func text(t *testing.T, s string) uintptr {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(s)
+	must(t, err)
+	keep = append(keep, p)
+	return uintptr(unsafe.Pointer(p)) //nolint:gosec // the call needs the address
+}
+
+// keep holds the texts that calls got as numbers.
+var keep []*uint16
+
+func address(h *handle) uintptr { return uintptr(unsafe.Pointer(h)) } //nolint:gosec // the call needs the address
+
+func openDatabase(t *testing.T, path string) handle {
+	t.Helper()
+	db := new(handle)
+	call(t, "open "+path, msiOpenDatabase, text(t, path), 0, address(db))
+	runtime.KeepAlive(db)
+	t.Cleanup(func() { _, _, _ = msiCloseHandle.Call(uintptr(*db)) })
+	return *db
+}
+
+// rows returns the rows of a query, each with its first columns as text.
+func rows(t *testing.T, db handle, query string, columns int) [][]string {
+	t.Helper()
+	view := new(handle)
+	call(t, query, msiOpenView, uintptr(db), text(t, query), address(view))
+	defer func() { _, _, _ = msiCloseHandle.Call(uintptr(*view)) }()
+	call(t, query, msiViewExecute, uintptr(*view), 0)
+	var out [][]string
 	for {
-		var rec uintptr
-		if r, _, _ := msiViewFetch.Call(view, uintptr(unsafe.Pointer(&rec))); r != 0 || rec == 0 {
-			break
+		record := new(handle)
+		r, _, _ := msiViewFetch.Call(uintptr(*view), address(record))
+		if windows.Errno(r) == windows.ERROR_NO_MORE_ITEMS { //nolint:errorlint // a number
+			return out
 		}
-		row := make([]string, len(columns))
-		for i := range columns {
-			var n uint32 = 256
-			buf := make([]uint16, n)
-			msiRecordString.Call(rec, uintptr(i+1), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n))) //nolint:gosec // the API needs the address
-			row[i] = syscall.UTF16ToString(buf[:n])
+		if r != 0 {
+			t.Fatalf("%s: %v", query, windows.Errno(r))
 		}
-		msiCloseHandle.Call(rec)
-		rows = append(rows, row)
+		row := make([]string, columns)
+		for i := range row {
+			buf := make([]uint16, 4096)
+			n := uint32(len(buf))                                                                                                          //nolint:gosec // small
+			call(t, query, msiRecordString, uintptr(*record), uintptr(i+1), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n))) //nolint:gosec // the call needs the addresses
+			row[i] = windows.UTF16ToString(buf[:n])
+		}
+		_, _, _ = msiCloseHandle.Call(uintptr(*record))
+		out = append(out, row)
 	}
-	return rows
 }
 
-// TestMSIContent: the MSI holds only the program, the licence files and the CA
-// bundle copy, the removal copy in the binary table, and nothing else. The
-// actions, service, registry and launch conditions are exactly as fixed.
+// content is everything in the MSI that decides what it does, as text: each table with
+// its rows. What is another one in each build is left out.
+func content(t *testing.T, path string) string {
+	t.Helper()
+	db := openDatabase(t, path)
+	var b strings.Builder
+	var tables []string
+	for _, r := range rows(t, db, "SELECT `Name` FROM `_Tables`", 1) {
+		tables = append(tables, r[0])
+	}
+	slices.Sort(tables)
+	for _, table := range tables {
+		switch table {
+		case "MsiFileHash", "_Validation": // of the content of the files; of the format
+			b.WriteString("[" + table + "] not compared\n\n")
+			continue
+		}
+		var columns, shown []string
+		for _, c := range rows(t, db, "SELECT `Name` FROM `_Columns` WHERE `Table` = '"+table+"' ORDER BY `Number`", 1) {
+			columns = append(columns, c[0])
+		}
+		for _, c := range columns {
+			// The data of a stream; sizes, numbers and versions of this build.
+			if c == "Data" || table == "File" && (c == "FileSize" || c == "Version" || c == "Language") || table == "Upgrade" && strings.HasPrefix(c, "Version") {
+				continue
+			}
+			shown = append(shown, c)
+		}
+		var lines []string
+		for _, r := range rows(t, db, "SELECT `"+strings.Join(shown, "`, `")+"` FROM `"+table+"`", len(shown)) {
+			if table == "Property" && (r[0] == "ProductCode" || r[0] == "ProductVersion") {
+				r[1] = "(of this build)"
+			}
+			lines = append(lines, strings.Join(r, " | "))
+		}
+		slices.Sort(lines)
+		b.WriteString("[" + table + "] " + strings.Join(shown, " | ") + "\n" + strings.Join(lines, "\n") + "\n\n")
+	}
+	b.WriteString("[platform and language] " + template(t, db) + "\n")
+	return b.String()
+}
+
+// template says for which processor the MSI is: with Intel, the program would go to
+// the folder for 32-bit programs.
+func template(t *testing.T, db handle) string {
+	t.Helper()
+	info := new(handle)
+	call(t, "summary", msiSummaryInformation, uintptr(db), 0, 0, address(info))
+	defer func() { _, _, _ = msiCloseHandle.Call(uintptr(*info)) }()
+	buf := make([]uint16, 256)
+	var kind, number, n uint32
+	n = uint32(len(buf)) //nolint:gosec // small
+	var when windows.Filetime
+	call(t, "template", msiSummaryProperty, uintptr(*info), 7, uintptr(unsafe.Pointer(&kind)), uintptr(unsafe.Pointer(&number)), //nolint:gosec // the call needs the addresses
+		uintptr(unsafe.Pointer(&when)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n))) //nolint:gosec // as above
+	return windows.UTF16ToString(buf[:n])
+}
+
+// TestMSIContent: the MSI holds exactly what testdata/msi.txt says: files, binary
+// table, actions with their kind, account, command and order, service, registry,
+// conditions and texts. Anything more, less or different is red. That also shows
+// that nothing of WiX itself is in it.
 func TestMSIContent(t *testing.T) {
-	path := msiPath(t)
-
-	files := readTable(t, path, "File", []string{"File", "FileName"})
-	got := map[string]bool{}
-	for _, r := range files {
-		got[r[1]] = true
+	msi, _, _ := msis(t)
+	const file = "testdata/msi.txt"
+	got := content(t, msi)
+	if *update {
+		must(t, os.WriteFile(file, []byte(got), 0o600))
 	}
-	want := []string{"meiscope-collector.exe", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES", "meiscope-collector-ca.pem"}
-	if len(got) != len(want) {
-		t.Errorf("files %v, want %v", got, want)
+	b, err := os.ReadFile(file)
+	must(t, err)
+	want := strings.ReplaceAll(string(b), "\r\n", "\n")
+	if got == want {
+		return
 	}
-	for _, w := range want {
-		if !got[w] {
-			t.Errorf("no %s in the MSI", w)
+	g, w := strings.Split(got, "\n"), strings.Split(want, "\n")
+	for _, l := range g {
+		if !slices.Contains(w, l) {
+			t.Errorf("only in the MSI: %s", l)
 		}
 	}
+	for _, l := range w {
+		if !slices.Contains(g, l) {
+			t.Errorf("not in the MSI: %s", l)
+		}
+	}
+	t.Error("the MSI is not what " + file + " says")
+}
 
-	binary := readTable(t, path, "Binary", []string{"Name"})
-	if len(binary) != 1 || binary[0][0] != "RemoveStateExe" {
-		t.Errorf("binary table %v, want only RemoveStateExe", binary)
+// TestMSIConditions asks Windows Installer itself how it judges the conditions of the
+// MSI on other machines and for other commands.
+func TestMSIConditions(t *testing.T) {
+	msi, _, _ := msis(t)
+	conditions := rows(t, openDatabase(t, msi), "SELECT `Condition`, `Description` FROM `LaunchCondition`", 2)
+	_, _, _ = msiSetInternalUI.Call(2, 0) // no windows
+	// refusal is the text with which it stops, or nothing.
+	refusal := func(properties ...string) string {
+		t.Helper()
+		const ignoreMachineState = 1
+		session := new(handle)
+		call(t, "open the package", msiOpenPackageEx, text(t, msi), ignoreMachineState, address(session))
+		defer func() { _, _, _ = msiCloseHandle.Call(uintptr(*session)) }()
+		for _, p := range append([]string{"WINDOWSBUILDNUMBER=26100"}, properties...) {
+			name, value, _ := strings.Cut(p, "=")
+			call(t, p, msiSetProperty, uintptr(*session), text(t, name), text(t, value))
+		}
+		var stops []string
+		for _, c := range conditions {
+			switch r, _, _ := msiEvaluateCondition.Call(uintptr(*session), text(t, c[0])); r {
+			case 0:
+				stops = append(stops, c[1])
+			case 1:
+			default:
+				t.Fatalf("%s: result %d", c[0], r)
+			}
+		}
+		return strings.Join(stops, "\n")
 	}
-
-	actions := readTable(t, path, "CustomAction", []string{"Action", "Type", "Source"})
-	if len(actions) != 3 {
-		t.Fatalf("custom actions %v, want three", actions)
-	}
-	byName := map[string][]string{}
-	for _, a := range actions {
-		byName[a[0]] = a
-	}
-	// prepare runs the installed program (Source is the File id); the removal
-	// runs the binary-table copy (Source is the Binary id).
-	if a := byName["PrepareService"]; a == nil || a[2] != "ExeFile" {
-		t.Errorf("prepare %v, want Source ExeFile", a)
-	}
-	if a := byName["RemoveState"]; a == nil || a[2] != "RemoveStateExe" {
-		t.Errorf("remove-state %v, want Source RemoveStateExe", a)
-	}
-	if byName["SetRemoveStateData"] == nil {
-		t.Error("no action to pass the removal's switches")
-	}
-
-	service := readTable(t, path, "ServiceInstall", []string{"Name", "ServiceType", "StartType", "StartName", "Arguments"})
-	if len(service) != 1 {
-		t.Fatalf("services %v, want one", service)
-	}
-	if service[0][0] != "MeiscopeCollector" || service[0][1] != "16" || service[0][3] != `NT SERVICE\MeiscopeCollector` {
-		t.Errorf("service %v", service[0])
-	}
-	if service[0][4] != "service run" {
-		t.Errorf("the service runs %q, want \"service run\"", service[0][4])
-	}
-
-	registry := readTable(t, path, "Registry", []string{"Key", "Name", "Value"})
-	joined := ""
-	for _, r := range registry {
-		joined += strings.Join(r, "|") + "\n"
-	}
-	if !strings.Contains(joined, `SYSTEM\CurrentControlSet\Services\EventLog\Application\MeiscopeCollector`) {
-		t.Errorf("the event source is not in the registry table:\n%s", joined)
-	}
-
-	launch := readTable(t, path, "LaunchCondition", []string{"Condition"})
-	joined = ""
-	for _, r := range launch {
-		joined += r[0] + "\n"
-	}
-	if !strings.Contains(joined, "WindowsBuild") || !strings.Contains(joined, "INSTALLFOLDER") {
-		t.Errorf("the launch conditions do not name the Windows version and the folder:\n%s", joined)
+	const old, folder, rollback = "This version of Windows cannot run the collector. Install it on a newer server", "installs only into C:\\Program Files\\Meiscope Collector\\", "Nothing was changed. Rollback of Windows Installer is switched off"
+	for _, c := range []struct {
+		properties []string
+		want       string
+	}{
+		{[]string{"WINDOWSBUILDNUMBER=26100"}, ""}, // Server 2025
+		{[]string{"WINDOWSBUILDNUMBER=20348"}, ""}, // Server 2022
+		{[]string{"WINDOWSBUILDNUMBER=20347"}, old},
+		{[]string{"WINDOWSBUILDNUMBER=17763"}, old}, // Server 2019
+		{[]string{"WINDOWSBUILDNUMBER=14393"}, old}, // Server 2016
+		{[]string{"WINDOWSBUILDNUMBER=9600"}, old},  // Server 2012 R2
+		{[]string{"WINDOWSBUILDNUMBER="}, old},      // it could not be read
+		{[]string{`INSTALLFOLDER=C:\Somewhere`}, folder},
+		// What is installed can always be repaired and removed.
+		{[]string{"Installed=1", "WINDOWSBUILDNUMBER=17763", `INSTALLFOLDER=C:\Somewhere`}, ""},
+		{[]string{"Installed=1", "REMOVE=ALL"}, ""},
+		{[]string{"Installed=1", "REMOVE=ALL", "DELETESTATE=1"}, ""},
+		{[]string{"Installed=1", "REMOVE=ALL", "DISABLEROLLBACK=1"}, ""},
+		{[]string{"Installed=1", "REMOVE=ALL", "DELETESTATE=1", "DISABLEROLLBACK=1"}, rollback},
+		{[]string{"Installed=1", "REMOVE=ALL", "DELETESTATE=1", "ROLLBACKPOLICY=#1"}, rollback},
+		{[]string{"Installed=1", "REMOVE=ALL", "DELETESTATE=1", "ROLLBACKPOLICY=#0"}, ""},
+		{[]string{"Installed=1", "REMOVE=ALL", "DELETESTATE=1", "ROLLBACKUSERPOLICY=#1"}, rollback},
+		{[]string{"Installed=1", "REINSTALL=ALL", "DELETESTATE=1", "DISABLEROLLBACK=1"}, ""},                          // a repair deletes nothing
+		{[]string{"Installed=1", "REMOVE=ALL", "UPGRADINGPRODUCTCODE={X}", "DELETESTATE=1", "DISABLEROLLBACK=1"}, ""}, // nor does an update
+	} {
+		if got := refusal(c.properties...); got == "" != (c.want == "") || !strings.Contains(got, c.want) || strings.Contains(got, "\n") {
+			t.Errorf("%q: %q, want %q", c.properties, got, c.want)
+		}
 	}
 }
 
-// TestMSIExeCarriesTheMSITag: the program in the MSI was built with the msi
-// tag. It is taken out of the MSI and read with go version -m.
+// builtWithTag says whether the program was built with the tag.
+func builtWithTag(t *testing.T, program, tag string) bool {
+	t.Helper()
+	info, err := buildinfo.ReadFile(program)
+	must(t, err)
+	for _, s := range info.Settings {
+		if s.Key == "-tags" {
+			return slices.Contains(strings.Split(s.Value, ","), tag)
+		}
+	}
+	return false
+}
+
+// TestMSIExeCarriesTheMSITag: the program in the MSI was built with the tag msi. Only
+// then it is the one for the fixed folders and the service. The check itself says no
+// for a program without the tag.
 func TestMSIExeCarriesTheMSITag(t *testing.T) {
-	path := msiPath(t)
-	extract := t.TempDir()
-	cmd := exec.Command("msiexec", "/a", path, "/qn", "TARGETDIR="+extract)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("msiexec /a: %v: %s", err, out)
+	msi, _, broken := msis(t)
+	unpacked := func(path string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if code, log := msiexec(t, "/a", path, "TARGETDIR="+dir); code != 0 {
+			t.Fatalf("code %d\n%s", code, log)
+		}
+		return filepath.Join(dir, "PFiles64", "Meiscope Collector", "meiscope-collector.exe")
 	}
-	exe := filepath.Join(extract, "Program Files", "Meiscope Collector", "meiscope-collector.exe")
-	if _, err := os.Stat(exe); err != nil {
-		t.Fatalf("the program was not taken out of the MSI: %v", err)
+	if !builtWithTag(t, unpacked(msi), "msi") {
+		t.Error("the program was not built with the tag msi")
 	}
-	out, err := exec.Command("go", "version", "-m", exe).CombinedOutput()
-	if err != nil {
-		t.Fatalf("go version -m: %v: %s", err, out)
-	}
-	if !strings.Contains(string(out), "build -tags=") || !strings.Contains(string(out), "msi") {
-		t.Errorf("the program was not built with the msi tag:\n%s", out)
+	if builtWithTag(t, unpacked(broken), "msi") {
+		t.Error("a program without the tag passes the check")
 	}
 }
 
-// TestMSIInstallsTheService: a silent install runs the service as its own
-// virtual account with a quoted path and a delayed automatic start, and the
-// program folder is one only administrators can write. The state is removed
-// only on a real removal with DELETESTATE=1, and never on an update or repair.
-func TestMSIInstallsTheService(t *testing.T) {
-	if runtime.GOARCH != "amd64" {
-		t.Skip("the MSI is for windows/amd64")
-	}
-	path := msiPath(t)
-
-	install := func(args ...string) ([]byte, error) {
-		return exec.Command("msiexec", append([]string{"/i", path, "/qn", "/l*v", filepath.Join(t.TempDir(), "install.log")}, args...)...).CombinedOutput() //nolint:gosec // the test MSI
-	}
-	remove := func(args ...string) ([]byte, error) {
-		return exec.Command("msiexec", append([]string{"/x", path, "/qn", "/l*v", filepath.Join(t.TempDir(), "remove.log")}, args...)...).CombinedOutput() //nolint:gosec // the test MSI
-	}
-
-	if out, err := install(); err != nil {
-		t.Fatalf("install: %v: %s", err, out)
-	}
-	defer func() { _, _ = remove() }()
-
-	// The service is there, runs as its own account, with a quoted path and a
-	// delayed automatic start.
-	out, err := exec.Command("sc", "qc", "MeiscopeCollector").CombinedOutput()
-	if err != nil {
-		t.Fatalf("sc qc: %v: %s", err, out)
-	}
-	text := string(out)
-	if !strings.Contains(text, `SERVICE_START_NAME : NT SERVICE\MeiscopeCollector`) {
-		t.Errorf("the service account is wrong:\n%s", text)
-	}
-	if !strings.Contains(text, `"`+filepath.Join(os.Getenv("ProgramFiles"), "Meiscope Collector", "meiscope-collector.exe")+`" service run`) {
-		t.Errorf("the service path is not quoted:\n%s", text)
-	}
-	if !strings.Contains(text, "START_TYPE : 2   AUTO_START  (DELAYED)") {
-		t.Errorf("the service is not a delayed automatic start:\n%s", text)
-	}
-
-	// The program folder is writable only by administrators, SYSTEM and the
-	// installer service; a folder given from outside is refused.
-	alt := filepath.Join(t.TempDir(), "elsewhere")
-	if out, err := install("INSTALLFOLDER=" + alt); err == nil {
-		t.Errorf("it installed into another folder: %s", out)
-	}
-}
-
-// TestMSILifeCycle: a removal keeps the state and says so; a removal with
-// DELETESTATE=1 removes it; a downgrade is refused. The state is looked at
-// after each removal.
-func TestMSILifeCycle(t *testing.T) {
-	if runtime.GOARCH != "amd64" {
-		t.Skip("the MSI is for windows/amd64")
-	}
-	path := msiPath(t)
-	state := filepath.Join(os.Getenv("ProgramData"), "Meiscope Collector", "state")
-	log := func(suffix string) string {
-		return filepath.Join(t.TempDir(), suffix)
-	}
-	install := func(args ...string) error {
-		out, err := exec.Command("msiexec", append([]string{"/i", path, "/qn", "/l*v", log("install.log")}, args...)...).CombinedOutput() //nolint:gosec // the test MSI
-		if err != nil {
-			t.Fatalf("install %v: %v: %s", args, err, out)
-		}
-		return nil
-	}
-	remove := func(args ...string) error {
-		out, err := exec.Command("msiexec", append([]string{"/x", path, "/qn", "/l*v", log("remove.log")}, args...)...).CombinedOutput() //nolint:gosec // the test MSI
-		if err != nil {
-			t.Fatalf("remove %v: %v: %s", args, err, out)
-		}
-		return nil
-	}
-
-	// A fresh install makes the state folder (service prepare).
-	install()
-	if _, err := os.Stat(state); err != nil {
-		t.Fatalf("the state was not made: %v", err)
-	}
-
-	// A removal without DELETESTATE keeps the state.
-	remove()
-	if _, err := os.Stat(state); err != nil {
-		t.Errorf("the state was removed without DELETESTATE=1: %v", err)
-	}
-	_ = os.RemoveAll(filepath.Dir(state)) // clear for the next run
-
-	// A removal with DELETESTATE=1 removes the state.
-	install()
-	remove("DELETESTATE=1")
-	if _, err := os.Stat(state); !os.IsNotExist(err) {
-		t.Errorf("the state stayed after a removal with DELETESTATE=1: %v", err)
-	}
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
 }

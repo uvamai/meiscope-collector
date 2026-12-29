@@ -31,7 +31,7 @@ import (
 const serviceUsage = `
   service prepare      make the folders of the installed collector and restrict its Windows service; safe to repeat
   service run          for Windows only: the service itself
-  service start | stop | remove-state
+  service check | start | stop | remove-state
                        for the installer only: remove-state deletes what a removed collector leaves behind
 `
 
@@ -60,13 +60,17 @@ func serviceCmd(args []string, stdout, stderr io.Writer, process func(string) st
 		err = winservice.Run(func(ctx context.Context) (winservice.Job, error) { return startService(ctx, process) })
 	case command == "prepare":
 		err = prepareService(stdout)
-	case command == "prepare "+fromInstaller:
-		if err = prepareService(stdout); err != nil {
-			report := winservice.PrepareFailed
-			if errors.As(err, new(settingsRefused)) {
-				report = winservice.PrepareSettings
-			}
-			winservice.NewEventLog().Report(report)
+	case command == "prepare "+fromInstaller, command == "check":
+		if command == "check" {
+			err = checkBefore(installDir())
+		} else {
+			err = prepareService(stdout)
+		}
+		switch {
+		case errors.As(err, new(settingsRefused)):
+			winservice.NewEventLog().Report(winservice.PrepareSettings)
+		case err != nil:
+			winservice.NewEventLog().Report(winservice.PrepareFailed)
 		}
 	case command == "start":
 		if err = withService(startInstalled); err != nil {
@@ -223,11 +227,7 @@ func prepareService(stdout io.Writer) error {
 	if err := winservice.Harden(s); err != nil {
 		return err
 	}
-	getenv, err := settings.Load(installDir())
-	if err == nil {
-		err = checkSettings(getenv)
-	}
-	if err != nil {
+	if err := loadAndCheck(installDir()); err != nil {
 		return settingsRefused{fmt.Errorf("the service is ready, but it will not start with these settings: %w", err)}
 	}
 	fmt.Fprintf(stdout, "The service %s is ready. Its folder is %s.\n", winservice.Name, installDir())
@@ -241,6 +241,36 @@ func prepareService(stdout io.Writer) error {
 type settingsRefused struct{ error }
 
 func (e settingsRefused) Unwrap() error { return e.error }
+
+func loadAndCheck(dir string) error {
+	getenv, err := settings.Load(dir)
+	if err != nil {
+		return err
+	}
+	return checkSettings(getenv)
+}
+
+// checkBefore says why this version could not work with what an earlier installation
+// left in dir. It changes nothing. What is not there is made later.
+func checkBefore(dir string) error {
+	for path, rule := range map[string]winsec.Rule{dir: winsec.ServiceReads, identity.DefaultDir(): winsec.ServiceWrites, filepath.Join(dir, logDir): winsec.ServiceWrites} {
+		root, err := winsec.OpenRoot(path, rule)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return notOurs(err)
+		}
+		_ = root.Close()
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := loadAndCheck(dir); err != nil {
+		return settingsRefused{err}
+	}
+	return nil
+}
 
 func prepareFolders(dir string) error {
 	if err := winsec.MakeDir(dir, winsec.ServiceReads); err != nil {
