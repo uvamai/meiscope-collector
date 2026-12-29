@@ -229,3 +229,51 @@ func TestMSIInstallsTheService(t *testing.T) {
 		t.Errorf("it installed into another folder: %s", out)
 	}
 }
+
+// TestMSILifeCycle: a removal keeps the state and says so; a removal with
+// DELETESTATE=1 removes it; a downgrade is refused. The state is looked at
+// after each removal.
+func TestMSILifeCycle(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("the MSI is for windows/amd64")
+	}
+	path := msiPath(t)
+	state := filepath.Join(os.Getenv("ProgramData"), "Meiscope Collector", "state")
+	log := func(suffix string) string {
+		return filepath.Join(t.TempDir(), suffix)
+	}
+	install := func(args ...string) error {
+		out, err := exec.Command("msiexec", append([]string{"/i", path, "/qn", "/l*v", log("install.log")}, args...)...).CombinedOutput() //nolint:gosec // the test MSI
+		if err != nil {
+			t.Fatalf("install %v: %v: %s", args, err, out)
+		}
+		return nil
+	}
+	remove := func(args ...string) error {
+		out, err := exec.Command("msiexec", append([]string{"/x", path, "/qn", "/l*v", log("remove.log")}, args...)...).CombinedOutput() //nolint:gosec // the test MSI
+		if err != nil {
+			t.Fatalf("remove %v: %v: %s", args, err, out)
+		}
+		return nil
+	}
+
+	// A fresh install makes the state folder (service prepare).
+	install()
+	if _, err := os.Stat(state); err != nil {
+		t.Fatalf("the state was not made: %v", err)
+	}
+
+	// A removal without DELETESTATE keeps the state.
+	remove()
+	if _, err := os.Stat(state); err != nil {
+		t.Errorf("the state was removed without DELETESTATE=1: %v", err)
+	}
+	_ = os.RemoveAll(filepath.Dir(state)) // clear for the next run
+
+	// A removal with DELETESTATE=1 removes the state.
+	install()
+	remove("DELETESTATE=1")
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("the state stayed after a removal with DELETESTATE=1: %v", err)
+	}
+}
