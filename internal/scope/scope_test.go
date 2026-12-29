@@ -433,13 +433,13 @@ func TestRefusalsSayWhere(t *testing.T) {
 			func(s *Scope) {
 				s.NamesByIP = map[string][]string{"mail.example.test": {"a.example.test"}, "192.0.2.1": {"b.example.test"}}
 			},
-			`names_by_ip key 1 in sorted order: "mail.example.test" is not an IP address`,
-			`names_by_ip key 1 in sorted order: "[hidden]" is not an IP address`,
+			"names_by_ip key 1 in sorted order is not an IP address",
+			"names_by_ip key 1 in sorted order is not an IP address",
 		},
 		"no target": {
 			func(s *Scope) { s.NamesByIP = map[string][]string{"198.51.100.1": {"a.example.test"}} },
-			"names_by_ip key 0 in sorted order: address 198.51.100.1 is not a listed target",
-			"names_by_ip key 0 in sorted order: address [hidden] is not a listed target",
+			"names_by_ip key 0 in sorted order is not a listed target",
+			"names_by_ip key 0 in sorted order is not a listed target",
 		},
 		"no names": {
 			func(s *Scope) { s.NamesByIP = map[string][]string{"192.0.2.5": {}} },

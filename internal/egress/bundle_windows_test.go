@@ -22,7 +22,7 @@ func TestBundleThatOthersCanChange(t *testing.T) {
 		path := filepath.Join(dir, name+".pem")
 		winsectest.File(t, path, strings.ReplaceAll(c.rights, "OICI", ""), testpki.PEM(ca.Cert))
 		_, err := egress.Transport(egress.Config{CABundle: path}, nil, egress.Options{})
-		if (err == nil) != c.ok {
+		if (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "icacls") {
 			t.Errorf("%s: %v", name, err)
 		}
 		_ = os.Remove(path)
@@ -32,7 +32,12 @@ func TestBundleThatOthersCanChange(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := egress.Transport(egress.Config{CABundle: link}, nil, egress.Options{}); err == nil {
-		t.Error("a link to a good file is followed")
+	// The rights of such a file are not what is wrong with it, and a command that
+	// sets them would work on another machine or on the target of the link.
+	for name, path := range map[string]string{"a link to a good file": link, "a share": `\\localhost\none\ca.pem`, "the good file through a share": `\\localhost\` + strings.Replace(path, ":", "$", 1)} {
+		_, err := egress.Transport(egress.Config{CABundle: path}, nil, egress.Options{})
+		if err == nil || strings.Contains(err.Error(), "icacls") || !strings.Contains(err.Error(), "a drive of this machine that only administrators") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

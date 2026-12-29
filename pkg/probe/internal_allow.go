@@ -164,6 +164,16 @@ func (al *InternalAllow) inPrefixes(a netip.Addr) bool {
 	return false
 }
 
+// Prefixes returns the internal allow list's blocks, as a copy: a caller that
+// must judge a whole range (the search lines check) reads them without
+// changing the list.
+func (al *InternalAllow) Prefixes() []netip.Prefix {
+	if al == nil {
+		return nil
+	}
+	return append([]netip.Prefix(nil), al.prefixes...)
+}
+
 // carriedAddr returns the address a's rules are judged by: an IPv6 zone is
 // stripped, and an IPv4-mapped or NAT64 address is the IPv4 address it carries.
 func carriedAddr(a netip.Addr) netip.Addr {

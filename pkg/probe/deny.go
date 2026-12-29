@@ -106,3 +106,13 @@ func (d *Deny) inPrefixes(a netip.Addr) bool {
 	}
 	return false
 }
+
+// Prefixes returns the deny list's blocks, as a copy: a caller that must
+// judge a whole range (the search lines check) reads them without changing
+// the list.
+func (d *Deny) Prefixes() []netip.Prefix {
+	if d == nil {
+		return nil
+	}
+	return append([]netip.Prefix(nil), d.prefixes...)
+}

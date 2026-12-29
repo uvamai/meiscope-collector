@@ -41,12 +41,17 @@ another run would give every host another name once more.
 
 export writes the hostname key for your other collectors. Whoever has the key can find
 out host names from their hashes.
-  --out FILE              make this file, readable for you only; it must not exist
+  --out FILE              make this file, readable for you only; it must not exist:
+                          an existing file or directory is refused, never replaced,
+                          and nothing is written
   --out -                 write to standard output, for a pipe into the command of
                           your vault. A terminal, a file or a socket as standard
                           output is refused. Through docker, kubectl, ssh or
                           PowerShell this command sees only a pipe: what is at its
                           end, a screen or a file, then gets the key
+                          The command cannot see whether the command behind the
+                          pipe made a file or refused to (an existing file, for
+                          example): look at the file and compare the key id
 
 status shows how the mode is set up, without any key. It ends with an error when
 nothing would be collected, or when that cannot be told because the settings of the

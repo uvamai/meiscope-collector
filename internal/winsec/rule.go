@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ErrRefused is the error for a file or directory that others could read or
@@ -39,7 +40,8 @@ const ServiceSID = "S-1-5-80-1490276463-3235010084-586782751-1278192212-97351863
 const (
 	systemSID         = "S-1-5-18"
 	administratorsSID = "S-1-5-32-544"
-	ownerRightsSID    = "S-1-3-4" // what an owner may do by being the owner
+	ownerRightsSID    = "S-1-3-4"   // what an owner may do by being the owner
+	personPrefix      = "S-1-5-21-" // people and their groups, in none of which a service is
 )
 
 // Access rights as Windows numbers them.
@@ -147,6 +149,17 @@ func (o object) judgeUser(user, service string, othersRead bool) error {
 		}
 		return 0
 	})
+}
+
+// trustedUser is whose files are trusted: those of the user who runs the command,
+// but in the installed program only an administrator's. That one also runs as the
+// service, which must not trust what it could have written, and what a command
+// accepts must be good for the service too.
+func trustedUser(user string, own bool) string {
+	if own {
+		return user
+	}
+	return administratorsSID
 }
 
 // judgeOwn applies the rule for a directory of the user who runs this program,
@@ -260,6 +273,29 @@ func (o object) exact(r Rule, service string) error {
 		return refuse("its access list can get more from the directory above")
 	}
 	return o.has(wanted(r, o.dir, service))
+}
+
+// serviceCanWrite reports whether the service can read and write a file that is in a
+// directory of its own, whoever made it. An entry that forbids something counts for
+// every group: the service is in several of them, and only a person is none.
+func (o object) serviceCanWrite(service string) error {
+	if err := o.judge(ServiceWrites, service); err != nil {
+		return err
+	}
+	var may uint32
+	for _, e := range o.list {
+		switch {
+		case e.flags&inheritOnly != 0:
+		case e.kind == denyEntry && !strings.HasPrefix(e.sid, personPrefix):
+			return refuse("its access list forbids %s the rights %#x, which can count for the service", e.sid, e.mask)
+		case e.kind == allowEntry && e.sid == service:
+			may |= e.mask
+		}
+	}
+	if may&modify != modify {
+		return refuse("its access list gives the service the rights %#x, and it needs %#x", may, uint32(modify))
+	}
+	return nil
 }
 
 // ownFile reports whether the object is a file as the service makes it in a

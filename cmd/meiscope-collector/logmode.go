@@ -50,13 +50,17 @@ func newLogMode(getenv func(string) string) *logMode {
 	return m
 }
 
+// serviceLog is the log of a Windows service, which has no standard error.
+type serviceLog struct{ io.Writer }
+
 // newLog returns the logger of a command that collects, and its logMode.
 func newLog(w io.Writer, cfg platform.Config, getenv func(string) string) (*slog.Logger, *logMode, error) {
 	m := newLogMode(getenv)
 	log, err := platform.NewLogger(w, cfg, func(next slog.Handler) slog.Handler {
 		return privacy.NewLogHandler(next, m.current, errorText)
 	})
-	if err == nil && w == io.Writer(os.Stderr) { // else it is a test, beside others
+	_, service := w.(serviceLog)
+	if err == nil && (service || w == io.Writer(os.Stderr)) { // else it is a test, beside others
 		platform.CaptureGoLog(log)
 	}
 	return log, m, err
@@ -279,6 +283,7 @@ var knownErrors = []struct {
 	{err: scope.ErrInvalid},
 	{err: scope.ErrUnknownKey},
 	{err: scope.ErrReplayed},
+	{err: scope.ErrSearchNotSupported},
 	{statedir.ErrRefused, "a file or directory of the collector has an owner, rights or a form that are not accepted"},
 	{statedir.ErrTooLarge, "a file of the collector is too large"},
 	{statedir.ErrHandOver, "a file cannot be handed to the owner of its directory"},

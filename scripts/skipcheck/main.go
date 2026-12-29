@@ -15,6 +15,11 @@
 // here, and skipcheck fails when that part is not exact either:
 //
 //	internal/statedir unix_test.go # owners and modes
+//
+// With -must it runs only the tests that are named there, and each of them must
+// pass: one that has another name now, or that is skipped, fails.
+//
+//	go run ./scripts/skipcheck -must TestA,TestB -- [go test arguments ...]
 package main
 
 import (
@@ -38,8 +43,13 @@ const module = "github.com/uvamai/meiscope-collector/"
 
 func main() {
 	list := flag.String("list", "", "file with the tests that may be skipped")
+	must := flag.String("must", "", "names of tests, with commas: only these run, and each must pass")
 	flag.Parse()
-	if err := run(*list, flag.Args(), os.Stdout); err != nil {
+	do := func() error { return run(*list, flag.Args(), os.Stdout) }
+	if *must != "" {
+		do = func() error { return runNamed(strings.Split(*must, ","), flag.Args(), os.Stdout) }
+	}
+	if err := do(); err != nil {
 		fmt.Fprintln(os.Stderr, "skipcheck:", err)
 		os.Exit(1)
 	}
@@ -59,21 +69,43 @@ func run(list string, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	res, err := goTest(args, out)
+	res.leftOut = left
+	return errors.Join(res.judge(allowed, out), err)
+}
+
+// runNamed runs the tests with these names and no others.
+func runNamed(names, args []string, out io.Writer) error {
+	res, err := goTest(append([]string{"-run=^(" + strings.Join(names, "|") + ")$"}, args...), out)
+	return errors.Join(res.missing(names), res.judge(nil, out), err)
+}
+
+func goTest(args []string, out io.Writer) (result, error) {
 	cmd := exec.Command("go", append([]string{"test", "-json"}, args...)...) //nolint:gosec // the arguments of the caller
 	cmd.Stderr = os.Stderr
 	events, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return result{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return result{}, err
 	}
-	res, readErr := read(events, out)
-	if readErr != nil {
+	res, err := read(events, out)
+	if err != nil {
 		_, _ = io.Copy(io.Discard, events) // so that go test can end
 	}
-	res.leftOut = left
-	return errors.Join(readErr, res.judge(allowed, out), cmd.Wait())
+	return res, errors.Join(err, cmd.Wait())
+}
+
+// missing names each test of names that did not pass.
+func (r result) missing(names []string) error {
+	var errs []error
+	for _, n := range names {
+		if !slices.Contains(r.good, n) {
+			errs = append(errs, fmt.Errorf("did not pass, or there is no such test: %s", n))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // leftOut returns the test files that are built on Linux and not here, by
@@ -166,6 +198,7 @@ type event struct {
 
 type result struct {
 	passed  int
+	good    []string // the tests that passed, without their package
 	failed  []string
 	skipped []string
 	leftOut map[string]int // test files not built here, with their tests
@@ -217,6 +250,7 @@ func read(r io.Reader, out io.Writer) (result, error) {
 			case e.Test == "": // a package; "skip" says that it has no tests
 			case e.Action == "pass":
 				res.passed++
+				res.good = append(res.good, e.Test)
 			case e.Action == "skip":
 				res.skipped = append(res.skipped, name)
 			}
