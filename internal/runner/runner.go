@@ -301,6 +301,11 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 				if err := pc.wait(ctx, a); err != nil {
 					return err
 				}
+				// Book an open connection before the dial, so ordinary
+				// scans hold to the per-address and total caps too.
+				if err := r.pace.Acquire(ctx, a); err != nil {
+					return err
+				}
 				dialled = a
 				return nil
 			},
@@ -313,6 +318,9 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			StartTLS: Mode(j.Target.Protocol),
 			Timeout:  time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second,
 		})
+		if dialled.IsValid() {
+			r.pace.Release(dialled)
+		}
 		outcome := probe.Outcome(err)
 		if outcome == "" {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {

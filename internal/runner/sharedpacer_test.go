@@ -53,9 +53,10 @@ func TestSharedPacerTotalRate(t *testing.T) {
 	if len(starts) != 11 {
 		t.Fatalf("%d starts, want 11", len(starts))
 	}
-	// The first totalBurst start at once; the next is one interval later.
-	if gap := starts[totalBurst].Sub(starts[0]); gap != 100*time.Millisecond {
-		t.Fatalf("the start after the burst is %v later, want 100ms", gap)
+	// One start at once, then one per interval: the total never exceeds its
+	// rate, whatever max_per_second says.
+	if gap := starts[1].Sub(starts[0]); gap != 100*time.Millisecond {
+		t.Fatalf("the second start is %v later, want 100ms", gap)
 	}
 }
 

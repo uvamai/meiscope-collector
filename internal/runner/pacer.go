@@ -29,8 +29,8 @@ const (
 	// collector.
 	totalRatePerSecond = 10.0
 	// totalBurst is how many connections may start at once before the total
-	// rate spaces them out.
-	totalBurst = 10
+	// rate spaces them out: one, so the total never exceeds max_per_second.
+	totalBurst = 1
 	// maxOpenConnections is the most connections open at once in the whole
 	// collector.
 	maxOpenConnections = 16
@@ -40,11 +40,11 @@ const (
 )
 
 // SharedPacer is the collector-wide pacing state: the per-network arrival
-// times and back-off, the total rate and the open-connection limits. The
-// Runner and the search runner share one, so two runs cannot both start at a
-// rate boundary, and no address ever has more than maxPerHost connections open
-// at once whatever starts them. One SharedPacer covers searches, normal scans
-// and health checks.
+// times, the total rate and the open-connection limits. The Runner and the
+// search runner share one, so two runs cannot both start at a rate boundary,
+// and no address ever has more than maxPerHost connections open at once
+// whatever starts them. One SharedPacer covers searches, normal scans and
+// health checks.
 type SharedPacer struct {
 	clk clock.Clock
 
@@ -56,8 +56,7 @@ type SharedPacer struct {
 }
 
 type netState struct {
-	tat      time.Time // GCRA theoretical arrival time
-	failures int       // consecutive timeouts in this network
+	tat time.Time // GCRA theoretical arrival time
 }
 
 // hostSem caps one address's open connections at maxPerHost.
@@ -76,13 +75,18 @@ func NewSharedPacer(clk clock.Clock) *SharedPacer {
 }
 
 // pacer spaces connection starts per /24 and in total for one run. Its
-// SharedPacer may be shared across runs so the counters carry over.
+// SharedPacer may be shared across runs so the per-network arrival times carry
+// over. The back-off failures are per run: a new run begins fresh, and a
+// search's own pacer never inherits them.
 type pacer struct {
 	shared    *SharedPacer
 	policy    scope.ScanPolicy
 	deny      deny
 	paused    func() bool
 	totalRate float64
+
+	mu       sync.Mutex
+	failures map[netip.Prefix]int // consecutive timeouts per network, this run
 }
 
 func newPacer(clk clock.Clock, policy scope.ScanPolicy, paused func() bool) *pacer {
@@ -90,7 +94,7 @@ func newPacer(clk clock.Clock, policy scope.ScanPolicy, paused func() bool) *pac
 }
 
 func newPacerShared(shared *SharedPacer, policy scope.ScanPolicy, paused func() bool, totalRate float64) *pacer {
-	return &pacer{shared: shared, policy: policy, deny: parseDeny(policy.Deny), paused: paused, totalRate: totalRate}
+	return &pacer{shared: shared, policy: policy, deny: parseDeny(policy.Deny), paused: paused, totalRate: totalRate, failures: map[netip.Prefix]int{}}
 }
 
 // totalRateFor returns the total rate of one scope's run: a search runs at its
@@ -152,16 +156,19 @@ func (p *pacer) check() error {
 // for it (GCRA: at most Burst starts at once, then one per interval), and
 // the booking, for release.
 func (p *pacer) reserve(a netip.Addr) (time.Duration, booking) {
+	k := NetworkOf(a)
+	p.mu.Lock()
+	shift := p.failures[k]
+	p.mu.Unlock()
 	p.shared.mu.Lock()
 	defer p.shared.mu.Unlock()
-	k := NetworkOf(a)
 	st := p.shared.nets[k]
 	if st == nil {
 		st = &netState{}
 		p.shared.nets[k] = st
 	}
 	iv := time.Duration(float64(time.Second) / p.policy.RatePer24)
-	iv <<= min(st.failures, maxBackoffShift)
+	iv <<= min(shift, maxBackoffShift)
 	now := p.shared.clk.Now()
 	if st.tat.Before(now) {
 		st.tat = now
@@ -215,18 +222,15 @@ func (p *pacer) releaseTotal(b booking) {
 }
 
 // record feeds an attempt's outcome back: timeouts back off the network,
-// anything else that answered resets it.
+// anything else that answered resets it. The back-off lives on the run's own
+// pacer, so it does not leak into a later run or into a search.
 func (p *pacer) record(a netip.Addr, timedOut bool) {
-	p.shared.mu.Lock()
-	defer p.shared.mu.Unlock()
-	st := p.shared.nets[NetworkOf(a)]
-	if st == nil {
-		return
-	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if timedOut {
-		st.failures++
+		p.failures[NetworkOf(a)]++
 	} else {
-		st.failures = 0
+		p.failures[NetworkOf(a)] = 0
 	}
 }
 
@@ -234,7 +238,7 @@ func (p *pacer) record(a netip.Addr, timedOut bool) {
 // total rate, for callers outside the runner (the search runner, the health
 // check).
 func (s *SharedPacer) Wait(ctx context.Context, policy scope.ScanPolicy, totalRate float64, paused func() bool, a netip.Addr) error {
-	return (&pacer{shared: s, policy: policy, deny: parseDeny(policy.Deny), paused: paused, totalRate: totalRate}).wait(ctx, a)
+	return newPacerShared(s, policy, paused, totalRate).wait(ctx, a)
 }
 
 // Acquire books an open connection to a, blocking until the collector-wide and
@@ -272,6 +276,3 @@ func (s *SharedPacer) hostSem(a netip.Addr) *hostSem {
 	}
 	return h
 }
-
-// Record feeds an attempt's outcome back to the shared back-off.
-func (s *SharedPacer) Record(a netip.Addr, timedOut bool) { (&pacer{shared: s}).record(a, timedOut) }
