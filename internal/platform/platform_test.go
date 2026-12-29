@@ -32,6 +32,8 @@ func TestLoadConfigInvalid(t *testing.T) {
 		"http core url":  {"MEISCOPE_CORE_URL": "http://core.example"},
 		"relative url":   {"MEISCOPE_CORE_URL": "/collector/v1"},
 		"bad addr":       {"MEISCOPE_HEALTH_ADDR": "8090"},
+		"port too high":  {"MEISCOPE_HEALTH_ADDR": "127.0.0.1:99999"},
+		"no such port":   {"MEISCOPE_HEALTH_ADDR": "127.0.0.1:zz-marker"},
 		"bad level":      {"MEISCOPE_LOG_LEVEL": "loud"},
 		"bad log format": {"MEISCOPE_LOG_FORMAT": "xml"},
 		"bad remote":     {"MEISCOPE_STATUS_REMOTE": "sometimes"},
