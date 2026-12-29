@@ -60,8 +60,12 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "\n  version: 0.11.0\n") {
-		t.Fatal("the vendored contract is not 0.11.0: re-check /enrol (name and platform) against the new version")
+	// Re-checked for 0.12.0 (30 Dec 2026): EnrolmentRequest and
+	// CollectorCredentials are byte-identical to 0.11.0; /enrol's 0.12.0 text
+	// adds only the version refusal (the client sends version since 0.5.0)
+	// and the Meiscope-Data-Mode header on the 201, which the client reads.
+	if !strings.Contains(string(raw), "\n  version: 0.12.0\n") {
+		t.Fatal("the vendored contract is not 0.12.0: re-check /enrol (name and platform) against the new version")
 	}
 
 	core := enroltest.NewCore(t)
