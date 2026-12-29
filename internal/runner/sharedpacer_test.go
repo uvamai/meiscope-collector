@@ -122,7 +122,7 @@ func TestGlobalOpenCap(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			a := netip.AddrFrom4([4]byte{10, byte(i), 0, 1}) // a fresh address each //nolint:gosec // G115: i is below 8
+			a := netip.AddrFrom4([4]byte{10, byte(i), 0, 1}) //nolint:gosec // G115: i is below 256; a fresh address each
 			if err := s.Acquire(context.Background(), a); err != nil {
 				t.Errorf("acquire: %v", err)
 				return
