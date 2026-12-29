@@ -3,6 +3,7 @@ package winsec
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -387,6 +388,29 @@ func Open(root *os.Root, name string, r Rule) (*os.File, error) {
 	return f, nil
 }
 
+// ServiceCanWrite says why the service could not write the file name in root, a
+// directory of its own, or nil. A file that is not there is one that the service
+// makes. Nothing is changed. The file is opened as the service does it, so that a
+// program that holds it is found too.
+func ServiceCanWrite(root *os.Root, name string) error {
+	f, err := openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_OPEN, nil)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	o, err := lookAt(f)
+	if err == nil {
+		err = o.serviceCanWrite(service)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return nil
+}
+
 // OpenPrivate opens a file that the user who runs this command names, and that
 // holds a secret: only SYSTEM, Administrators and that user may change it, and
 // nobody else except the service may read it. It can be read and erased through
@@ -397,7 +421,8 @@ func OpenPrivate(path string) (*os.File, error) {
 
 // OpenTrusted opens a file for reading that the user who runs this command
 // names, and whose content is trusted: only SYSTEM, Administrators and that user
-// may change it. Others may read it. No link is followed, in no part of the path.
+// may change it, in the installed program not even that user (trustedUser). Others
+// may read it. No link is followed, in no part of the path.
 func OpenTrusted(path string) (*os.File, error) {
 	return openOfUser(path, windows.FILE_GENERIC_READ, true)
 }
@@ -419,6 +444,9 @@ func openOfUser(path string, access uint32, othersRead bool) (*os.File, error) {
 	o, err := lookAt(f)
 	who, uerr := user()
 	if err = errors.Join(err, uerr); err == nil {
+		if othersRead {
+			who = trustedUser(who, OwnDirectories)
+		}
 		err = o.judgeUser(who, service, othersRead)
 	}
 	if err != nil {
@@ -511,4 +539,136 @@ func openAt(dir *os.File, name string, access, disposition, kind uint32, sd *win
 		return nil, openError(full, err)
 	}
 	return os.NewFile(uintptr(h), full), nil
+}
+
+// shapeOf reads what f is open on: whether it is a disk file, a link and a
+// directory, without owner and rights.
+func shapeOf(f *os.File) (object, error) {
+	var o object
+	err := control(f, func(h windows.Handle) error {
+		var err error
+		o, err = shape(h)
+		return err
+	})
+	return o, err
+}
+
+// RemoveRoot removes name in root and everything it holds, by handle and never
+// by path. A link of any kind is removed as a link and never entered; a
+// directory is emptied through its own handle. What cannot be removed is given
+// to report, and the removal goes on.
+func RemoveRoot(root *os.Root, name string, report func(error)) {
+	dir, err := root.Open(".")
+	if err != nil {
+		report(fmt.Errorf("%s: %w", filepath.Join(root.Name(), name), err))
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	RemoveTree(treeRemover{dir: dir}, name, report)
+}
+
+// treeRemover is a Remover over one open directory handle.
+type treeRemover struct{ dir *os.File }
+
+func (t treeRemover) Entries() ([]string, error) {
+	entries, err := t.dir.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", t.dir.Name(), err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names, nil
+}
+
+// anyKind opens a file as well as a directory. It is the option of NtCreateFile;
+// FILE_FLAG_BACKUP_SEMANTICS is the one of CreateFile, and NtCreateFile refuses it.
+const anyKind = windows.FILE_OPEN_FOR_BACKUP_INTENT
+
+func (t treeRemover) Open(name string) (EntryKind, Remover, error) {
+	// A file is only looked at: one that may not be read can still be removed.
+	f, err := openAt(t.dir, name, windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, anyKind, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	o, err := shapeOf(f)
+	switch {
+	case err != nil:
+		_ = f.Close()
+		return 0, nil, fmt.Errorf("%s: %w", f.Name(), err)
+	case o.reparse:
+		_ = f.Close()
+		return EntryLink, nil, nil
+	case !o.dir:
+		_ = f.Close()
+		return EntryFile, nil, nil
+	}
+	_ = f.Close()
+	// Again to list it. If it has become something else by now, it is refused.
+	dir, err := openAt(t.dir, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := noLink(dir); err != nil {
+		_ = dir.Close()
+		return 0, nil, err
+	}
+	return EntryDir, treeRemover{dir: dir}, nil
+}
+
+func (t treeRemover) Remove(name string) error {
+	f, err := openAt(t.dir, name, windows.FILE_READ_ATTRIBUTES|windows.DELETE, windows.FILE_OPEN, anyKind, nil)
+	if err != nil {
+		return err
+	}
+	return errors.Join(removeEntry(f), f.Close())
+}
+
+func (t treeRemover) Close() error { return t.dir.Close() }
+
+// removeEntry is remove, also for a file that is marked as read-only. The name is
+// free at once, even when another program still has the file open, so that the
+// directory it was in can go too. The error names the entry.
+func removeEntry(f *os.File) error {
+	err := control(f, func(h windows.Handle) error {
+		how := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
+		return windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&how)), uint32(unsafe.Sizeof(how))) //nolint:gosec // the call needs the address
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return nil
+}
+
+// RemoveEmptyDir removes the directory path itself, but only when it is empty; one
+// that holds something is left as it is, with its contents. No part of the path is
+// followed as a link. Nobody may have the directory open: the caller closes its Root
+// first. What cannot be removed is given to report.
+func RemoveEmptyDir(path string, report func(error)) {
+	above, name, err := openAbove(path)
+	if err != nil {
+		report(err)
+		return
+	}
+	defer func() { _ = above.Close() }()
+	f, err := openAt(above, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.DELETE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+	if err != nil {
+		report(err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if err := noLink(f); err != nil {
+		report(err)
+		return
+	}
+	switch entries, err := f.ReadDir(1); {
+	case err != nil && !errors.Is(err, io.EOF): // io.EOF: it is empty
+		report(fmt.Errorf("%s: %w", path, err))
+	case len(entries) > 0: // it holds something that is not ours
+	default:
+		if err := removeEntry(f); err != nil {
+			report(err)
+		}
+	}
 }

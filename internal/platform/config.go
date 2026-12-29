@@ -73,7 +73,11 @@ func (c Config) validate() error {
 			return errors.New("MEISCOPE_CORE_URL: must not carry a query string or a fragment (anything from \"?\" or \"#\" on): the collector authenticates to the core with its certificate; remove it from the URL")
 		}
 	}
-	if _, _, err := net.SplitHostPort(c.HealthAddr); err != nil {
+	_, port, err := net.SplitHostPort(c.HealthAddr)
+	if err == nil {
+		_, err = net.LookupPort("tcp", port) //nolint:noctx // a number, or a name in a file of the system
+	}
+	if err != nil {
 		return fmt.Errorf("MEISCOPE_HEALTH_ADDR: %w", err)
 	}
 	if _, err := parseLevel(c.LogLevel); err != nil {

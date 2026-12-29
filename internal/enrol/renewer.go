@@ -21,7 +21,7 @@ import (
 // ErrExpired is returned once the collector certificate has expired without
 // being renewed: the core will refuse every request, so the collector stops
 // calling it until it is enrolled again.
-var ErrExpired = errors.New("the collector certificate has expired without renewal: stop the collector, move the state directory away and enrol again with a new token")
+var ErrExpired = errors.New("the collector certificate has expired without renewal: check the clock of this host first; if it was wrong, correct it and restart the collector; if it is right, stop the collector, move the state directory away and enrol again with a new token")
 
 // RenewBackoff is the wait between failed renewals: 30 seconds, doubling,
 // at most one hour, each wait jittered (and never past the expiry).
@@ -117,6 +117,9 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 			"collector_id", r.Store.CollectorID(), "not_after", notAfter, "action", ErrExpired)
 		return 0, ErrExpired
 	}
+	r.mu.Lock()
+	r.expired = false // the clock was wrong before
+	r.mu.Unlock()
 	if at := r.Store.RenewAt(); now.Before(at) {
 		return r.untilReserve(at.Sub(now)), nil
 	}

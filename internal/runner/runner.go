@@ -47,6 +47,7 @@ type Options struct {
 type Runner struct {
 	o      Options
 	paused atomic.Bool
+	pace   *SharedPacer
 
 	mu      sync.Mutex
 	cancels map[int]context.CancelFunc
@@ -94,7 +95,7 @@ func New(o Options) *Runner {
 	if o.Workers < 1 {
 		o.Workers = DefaultWorkers
 	}
-	return &Runner{o: o, cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}, toldAddrSeq: map[orderKey][]netip.Addr{}}
+	return &Runner{o: o, pace: NewSharedPacer(o.Clock), cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}, toldAddrSeq: map[orderKey][]netip.Addr{}}
 }
 
 // Pause stops all scanning until Resume: it cancels every run in progress
@@ -113,6 +114,10 @@ func (r *Runner) Resume() { r.paused.Store(false) }
 
 // Paused reports whether the runner is paused.
 func (r *Runner) Paused() bool { return r.paused.Load() }
+
+// SharedPacer returns the collector-wide pacing state this runner shares with
+// the search runner and the health check.
+func (r *Runner) SharedPacer() *SharedPacer { return r.pace }
 
 // Report summarises one run of a scope.
 type Report struct {
@@ -181,7 +186,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	id := r.register(cancel)
 	defer r.unregister(id)
 
-	pc := newPacer(r.o.Clock, sc.Policy, r.paused.Load)
+	pc := newPacerShared(r.pace, sc.Policy, r.paused.Load, totalRateFor(sc))
 	var mu sync.Mutex
 	out := func(o submit.Observation) {
 		mu.Lock()
@@ -304,6 +309,18 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 				if err := pc.wait(ctx, a); err != nil {
 					return err
 				}
+				// Book an open connection before the dial, so ordinary
+				// scans hold to the per-address and total caps too.
+				if err := r.pace.Acquire(ctx, a); err != nil {
+					return err
+				}
+				// The window may have closed, or the run may have been
+				// paused, while this target waited for a slot: check again
+				// and give the slot back rather than dial late.
+				if err := pc.check(); err != nil {
+					r.pace.Release(a)
+					return err
+				}
 				dialled = a
 				return nil
 			},
@@ -316,6 +333,9 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			StartTLS: Mode(j.Target.Protocol),
 			Timeout:  time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second,
 		})
+		if dialled.IsValid() {
+			r.pace.Release(dialled)
+		}
 		outcome := probe.Outcome(err)
 		if outcome == "" {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {

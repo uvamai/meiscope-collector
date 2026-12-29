@@ -87,7 +87,7 @@ lifetime with a new key.
 
 | Variable | Meaning |
 |---|---|
-| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
+| `MEISCOPE_CORE_URL` | the core's collector endpoint, `https://…`; for Meiscope's service `https://collector.meiscope.cloud:8443` (see "Network"). `enrol --core-url URL` gives it for the enrolment only; when both are given they must name the same core. It must not carry a user name, a password, a query string (`?…`) or a fragment (`#…`): the collector authenticates with its certificate, and a URL with any of them is refused at start |
 | `MEISCOPE_CA_BUNDLE` | Optional. A PEM file of CA certificates that `enrol` trusts **instead of** the Meiscope CA bundle built into the package; `--ca-bundle PATH` wins over it. Leave it unset for Meiscope's service; set it only for another core (a lab or a self-hosted one). |
 | `MEISCOPE_COLLECTOR_NAME` | The collector name approved in the portal (or `--name`), required by `enrol`: lower-case letters, digits and hyphens, at most 63 characters. |
 | `MEISCOPE_STATE_DIR` | identity directory (default `/var/lib/meiscope-collector`). Read "Choosing another state directory" below before you change it |
@@ -182,8 +182,13 @@ over mTLS with that identity, at the core URL stored at enrolment:
 
 The service looks at the clock at least once an hour, so a renewal is not late
 when the clock is corrected or the host stood still. If the clock goes past the
-end of the certificate all at once, the service logs a warning and looks again an
-hour later before it takes the certificate as expired.
+end of the certificate all at once while the service is running, it logs a
+warning and looks again an hour later before it takes the certificate as expired.
+With a clock that is past the end of the certificate at its start, it calls
+nothing, looks at the clock again every minute and goes on when the clock is
+corrected. **Check the clock of the host before you enrol again.** If the
+service had taken the certificate as expired while it was running, restart it
+after you corrected the clock.
 
 If the certificate expires without being renewed (the core was unreachable
 for the last third of its lifetime, or refused every renewal), the collector
@@ -643,6 +648,15 @@ these two apart. It then says what holds if it is not among them. For a clear an
 and exit code 0 on a collector that sends host names as they are, add
 `MEISCOPE_PRIVACY_MODE=full` to `collector.env`. It means the same as no setting.
 
+A container has no `collector.env`. Start it with `-e MEISCOPE_PRIVACY_MODE=full`, or
+give the setting to the command; `docker exec` then gets a clear answer and exit code 0:
+
+```sh
+docker exec -e MEISCOPE_PRIVACY_MODE=full meiscope-collector /usr/bin/meiscope-collector privacy status
+```
+
+Without the setting, `privacy status` in a container always ends with exit code 1.
+
 ### Copy the hostname key to another collector
 
 For a collector that is set up for metadata-only mode. All collectors of a company
@@ -687,6 +701,14 @@ command of your vault behind it, or use `--out FILE`.
 docker exec meiscope-collector /usr/bin/meiscope-collector privacy export --out - \
   | (umask 077; set -C; cat > hostname-key)
 ```
+
+With `--out -` the command cannot see what the command behind the pipe does. It says
+"The hostname key was sent to standard output", not that a file was made. If `hostname-key`
+exists already, `set -C` refuses with "cannot overwrite existing file" and the old file
+stays; the old file also has 64 bytes. Compare the key id at the end (step 3) with the
+key id the command printed. With `--out FILE` an existing file is refused by the command
+itself ("a file or directory with this name already, and it is never overwritten") and
+nothing is written.
 
 Look at the size: 64 bytes. An empty file means that the command was refused; delete
 it. Do not use `-t`, and never `docker run` with `--out -`: Docker keeps the output of
@@ -1119,7 +1141,9 @@ but not for an enrolled collector's calls to the core, nor for Certificate
 Transparency. If your proxy replaces the certificates of the sites behind it,
 exempt the Certificate Transparency services there, or list them in
 `MEISCOPE_NO_PROXY` and let the collector reach them directly
-([ct.md](ct.md) names them).
+([ct.md](ct.md) names them). The certificate of an `https://` proxy itself is
+checked with the same roots, so for Certificate Transparency such a proxy needs a
+certificate that this host trusts without `MEISCOPE_CA_BUNDLE`.
 
 ## Log-push receiver (optional, off by default)
 

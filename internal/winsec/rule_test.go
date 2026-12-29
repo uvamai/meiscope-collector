@@ -116,6 +116,41 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// TestServiceCanWrite: judge refuses rights for others, and this also rights that the
+// service lacks.
+func TestServiceCanWrite(t *testing.T) {
+	deny := func(sid string) func(*object) {
+		return func(o *object) { o.list = append(o.list, entry{kind: denyEntry, mask: 2, sid: sid}) }
+	}
+	last := func(o *object) *entry { return &o.list[len(o.list)-1] } // the one for the service
+	for name, c := range map[string]struct {
+		change func(*object)
+		err    error // the sentinel the refusal must have; nil when accepted
+		want   string
+	}{
+		"as the collector makes it":      {func(*object) {}, nil, ""},
+		"made by the service":            {func(o *object) { o.owner = ServiceSID }, nil, ""},
+		"inherited":                      {func(o *object) { last(o).flags = inherited }, nil, ""},
+		"administrators only":            {func(o *object) { o.list = o.list[:2] }, ErrServiceCannotWrite, "gives the service the rights 0x0"},
+		"its own, but it may do nothing": {func(o *object) { o.owner = ServiceSID; o.list = o.list[:3] }, ErrServiceCannotWrite, "gives the service the rights 0x0"},
+		"it may only read":               {func(o *object) { last(o).mask = readExecute }, ErrServiceCannotWrite, "gives the service the rights 0x1200a9"},
+		"it may not remove it":           {func(o *object) { last(o).mask = modify &^ deleteIt }, ErrServiceCannotWrite, "gives the service"},
+		"only for what is made in it":    {func(o *object) { last(o).flags = inheritOnly }, ErrServiceCannotWrite, "gives the service the rights 0x0"},
+		"forbidden to the service":       {deny(ServiceSID), ErrServiceCannotWrite, "forbids " + ServiceSID},
+		"forbidden to everybody":         {deny(everyoneSID), ErrServiceCannotWrite, "forbids " + everyoneSID},
+		"forbidden to a person":          {deny(personSID), nil, ""},
+		"others may write":               {func(o *object) { o.list = append(o.list, entry{mask: 2, sid: usersSID}) }, ErrRefused, usersSID},
+		"a link":                         {func(o *object) { o.reparse = true }, ErrRefused, "a link"},
+	} {
+		o := made(ServiceWrites, false)
+		c.change(&o)
+		err := o.serviceCanWrite(ServiceSID)
+		if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, c.err) || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // TestJudgeUser: a file of the user who runs a command, once as a secret and
 // once as something whose content is trusted.
 func TestJudgeUser(t *testing.T) {
@@ -165,6 +200,37 @@ func TestJudgeUser(t *testing.T) {
 			err := o.judgeUser(personSID, ServiceSID, othersRead)
 			if want == "" && err != nil || want != "" && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want)) {
 				t.Errorf("%s, others may read %t: %v", name, othersRead, err)
+			}
+		}
+	}
+}
+
+// TestTrustedUser: the installed program trusts no file of the user who runs it,
+// who can be the service.
+func TestTrustedUser(t *testing.T) {
+	for _, user := range []string{personSID, ServiceSID, systemSID, administratorsSID} {
+		for name, c := range map[string]struct {
+			owner string
+			more  []entry
+			ok    bool // in the installed program
+		}{
+			"an administrator's":       {administratorsSID, nil, true},
+			"the system's":             {systemSID, nil, true},
+			"everybody may read it":    {administratorsSID, []entry{{mask: readExecute, sid: usersSID}}, true},
+			"the service may read it":  {administratorsSID, []entry{{mask: readExecute, sid: ServiceSID}}, true},
+			"the user's":               {user, nil, adminOwns(user)},
+			"the user may change it":   {administratorsSID, []entry{{mask: modify, sid: user}}, adminOwns(user)},
+			"the service's":            {ServiceSID, nil, false},
+			"the service may write it": {administratorsSID, []entry{{mask: modify, sid: ServiceSID}}, false},
+		} {
+			o := object{disk: true, links: 1, owner: c.owner, hasList: true, list: c.more}
+			if err := o.judgeUser(trustedUser(user, false), ServiceSID, true); (err == nil) != c.ok {
+				t.Errorf("run by %s, %s: %v", user, name, err)
+			}
+			if name == "the user's" {
+				if err := o.judgeUser(trustedUser(user, true), ServiceSID, true); err != nil {
+					t.Errorf("run by %s in development: %v", user, err)
+				}
 			}
 		}
 	}
@@ -314,5 +380,26 @@ func TestSDDL(t *testing.T) {
 		"(A;;0x1201bf;;;S-1-5-80-1)(A;OICIIO;0x1301bf;;;S-1-5-80-1)"
 	if got := sddl(administratorsSID, wanted(ServiceWrites, true, "S-1-5-80-1")); got != want {
 		t.Errorf("directory of the service: %s", got)
+	}
+}
+
+func TestMaker(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(o *object)
+		want   Maker
+	}{
+		"an administrator's":     {func(*object) {}, Administrator},
+		"the system's":           {func(o *object) { o.owner = systemSID }, Administrator},
+		"the service's":          {func(o *object) { o.owner = ServiceSID }, SomebodyElse},
+		"a person's":             {func(o *object) { o.owner = personSID }, SomebodyElse},
+		"the service may write":  {func(o *object) { o.list = wanted(ServiceWrites, false, ServiceSID) }, Changeable},
+		"everybody may write":    {func(o *object) { o.list = append(o.list, entry{mask: modify, sid: everyoneSID}) }, Changeable},
+		"without an access list": {func(o *object) { o.hasList = false }, Changeable},
+	} {
+		o := made(ServiceReads, false)
+		c.change(&o)
+		if got := o.maker(o.judge(ServiceReads, ServiceSID)); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
 	}
 }

@@ -16,7 +16,7 @@ import (
 // Cert Spotter URL is refused before any request is made.
 func TestCertSpotterRefusesKeyOverHTTP(t *testing.T) {
 	srv := newFakeCertSpotter(t, csFixture, 100)
-	cs := NewCertSpotter(srv.URL, nil, clock.NewFake(t0), CertSpotterPoliteness, "test", staticCreds{CertSpotterKeyRef: "k-1"})
+	cs := NewCertSpotter(srv.URL, http.DefaultTransport, clock.NewFake(t0), CertSpotterPoliteness, "test", staticCreds{CertSpotterKeyRef: "k-1"})
 	_, _, err := cs.Issuances(context.Background(), "owned.example", "")
 	if !errors.Is(err, ErrKeyOverHTTP) {
 		t.Fatalf("err %v, want ErrKeyOverHTTP", err)
@@ -25,7 +25,7 @@ func TestCertSpotterRefusesKeyOverHTTP(t *testing.T) {
 		t.Fatalf("%d requests reached the http:// server", n)
 	}
 	// Without a key, http:// stays allowed (local mirrors, tests).
-	cs = NewCertSpotter(srv.URL, nil, clock.NewFake(t0), CertSpotterPoliteness, "test", nil)
+	cs = NewCertSpotter(srv.URL, http.DefaultTransport, clock.NewFake(t0), CertSpotterPoliteness, "test", nil)
 	if _, _, err := cs.Issuances(context.Background(), "owned.example", ""); err != nil {
 		t.Fatalf("keyless http: %v", err)
 	}

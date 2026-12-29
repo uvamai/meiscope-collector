@@ -37,7 +37,7 @@ func TestLogHandler(t *testing.T) {
 			map[string]any{"host": Hidden, "ip": Hidden, "domain": Hidden, "log": Hidden},
 		},
 		"no host":            {[]any{"host", "zz marker", "log", "::zz-marker"}, map[string]any{"host": Hidden, "log": Hidden}, nil},
-		"our own words":      {[]any{"source", "crtsh", "stream", "main", "reason", "bad_path"}, map[string]any{"source": "crtsh", "stream": "main", "reason": "bad_path"}, nil},
+		"our own words":      {[]any{"source", "crtsh", "stream", "main", "reason", "bad_path", "use_in", "30s"}, map[string]any{"source": "crtsh", "stream": "main", "reason": "bad_path", "use_in": "30s"}, nil},
 		"words of the core":  {[]any{"code", "invalid_target", "reason", "unknown:zz-marker", "message", "zz-marker"}, map[string]any{"code": "invalid_target", "reason": "unknown", "message": Hidden}, nil},
 		"counted reasons":    {[]any{"rejected_reasons", map[string]int{"zz-marker": 1, "zz-marker-2": 2, "invalid_target": 3}}, map[string]any{"rejected_reasons": map[string]any{"unknown": 3.0, "invalid_target": 3.0}}, nil},
 		"ids":                {[]any{"scope", id, "key_id", "k1", "collector_id", "db01.zz-marker.example"}, map[string]any{"scope": id, "key_id": "k1", "collector_id": Hidden}, nil},
@@ -73,6 +73,15 @@ func TestLogHandler(t *testing.T) {
 				t.Errorf("%s, %s:\n%s\nwant %s", name, m.p, a, b)
 			}
 		}
+	}
+}
+
+// TestLogHandlerUseInInFullMode: in Full mode the value is shown as it is.
+func TestLogHandlerUseInInFullMode(t *testing.T) {
+	var out bytes.Buffer
+	slog.New(NewLogHandler(slog.NewJSONHandler(&out, nil), Full, func(error) string { return "an error" })).Info("a message", "use_in", "30s")
+	if !strings.Contains(out.String(), `"use_in":"30s"`) {
+		t.Fatalf("use_in is not shown as it is: %s", out.String())
 	}
 }
 

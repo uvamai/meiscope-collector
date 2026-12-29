@@ -131,7 +131,7 @@ func (c Config) UserAgent() string {
 }
 
 // NewPoller builds a poller from the configuration. rt is the base
-// transport (nil for http.DefaultTransport).
+// transport; without one every request fails.
 func (c Config) NewPoller(rt http.RoundTripper, clk clock.Clock, creds credential.Source) (*Poller, error) {
 	ua := c.UserAgent()
 	p := &Poller{Domains: c.Domains, MaxEntriesPerLog: c.MaxEntriesPerLog, StartAtHead: true, Clock: clk}

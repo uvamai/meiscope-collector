@@ -98,7 +98,9 @@ var senders = map[string]func(t *testing.T, mode modeSource, log *slog.Logger) s
 		if err != nil {
 			t.Fatal(err)
 		}
-		poller, st, err := ctSetup(cfg, testDeps(nil), nil, log)
+		deps := testDeps(nil)
+		deps.rt = http.DefaultTransport
+		poller, st, err := ctSetup(cfg, deps, nil, log)
 		if err != nil {
 			t.Fatal(err)
 		}

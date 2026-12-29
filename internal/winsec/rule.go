@@ -9,11 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ErrRefused is the error for a file or directory that others could read or
 // change.
 var ErrRefused = errors.New("refused")
+
+// ErrServiceCannotWrite is the error for a file the service needs to write but
+// cannot: its own rights are too few, or an entry forbids it something that
+// counts for every group it is in. It is not an ErrRefused: the file is safe,
+// only the service cannot write it.
+var ErrServiceCannotWrite = errors.New("the service cannot write to it")
 
 // ErrPlace is an ErrRefused for a file that is in a place where its rights say
 // nothing or that is a link: not on a drive of this machine, for example.
@@ -39,7 +46,8 @@ const ServiceSID = "S-1-5-80-1490276463-3235010084-586782751-1278192212-97351863
 const (
 	systemSID         = "S-1-5-18"
 	administratorsSID = "S-1-5-32-544"
-	ownerRightsSID    = "S-1-3-4" // what an owner may do by being the owner
+	ownerRightsSID    = "S-1-3-4"   // what an owner may do by being the owner
+	personPrefix      = "S-1-5-21-" // people and their groups, in none of which a service is
 )
 
 // Access rights as Windows numbers them.
@@ -69,6 +77,28 @@ type entry struct {
 	kind, flags uint8
 	mask        uint32
 	sid         string // empty for a kind that is not known here
+}
+
+// Maker says who can have written a file that an administrator sets up.
+type Maker int
+
+// The makers.
+const (
+	NoFile        Maker = iota
+	Administrator       // and nobody else can change it
+	SomebodyElse        // it belongs to somebody else
+	Changeable          // it belongs to an administrator, and others can change it
+)
+
+// maker judges o, a file in a directory whose files pass the check good.
+func (o object) maker(good error) Maker {
+	switch {
+	case good == nil:
+		return Administrator
+	case !adminOwns(o.owner):
+		return SomebodyElse
+	}
+	return Changeable
 }
 
 // object is what Windows says about an open file or directory.
@@ -125,6 +155,17 @@ func (o object) judgeUser(user, service string, othersRead bool) error {
 		}
 		return 0
 	})
+}
+
+// trustedUser is whose files are trusted: those of the user who runs the command,
+// but in the installed program only an administrator's. That one also runs as the
+// service, which must not trust what it could have written, and what a command
+// accepts must be good for the service too.
+func trustedUser(user string, own bool) string {
+	if own {
+		return user
+	}
+	return administratorsSID
 }
 
 // judgeOwn applies the rule for a directory of the user who runs this program,
@@ -238,6 +279,29 @@ func (o object) exact(r Rule, service string) error {
 		return refuse("its access list can get more from the directory above")
 	}
 	return o.has(wanted(r, o.dir, service))
+}
+
+// serviceCanWrite reports whether the service can read and write a file that is in a
+// directory of its own, whoever made it. An entry that forbids something counts for
+// every group: the service is in several of them, and only a person is none.
+func (o object) serviceCanWrite(service string) error {
+	if err := o.judge(ServiceWrites, service); err != nil {
+		return err
+	}
+	var may uint32
+	for _, e := range o.list {
+		switch {
+		case e.flags&inheritOnly != 0:
+		case e.kind == denyEntry && !strings.HasPrefix(e.sid, personPrefix):
+			return fmt.Errorf("%w: its access list forbids %s the rights %#x, which can count for the service", ErrServiceCannotWrite, e.sid, e.mask)
+		case e.kind == allowEntry && e.sid == service:
+			may |= e.mask
+		}
+	}
+	if may&modify != modify {
+		return fmt.Errorf("%w: its access list gives the service the rights %#x, and it needs %#x", ErrServiceCannotWrite, may, uint32(modify))
+	}
+	return nil
 }
 
 // ownFile reports whether the object is a file as the service makes it in a

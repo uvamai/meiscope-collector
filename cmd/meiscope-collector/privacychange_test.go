@@ -441,6 +441,8 @@ func TestPrivacyInitWithAKeyInEachPlace(t *testing.T) {
 		want, err             string
 	}{
 		"both, no mark":                         {named: a, inState: b, want: a.ID()},
+		"two keys, mark fits the named one":     {mark: a.ID(), named: a, inState: b, want: a.ID()},
+		"two keys, mark fits neither":           {mark: c.ID(), named: a, inState: b, err: "not the hostname key that this collector was set up with"},
 		"waiting, another given":                {inState: b, given: c, want: c.ID()},
 		"mark of the waiting one":               {mark: b.ID(), inState: b, want: b.ID()},
 		"mark of the waiting, other named":      {mark: b.ID(), named: a, inState: b, err: "run privacy rotate again to finish it"},
@@ -475,6 +477,12 @@ func TestPrivacyInitWithAKeyInEachPlace(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 			continue
+		}
+		named := storedKey(t, p.other)
+		c, cerr := filesIn(p.other).Contents()
+		previous, _ := c.Get(credential.RefHostnameKeyPrevious)
+		if cerr != nil || !named.Valid() || named.ID() != x.want || !previous.Empty() {
+			t.Errorf("%s: the named file holds key %s and previous %s, %v; want only the key %s", name, named.ID(), previous.Reveal(), cerr, x.want)
 		}
 		mode, merr := modeToCollect(context.Background(), envOf(p.settings(true, modeMetadataOnly)), true)
 		if err != nil || merr != nil || mode.KeyID() != x.want || markIn(t, p.dir) != x.want {

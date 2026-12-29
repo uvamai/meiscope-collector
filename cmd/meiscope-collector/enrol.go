@@ -57,7 +57,7 @@ func userAgent() string { return "meiscope-collector/" + platform.Version }
 func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token string, tf *tokenFile, err error) {
 	switch {
 	case flagToken != "" && file != "":
-		return "", nil, errors.New("give the token with --token or --token-file, not both")
+		return "", nil, errBothTokens
 	case flagToken != "":
 		return strings.TrimSpace(flagToken), nil, nil
 	case file == "-":
@@ -81,9 +81,23 @@ func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token
 	return "", nil, nil
 }
 
+var errBothTokens = errors.New("give the token with --token or --token-file, not both")
+
 // buildPlatform is what this binary was built for.
 func buildPlatform() enrol.Platform {
-	return enrol.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Package: platform.Package, Version: platform.Version}
+	return enrol.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Package: packaged(platform.Package), Version: platform.Version}
+}
+
+// canEnrol reports whether the program was built as a package for the system it
+// runs on. The core binds a code to both.
+func canEnrol(p enrol.Platform) bool {
+	switch p.Package {
+	case "deb", "rpm", "container":
+		return p.OS == "linux"
+	case "msi":
+		return p.OS == "windows"
+	}
+	return false
 }
 
 // enrolDeps are the enrol command's external dependencies (tests replace them).
@@ -94,10 +108,20 @@ type enrolDeps struct {
 	platform func() enrol.Platform
 	// caBundle is the Meiscope CA bundle built into the package.
 	caBundle func() []byte
+	// refuseTokenArg refuses --token.
+	refuseTokenArg bool
+	// ready, when set, says why the enrolment could not take effect afterwards. It
+	// is called before anything else, so that no code is asked for or used in vain.
+	ready func() error
+	// finish, when set, is called after the identity is saved, its locks are
+	// given back and the token file is wiped; it reports success and makes
+	// the enrolment take effect. The installed build restarts the Windows
+	// service and waits for it; other builds print how to start it.
+	finish func(ctx context.Context, cfg platform.Config, saved *identity.Store, dir string, stdout, stderr io.Writer) error
 }
 
 func defaultEnrolDeps() enrolDeps {
-	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM}
+	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM, refuseTokenArg: installed, ready: enrolReady(), finish: enrolFinish()}
 }
 
 func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps enrolDeps) error {
@@ -105,6 +129,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	fs.SetOutput(stderr)
 	token := fs.String("token", "", "deprecated: use --token-file (arguments are visible to other users and kept in shell history)")
 	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
+	coreFlag := fs.String("core-url", "", "the https URL of the core's collector endpoint (default: MEISCOPE_CORE_URL)")
 	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
 	caFlag := fs.String("ca-bundle", "", "PEM file of the CA to trust for enrolment instead of the Meiscope CA bundle built into the package (default: MEISCOPE_CA_BUNDLE, else the built-in bundle); only for a core that is not Meiscope's own service")
 	if err := fs.Parse(args); err != nil {
@@ -113,18 +138,19 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin, stderr)
-	if err != nil {
-		return err
+	if *token != "" && deps.refuseTokenArg {
+		return errors.New("--token is not accepted here: Windows can keep each command line in its log, and the code with it. Ask for a new code and give it with --token-file - (it is asked for and not shown)")
 	}
-	if tf != nil {
-		defer func() { _ = tf.Close() }()
-	}
-	if tok == "" {
+	switch {
+	case *token != "" && *tokenFileFlag != "":
+		return errBothTokens
+	case *token == "" && *tokenFileFlag == "":
 		return errors.New("a token is required: --token-file PATH, or --token-file - to read it from standard input")
 	}
-	if *token != "" {
-		fmt.Fprintln(stderr, "warning: --token is deprecated and will be removed: command-line arguments are visible to other users of this host and are kept in shell history; use --token-file PATH or --token-file - (standard input) instead")
+	if deps.ready != nil {
+		if err := deps.ready(); err != nil {
+			return fmt.Errorf("%w The enrolment code was not used", fullStop(err))
+		}
 	}
 	name := strings.TrimSpace(*nameFlag)
 	if name == "" {
@@ -134,17 +160,20 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return fmt.Errorf("the collector name is required (--name or %s) and must be the name approved in the portal: lower-case letters, digits and hyphens, starting with a letter or digit, at most 63 characters", envCollectorName)
 	}
 	plat := deps.platform()
-	switch plat.Package {
-	case "deb", "rpm", "container":
-	default:
+	if !canEnrol(plat) {
 		return errors.New("this binary was not built as a Meiscope package (deb, rpm or container), so the core cannot match it to an approved request: install the package from the release page")
 	}
-	cfg, err := platform.LoadConfig(getenv)
+	cfg, err := enrolConfig(getenv, strings.TrimSpace(*coreFlag))
 	if err != nil {
 		return err
 	}
-	if cfg.CoreURL == "" {
-		return errors.New("MEISCOPE_CORE_URL is not set: the https URL of the core's collector endpoint")
+	if deps.finish != nil { // the service must start with these settings, and answer
+		if err := checkSettings(getenv); err != nil {
+			return err
+		}
+		if _, err := healthTarget(cfg.HealthAddr); err != nil {
+			return err
+		}
 	}
 	dir := stateDir(getenv)
 	if err := notEnrolled(dir); err != nil {
@@ -173,9 +202,24 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return err
 	}
-	cl, err := enrol.New(cfg.CoreURL, egress.Client(tr, time.Minute), userAgent())
+	cl, err := enrol.New(cfg.CoreURL, egress.Client(egress.Redacted(tr, tr), time.Minute), userAgent())
 	if err != nil {
 		return err
+	}
+	// Everything that can be checked without the code is. It is asked for now, and
+	// not later: the state directory is not kept from others while somebody types.
+	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin, stderr)
+	if err != nil {
+		return err
+	}
+	if tf != nil {
+		defer func() { _ = tf.Close() }()
+	}
+	if tok == "" {
+		return errors.New("the enrolment code is empty: give it with --token-file PATH, or with --token-file - to type it")
+	}
+	if *token != "" {
+		fmt.Fprintln(stderr, "warning: --token is deprecated and will be removed: command-line arguments are visible to other users of this host and are kept in shell history; use --token-file PATH or --token-file - (standard input) instead")
 	}
 	// Last of the local checks, because it may create the state directory, and
 	// before the code is spent: afterwards the core lists the collector as
@@ -211,17 +255,69 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
 	}
+	// Before the finish, so that the finish can restart the service without a lock the
+	// service also takes standing in the way. Release may be called again (the deferred
+	// call above is a no-op then).
+	if err := afterSave(held.Release, tf, stderr); err != nil {
+		return err
+	}
+	if deps.finish != nil {
+		return deps.finish(ctx, cfg, s, dir, stdout, stderr)
+	}
+	printEnrolled(stdout, s, dir)
+	// A collector that was started before it was enrolled reads the identity
+	// only when it starts.
+	fmt.Fprintf(stdout, "start the collector, or restart it if it is already running: %s\n", advice.Restart(runtime.GOOS))
+	return nil
+}
+
+// afterSave gives the locks of the state directory back and wipes the token file, if
+// there is one, whatever happens to the locks: the code is used.
+func afterSave(release func() error, tf *tokenFile, stderr io.Writer) error {
+	err := release()
 	if tf != nil {
 		if werr := tf.wipe(); werr != nil {
 			fmt.Fprintf(stderr, "warning: could not wipe the token file %s (%v); the code is used, but delete the file\n", tf.path, werr)
 		}
 	}
+	if err != nil {
+		return fmt.Errorf("%w %s Then %s", fullStop(fmt.Errorf("the lock of the state directory could not be given back: %w", err)), enrolWorked, advice.Restart(runtime.GOOS))
+	}
+	return nil
+}
+
+// printEnrolled reports the new identity to the reader.
+func printEnrolled(stdout io.Writer, s *identity.Store, dir string) {
 	fmt.Fprintf(stdout, "enrolled as collector %s\ncertificate valid until %s (renewed automatically from %s)\nidentity kept in %s\n",
 		s.CollectorID(), s.NotAfter().UTC().Format(time.RFC3339), s.RenewAt().UTC().Format(time.RFC3339), dir)
-	// A collector that was started before it was enrolled reads the identity
-	// only when it starts.
-	fmt.Fprintf(stdout, "start the collector, or restart it if it is already running: %s\n", advice.Restart(runtime.GOOS))
-	return nil
+}
+
+// enrolConfig is platform.LoadConfig with the core of --core-url, if it is given.
+// A setting with another core is refused before the code is used: the service
+// would not start with it.
+func enrolConfig(getenv func(string) string, coreURL string) (platform.Config, error) {
+	if coreURL == "" {
+		cfg, err := platform.LoadConfig(getenv)
+		if err == nil && cfg.CoreURL == "" {
+			err = errors.New("MEISCOPE_CORE_URL is not set: the https URL of the core's collector endpoint; set it or use --core-url")
+		}
+		return cfg, err
+	}
+	if set := getenv("MEISCOPE_CORE_URL"); set != "" && !sameURL(set, coreURL) {
+		return platform.Config{}, errors.New("--core-url and the setting MEISCOPE_CORE_URL name different cores, and the collector would not start afterwards: correct or remove the setting")
+	}
+	cfg, err := platform.LoadConfig(func(name string) string {
+		if name == "MEISCOPE_CORE_URL" {
+			return coreURL
+		}
+		return getenv(name)
+	})
+	if err != nil {
+		if why, ok := strings.CutPrefix(err.Error(), "MEISCOPE_CORE_URL: "); ok {
+			err = errors.New("--core-url: " + why)
+		}
+	}
+	return cfg, err
 }
 
 // notEnrolled refuses a state directory that holds an identity.
@@ -231,7 +327,7 @@ func notEnrolled(dir string) error {
 		return err
 	}
 	if s, lerr := identity.Load(dir); lerr == nil {
-		return fmt.Errorf("already enrolled as collector %s in %s; to enrol again, stop the collector and move that directory away", s.CollectorID(), dir)
+		return fmt.Errorf("already enrolled as collector %s in %s; %s", s.CollectorID(), dir, advice.Restart(runtime.GOOS))
 	}
 	return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
 }

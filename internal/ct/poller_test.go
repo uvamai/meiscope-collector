@@ -42,7 +42,7 @@ func (s staticCreds) Get(_ context.Context, ref string) (credential.Secret, erro
 
 func TestCertSpotterPagination(t *testing.T) {
 	srv := newFakeCertSpotter(t, csFixture, 1)
-	cs := NewCertSpotter(srv.URL, nil, clock.NewFake(t0), CertSpotterPoliteness, "test", nil)
+	cs := NewCertSpotter(srv.URL, http.DefaultTransport, clock.NewFake(t0), CertSpotterPoliteness, "test", nil)
 	items, cursor, err := cs.Issuances(context.Background(), "owned.example", "")
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestCertSpotterRejectsHashMismatch(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"id":"1","cert_sha256":"00","cert_der":"MAA="}]`))
 	}))
 	defer srv.Close()
-	cs := NewCertSpotter(srv.URL, nil, clock.NewFake(t0), CertSpotterPoliteness, "test", nil)
+	cs := NewCertSpotter(srv.URL, http.DefaultTransport, clock.NewFake(t0), CertSpotterPoliteness, "test", nil)
 	if _, _, err := cs.Issuances(context.Background(), "owned.example", ""); err == nil || !strings.Contains(err.Error(), "cert_sha256") {
 		t.Fatalf("want hash mismatch, got %v", err)
 	}
@@ -108,7 +108,7 @@ func TestPollDedupesByFingerprint(t *testing.T) {
 	srv := newFakeCertSpotter(t, csFixture, 2)
 	clk := clock.NewFake(t0)
 	ds, _ := ParseDomains([]string{"owned.example", "hive.owned.example"})
-	p := &Poller{Domains: ds, CertSpotter: NewCertSpotter(srv.URL, nil, clk, CertSpotterPoliteness, "test", nil), Clock: clk}
+	p := &Poller{Domains: ds, CertSpotter: NewCertSpotter(srv.URL, http.DefaultTransport, clk, CertSpotterPoliteness, "test", nil), Clock: clk}
 	st := NewState()
 	c := p.Poll(context.Background(), st)
 	if len(c.Errors) != 0 {
@@ -154,7 +154,7 @@ func TestPollTailsRFC6962Log(t *testing.T) {
 	}
 	srv := fakeRFC6962(t, entries, 2)
 	clk := clock.NewFake(t0)
-	l, err := NewRFC6962Log(srv.URL, nil, nil, clk, LogPoliteness, "test")
+	l, err := NewRFC6962Log(srv.URL, nil, http.DefaultTransport, clk, LogPoliteness, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestPollStartsNewLogAtHead(t *testing.T) {
 	ca := newTestCA(t)
 	srv := fakeRFC6962(t, []ctgo.LeafEntry{fakeLogEntry(t, ca, ca.leaf(t, 2, false, "a.owned.example"), false, 1)}, 10)
 	clk := clock.NewFake(t0)
-	l, _ := NewRFC6962Log(srv.URL, nil, nil, clk, LogPoliteness, "test")
+	l, _ := NewRFC6962Log(srv.URL, nil, http.DefaultTransport, clk, LogPoliteness, "test")
 	ds, _ := ParseDomains([]string{"owned.example"})
 	p := &Poller{Domains: ds, Logs: []Log{l}, Clock: clk, StartAtHead: true}
 	st := NewState()
@@ -213,7 +213,7 @@ func TestPollTailsStaticCTLog(t *testing.T) {
 	srv := newFakeStatic(t, false)
 	clk := clock.NewFake(t0)
 	ds, _ := ParseDomains([]string{"flowers-to-the-world.com"})
-	p := &Poller{Domains: ds, Logs: []Log{NewStaticLog(srv.URL+"/log", nil, nil, clk, LogPoliteness, "test")}, Clock: clk}
+	p := &Poller{Domains: ds, Logs: []Log{NewStaticLog(srv.URL+"/log", nil, http.DefaultTransport, clk, LogPoliteness, "test")}, Clock: clk}
 	c := p.Poll(context.Background(), NewState())
 	if len(c.Errors) != 0 {
 		t.Fatal(c.Errors)
@@ -268,7 +268,7 @@ func TestCrtShOnlyAsFallback(t *testing.T) {
 	defer crt.Close()
 	clk := clock.NewFake(t0)
 	ds, _ := ParseDomains([]string{"owned.example"})
-	p := &Poller{Domains: ds, CertSpotter: NewCertSpotter(cs.URL, nil, clk, CertSpotterPoliteness, "test", nil), CrtSh: NewCrtSh(crt.URL, nil, clk, CrtShPoliteness, "test"), Clock: clk}
+	p := &Poller{Domains: ds, CertSpotter: NewCertSpotter(cs.URL, http.DefaultTransport, clk, CertSpotterPoliteness, "test", nil), CrtSh: NewCrtSh(crt.URL, http.DefaultTransport, clk, CrtShPoliteness, "test"), Clock: clk}
 	if c := p.Poll(context.Background(), NewState()); len(c.Found) != 4 || crtHits.Load() != 0 {
 		t.Fatalf("found %d, crt.sh hits %d", len(c.Found), crtHits.Load())
 	}
@@ -280,8 +280,8 @@ func TestCrtShOnlyAsFallback(t *testing.T) {
 	clk = clock.NewFake(t0)
 	p = &Poller{
 		Domains:         ds,
-		CertSpotter:     NewCertSpotter(cs.URL, nil, clk, CertSpotterPoliteness, "test", nil),
-		CrtSh:           NewCrtSh(crtFake.URL, nil, clk, CrtShPoliteness, "test"),
+		CertSpotter:     NewCertSpotter(cs.URL, http.DefaultTransport, clk, CertSpotterPoliteness, "test", nil),
+		CrtSh:           NewCrtSh(crtFake.URL, http.DefaultTransport, clk, CrtShPoliteness, "test"),
 		MaxCrtShFetches: 3,
 		Clock:           clk,
 	}
@@ -308,7 +308,7 @@ func TestComputeCoverage(t *testing.T) {
 	srv := newFakeCertSpotter(t, csFixture, 100)
 	clk := clock.NewFake(t0)
 	ds, _ := ParseDomains([]string{"owned.example"})
-	p := &Poller{Domains: ds, CertSpotter: NewCertSpotter(srv.URL, nil, clk, CertSpotterPoliteness, "test", nil), Clock: clk}
+	p := &Poller{Domains: ds, CertSpotter: NewCertSpotter(srv.URL, http.DefaultTransport, clk, CertSpotterPoliteness, "test", nil), Clock: clk}
 	c := p.Poll(context.Background(), NewState())
 	cov := ComputeCoverage("owned.example", c.Found, rows)
 	// The recorded crt.sh answer lists 10 unexpired certificates (17 rows:
@@ -355,13 +355,13 @@ func TestObservationsSubmittedToFakeCore(t *testing.T) {
 	defer core.Close()
 
 	clk := clock.NewFake(t0)
-	rl, _ := NewRFC6962Log(log.URL, nil, nil, clk, LogPoliteness, "test")
+	rl, _ := NewRFC6962Log(log.URL, nil, http.DefaultTransport, clk, LogPoliteness, "test")
 	staticLogID := sha256.Sum256([]byte("static log key"))
 	ds, _ := ParseDomains([]string{"owned.example", "flowers-to-the-world.com"})
 	p := &Poller{
 		Domains:     ds,
-		CertSpotter: NewCertSpotter(cs.URL, nil, clk, CertSpotterPoliteness, "test", nil),
-		Logs:        []Log{rl, NewStaticLog(static.URL+"/log", staticLogID[:], nil, clk, LogPoliteness, "test")},
+		CertSpotter: NewCertSpotter(cs.URL, http.DefaultTransport, clk, CertSpotterPoliteness, "test", nil),
+		Logs:        []Log{rl, NewStaticLog(static.URL+"/log", staticLogID[:], http.DefaultTransport, clk, LogPoliteness, "test")},
 		Clock:       clk,
 	}
 	st := NewState()
@@ -370,7 +370,7 @@ func TestObservationsSubmittedToFakeCore(t *testing.T) {
 		t.Fatal(cycle.Errors)
 	}
 	// crt.sh is a fallback only: a second poller without Cert Spotter uses it.
-	fallback := &Poller{Domains: Domains{"owned.example"}, CrtSh: NewCrtSh(crt.URL, nil, clk, CrtShPoliteness, "test"), MaxCrtShFetches: 2, Clock: clk}
+	fallback := &Poller{Domains: Domains{"owned.example"}, CrtSh: NewCrtSh(crt.URL, http.DefaultTransport, clk, CrtShPoliteness, "test"), MaxCrtShFetches: 2, Clock: clk}
 	crtCycle := fallback.Poll(context.Background(), NewState())
 	if len(crtCycle.Errors) != 0 {
 		t.Fatal(crtCycle.Errors)
@@ -609,7 +609,7 @@ func TestLoadConfig(t *testing.T) {
 	if len(cfg.Domains) != 2 || len(cfg.Logs) != 2 || cfg.CrtShFallback || !cfg.CertSpotter || !strings.Contains(cfg.UserAgent(), "ops@example.com") {
 		t.Fatalf("config %+v", cfg)
 	}
-	p, err := cfg.NewPoller(nil, clock.NewFake(t0), credential.None{})
+	p, err := cfg.NewPoller(http.DefaultTransport, clock.NewFake(t0), credential.None{})
 	if err != nil || len(p.Logs) != 2 || p.CrtSh != nil || p.CertSpotter == nil {
 		t.Fatalf("poller %+v, %v", p, err)
 	}
@@ -629,7 +629,7 @@ func TestRFC6962EntriesRefuseOutOfRangeIndex(t *testing.T) {
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
 	defer srv.Close()
-	l, err := NewRFC6962Log(srv.URL, nil, nil, clock.NewFake(t0), LogPoliteness, "test")
+	l, err := NewRFC6962Log(srv.URL, nil, http.DefaultTransport, clock.NewFake(t0), LogPoliteness, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

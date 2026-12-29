@@ -49,7 +49,10 @@ jobs:
         run: go run ./scripts/skipcheck -list .github/windows-skips.txt -- -count=1 "-tags=${{ matrix.tags }}" ./...
       - name: the installed program uses no directory of a user
         if: ${{ !cancelled() }} # also when a unit test failed
-        run: go test -count=1 -tags msi -run TestADirectoryOfTheUser ./internal/winsec
+        run: go run ./scripts/skipcheck -must TestADirectoryOfTheUser -- -count=1 -tags=msi ./internal/winsec
+      - name: the installed program reads its settings from its own file only and runs as a service
+        if: ${{ !cancelled() }}
+        run: go run ./scripts/skipcheck -must TestInstalledProgram,TestInstalledProgramAtItsPlace,TestInstalledProgramBundle,TestInstalledProgramAsService -- -count=1 -tags=msi ./cmd/meiscope-collector
       - name: what this version of Windows allows
         if: ${{ !cancelled() }}
         run: go test -count=1 -v -run 'TestASecondName|TestAnOpenDirectoryBecomes|TestAHandleOfAJunction' "-tags=${{ matrix.tags }}" ./internal/winsec

@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
 
 // ServiceName is the name of the collector's service. Its account, and so what
@@ -96,6 +98,20 @@ func File(t *testing.T, path, rights, content string) {
 	f := os.NewFile(uintptr(h), path)
 	_, err = f.WriteString(content)
 	check(t, errors.Join(err, f.Close()))
+}
+
+// GiveFilesAway lets this process make files that belong to somebody else.
+func GiveFilesAway(t *testing.T) {
+	t.Helper()
+	var token windows.Token
+	check(t, windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token))
+	defer func() { _ = token.Close() }()
+	name, err := windows.UTF16PtrFromString("SeRestorePrivilege")
+	check(t, err)
+	p := windows.Tokenprivileges{PrivilegeCount: 1}
+	p.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	check(t, windows.LookupPrivilegeValue(nil, name, &p.Privileges[0].Luid))
+	check(t, windows.AdjustTokenPrivileges(token, false, &p, 0, nil, nil))
 }
 
 // Rights returns owner and access list of path as text.
@@ -181,8 +197,8 @@ func Main(m *testing.M, funcs Funcs) {
 	os.Exit(m.Run())
 }
 
-// AsService makes the calls as the collector's service and returns when it has
-// ended.
+// AsService makes the calls as the collector's service, with its type and its one
+// privilege, and returns when it has ended.
 func AsService(t *testing.T, dir string, calls ...Call) []Result {
 	t.Helper()
 	return Start(t, dir, calls...)()
@@ -217,6 +233,9 @@ func Start(t *testing.T, dir string, calls ...Call) (wait func() []Result) {
 		if !taken || time.Now().After(end) {
 			t.Fatal(err)
 		}
+	}
+	if err := winservice.Restrict(s); err != nil {
+		t.Fatal(errors.Join(err, s.Delete()))
 	}
 	remove := func() { check(t, errors.Join(s.Delete(), s.Close(), m.Disconnect())) }
 	if err := s.Start(); err != nil {

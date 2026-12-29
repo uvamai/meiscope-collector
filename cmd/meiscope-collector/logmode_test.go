@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	stdlog "log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -243,6 +244,66 @@ func TestEveryCollectingCommandHidesItsLastError(t *testing.T) {
 	}
 }
 
+// TestABadSettingKeepsItsValue: a value that cannot be used can be the name of a
+// host. A log that must hold no name says only which setting it is, and somebody at
+// the console sees why.
+func TestABadSettingKeepsItsValue(t *testing.T) {
+	for name, value := range map[string]string{
+		"MEISCOPE_HEALTH_ADDR": "zz-marker.example", "MEISCOPE_LOG_LEVEL": "zz-marker", "MEISCOPE_LOG_FORMAT": "zz-marker", "MEISCOPE_STATUS_REMOTE": "zz-marker",
+		"MEISCOPE_CORE_URL": "http://zz-marker.example", "MEISCOPE_SCOPE_REFRESH": "zz-marker", "MEISCOPE_CT_INTERVAL": "zz-marker",
+		"MEISCOPE_CT_DOMAINS": "*.zz-marker", "MEISCOPE_CT_MAX_ENTRIES_PER_LOG": "zz-marker", "MEISCOPE_PROXY_URL": "zz-marker://proxy.example",
+	} {
+		err := checkSettings(envOf(map[string]string{name: value}))
+		if err == nil || !strings.HasPrefix(err.Error(), name+": ") || !strings.Contains(err.Error(), "zz-marker") {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := errorText(err); got != name+": this value cannot be used" {
+			t.Errorf("%s: a log without names has %q", name, got)
+		}
+	}
+	for name, env := range map[string]map[string]string{
+		"none": nil, "a port by its name": {"MEISCOPE_HEALTH_ADDR": "127.0.0.1:http"}, "no transparency logs": {"MEISCOPE_CT_INTERVAL": "off", "MEISCOPE_CT_DOMAINS": "*.x"},
+		"a line that stops only the scans": {"MEISCOPE_INTERNAL_DENY": "zz", "MEISCOPE_INTERNAL_ALLOW": "zz"},
+		"files of others":                  {"MEISCOPE_CA_BUNDLE": "/none", "MEISCOPE_PROXY_CREDENTIAL": "proxy", "MEISCOPE_PROXY_URL": "http://proxy.example:3128"},
+	} {
+		if err := checkSettings(envOf(env)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := errors.New("zz-marker: x"); errorText(badSetting(err)) != notShown {
+		t.Error("something that is no setting is shown")
+	}
+	for _, mode := range []string{"", modeMetadataOnly} {
+		env := map[string]string{envStateDir: t.TempDir(), envPrivacyMode: mode, "MEISCOPE_LOG_LEVEL": "zz-marker"}
+		err := runCmd(context.Background(), nil, io.Discard, io.Discard, envOf(env))
+		if err == nil || !strings.Contains(err.Error(), "MEISCOPE_LOG_LEVEL") || strings.Contains(err.Error(), "zz-marker") != (mode == "") {
+			t.Errorf("run in mode %q: %v", mode, err)
+		}
+	}
+}
+
+// TestGoLogOfTheService: what a package of Go writes to its own log is in the log of
+// the service, which has no standard error where it could be read.
+func TestGoLogOfTheService(t *testing.T) {
+	flags, prefix, w := stdlog.Flags(), stdlog.Prefix(), stdlog.Writer()
+	t.Cleanup(func() { stdlog.SetFlags(flags); stdlog.SetPrefix(prefix); stdlog.SetOutput(w) })
+	for name, c := range map[string]struct {
+		w    func(io.Writer) io.Writer
+		want bool
+	}{"the service": {func(w io.Writer) io.Writer { return serviceLog{w} }, true}, "a test": {func(w io.Writer) io.Writer { return w }, false}} {
+		stdlog.SetOutput(io.Discard)
+		var out bytes.Buffer
+		if _, _, err := newLog(c.w(&out), platform.Config{LogLevel: "info", LogFormat: "json"}, envOf(map[string]string{envStateDir: t.TempDir()})); err != nil {
+			t.Fatal(err)
+		}
+		stdlog.Print("said by Go")
+		if got := strings.Contains(out.String(), "said by Go"); got != c.want {
+			t.Errorf("%s: in the log: %t", name, got)
+		}
+	}
+}
+
 // TestTheLogOfTheServiceFollowsItsMode: what the service reads after it has the
 // lock counts, not what the signs said at its start. When nobody can tell the
 // mode the scopes are still fetched, and why one is refused can hold a name.
@@ -268,10 +329,11 @@ func TestTheLogOfTheServiceFollowsItsMode(t *testing.T) {
 
 // constants looks up the constants of our own packages for go/types.
 type constants struct {
-	fset *token.FileSet
-	pkgs map[string]*types.Package
-	info *types.Info
-	// files are the files of each package that this system builds.
+	fset  *token.FileSet
+	pkgs  map[string]*types.Package
+	info  *types.Info
+	build build.Context
+	// files are the files of each package that build takes.
 	files map[string][]*ast.File
 }
 
@@ -283,7 +345,7 @@ func (c *constants) Import(p string) (*types.Package, error) {
 	if !ours {
 		return noPackages{}.Import(p)
 	}
-	b, err := build.ImportDir(filepath.Join("..", "..", filepath.FromSlash(dir)), 0)
+	b, err := c.build.ImportDir(filepath.Join("..", "..", filepath.FromSlash(dir)), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +363,27 @@ func (c *constants) Import(p string) (*types.Package, error) {
 	return pkg, nil
 }
 
-func readProgram(t *testing.T) *constants {
+// eachBuild runs check on the program as it is built for each system: a file for
+// another one than this is read too.
+func eachBuild(t *testing.T, check func(t *testing.T, c *constants)) {
+	t.Helper()
+	for name, b := range map[string]struct {
+		goos string
+		tags []string
+	}{"linux": {"linux", nil}, "darwin": {"darwin", nil}, "windows": {"windows", nil}, "windows, installed": {"windows", []string{"msi"}}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := build.Default
+			ctx.GOOS, ctx.BuildTags = b.goos, b.tags
+			check(t, readProgram(t, ctx))
+		})
+	}
+}
+
+func readProgram(t *testing.T, b build.Context) *constants {
 	t.Helper()
 	c := &constants{
-		fset: token.NewFileSet(), pkgs: map[string]*types.Package{}, files: map[string][]*ast.File{},
+		build: b,
+		fset:  token.NewFileSet(), pkgs: map[string]*types.Package{}, files: map[string][]*ast.File{},
 		info: &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}},
 	}
 	if _, err := c.Import(thisCommand); err != nil {
@@ -330,8 +409,10 @@ var notConstant = map[string]string{
 // TestLogTextsAreConstant: the log handler lets the message and the keys of a
 // record pass, and errorText what tell and plain were given, so all of them are
 // constant.
-func TestLogTextsAreConstant(t *testing.T) {
-	c := readProgram(t)
+func TestLogTextsAreConstant(t *testing.T) { eachBuild(t, logTextsAreConstant) }
+
+func logTextsAreConstant(t *testing.T, c *constants) {
+	t.Helper()
 	first := map[string]int{ // where the message is
 		"Debug": 0, "Info": 0, "Warn": 0, "Error": 0, "DebugContext": 1, "InfoContext": 1, "WarnContext": 1, "ErrorContext": 1, "Log": 2, "LogAttrs": 2, "With": -1,
 		"logError": 0, "tell": 0, "plain": 0, "bad": 0,
@@ -406,14 +487,16 @@ func TestLogTextsAreConstant(t *testing.T) {
 
 // TestKnownErrorsAreComplete: each exported error of the program is in
 // knownErrors, or here with the reason why it cannot be in a log.
-func TestKnownErrorsAreComplete(t *testing.T) {
+func TestKnownErrorsAreComplete(t *testing.T) { eachBuild(t, knownErrorsAreComplete) }
+
+func knownErrorsAreComplete(t *testing.T, c *constants) {
+	t.Helper()
 	without := []string{
 		"internal/hostmask",         // package privacy turns them into reasons
-		"internal/logfile",          // not used by the program yet
+		"internal/logfile",          // the log itself: its errors cannot be in it
 		"internal/winsec",           // statedir turns them into its own
 		"internal/fsutil/powerloss", // tests
 	}
-	c := readProgram(t)
 	var have []string
 	for _, f := range c.files[thisCommand] {
 		if path.Base(filepath.ToSlash(c.fset.Position(f.Pos()).Filename)) != "logmode.go" {
