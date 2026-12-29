@@ -92,13 +92,22 @@ const ownProcess = 0x10
 // Check refuses a service that is not the one the installer makes for the program
 // exe.
 func (i Installed) Check(exe string) error {
-	switch {
-	case !strings.EqualFold(i.Account, Account):
-		return fmt.Errorf("the service %s has the account %q, not %s", Name, i.Account, Account)
-	case i.Type != ownProcess:
-		return fmt.Errorf("the service %s has the type %#x: it must have a process of its own", Name, i.Type)
-	case !strings.EqualFold(i.Command, CommandLine(exe)):
+	if err := i.CheckAccount(); err != nil {
+		return err
+	}
+	if !strings.EqualFold(i.Command, CommandLine(exe)) {
 		return fmt.Errorf("the service %s starts another program than this one: %s, not %s", Name, i.Command, CommandLine(exe))
+	}
+	return nil
+}
+
+// CheckAccount is Check without the program.
+func (i Installed) CheckAccount() error {
+	if !strings.EqualFold(i.Account, Account) {
+		return fmt.Errorf("the service %s has the account %q, not %s", Name, i.Account, Account)
+	}
+	if i.Type != ownProcess {
+		return fmt.Errorf("the service %s has the type %#x: it must have a process of its own", Name, i.Type)
 	}
 	return nil
 }
