@@ -85,6 +85,16 @@ tasks:
         docker compose -f test/zoo/compose.yml exec -T mail setup email add zoo@zoo.example.test "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
       - go test -tags zoo -count=1 -v ./test/zoo/
 
+  test:embeddedzoo:
+    desc: Probe tests against the embedded TLS zoo and OT simulators (Docker; test/embedded-zoo/compose.yml)
+    env:
+      MEISCOPE_EMBEDDED_ZOO: "1"
+    cmds:
+      - go run ./test/embedded-zoo/gen test/embedded-zoo/certs
+      - defer: docker compose -f test/embedded-zoo/compose.yml down -v
+      - docker compose -f test/embedded-zoo/compose.yml up -d --build
+      - go test -tags embeddedzoo -count=1 -v ./test/embedded-zoo/
+
   test:bench:
     desc: "Throughput acceptance: 1,000 names x 3 ports (3,000 listed targets) in under 10 minutes, per-/24 rate held"
     cmds:

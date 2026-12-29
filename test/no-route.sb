@@ -1,0 +1,12 @@
+;; No route out for local probe tests. Run the probe test packages under it
+;; with: sandbox-exec -f test/no-route.sb go test ./pkg/probe/
+;; The profile allows network only to the loopback, so a probe test that dials
+;; a non-loopback address fails. Files and processes are left to the sandbox's
+;; usual defaults; only network is narrowed.
+(version 1)
+(deny network-outbound)
+(deny network-inbound)
+(allow network-outbound (remote ip "127.0.0.0/8"))
+(allow network-outbound (remote ip "::1"))
+(allow network-inbound (local ip "127.0.0.0/8"))
+(allow network-inbound (local ip "::1"))
