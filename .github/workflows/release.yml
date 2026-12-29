@@ -144,6 +144,9 @@ jobs:
       - name: Validate (ICE)
         run: |
           wix="$(find dist -name wix.exe | head -1)"
+          # build.sh accepts the EULA for its own build call; validate is a
+          # second command and needs the per-user acceptance (founder, 29 Dec).
+          "$wix" eula accept wix7
           "$wix" msi validate dist/meiscope-collector_*.msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
