@@ -82,7 +82,7 @@ func TestCoverageMatrix(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	committed, err := os.ReadFile(path)
+	committed, err := os.ReadFile(path) //nolint:gosec // G304: a fixed path under testdata
 	if err != nil {
 		t.Fatalf("the committed matrix cannot be read (regenerate with MEISCOPE_WRITE_MATRIX=1): %v", err)
 	}
