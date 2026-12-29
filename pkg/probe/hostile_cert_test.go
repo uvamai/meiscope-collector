@@ -20,13 +20,13 @@ import (
 // tlsRecord wraps payload as one TLS record of the given content type. The
 // record version is TLS 1.2 (0x0303), what the ServerHello negotiates.
 func tlsRecord(typ byte, payload []byte) []byte {
-	b := []byte{typ, 0x03, 0x03, byte(len(payload) >> 8), byte(len(payload))}
+	b := []byte{typ, 0x03, 0x03, byte(len(payload) >> 8), byte(len(payload))} //nolint:gosec // G115: test records are short
 	return append(b, payload...)
 }
 
 // handshakeMsg wraps a handshake body of the given type.
 func handshakeMsg(typ byte, body []byte) []byte {
-	b := []byte{typ, byte(len(body) >> 16), byte(len(body) >> 8), byte(len(body))}
+	b := []byte{typ, byte(len(body) >> 16), byte(len(body) >> 8), byte(len(body))} //nolint:gosec // G115: test bodies are short
 	return append(b, body...)
 }
 
@@ -46,10 +46,10 @@ func serverHello() []byte {
 func certList(ders ...[]byte) []byte {
 	var list []byte
 	for _, d := range ders {
-		list = append(list, byte(len(d)>>16), byte(len(d)>>8), byte(len(d)))
+		list = append(list, byte(len(d)>>16), byte(len(d)>>8), byte(len(d))) //nolint:gosec // G115: test certificates are short
 		list = append(list, d...)
 	}
-	out := []byte{byte(len(list) >> 16), byte(len(list) >> 8), byte(len(list))}
+	out := []byte{byte(len(list) >> 16), byte(len(list) >> 8), byte(len(list))} //nolint:gosec // G115: test lists are short
 	return append(out, list...)
 }
 
@@ -182,10 +182,8 @@ func TestHostileCertificates(t *testing.T) {
 				if errors.Is(err, errStopAfterCertificate) {
 					t.Fatalf("err = %v: the hostile certificate read as valid", err)
 				}
-			} else {
-				if err != nil || len(res.Chain) != 2 {
-					t.Fatalf("res %+v, err %v: the valid certificate must be captured", res, err)
-				}
+			} else if err != nil || len(res.Chain) != 2 {
+				t.Fatalf("res %+v, err %v: the valid certificate must be captured", res, err)
 			}
 			_ = h.ln.Close()
 			h.wg.Wait()

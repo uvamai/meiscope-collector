@@ -56,8 +56,8 @@ func mysqlGreetingRaw(p []byte) func(*server, net.Conn, *bufio.Reader) bool {
 func TestMySQLGreetingHostile(t *testing.T) {
 	// A greeting whose server version runs past the packet without a NUL: the
 	// reader must stop and report a truncated greeting, never reading on.
-	noNUL := append([]byte{10}, []byte("8.4.0-fake")...) // no terminating NUL
-	greeting := append([]byte{byte(len(noNUL)), 0, 0, 0}, noNUL...)
+	noNUL := append([]byte{10}, []byte("8.4.0-fake")...)            // no terminating NUL
+	greeting := append([]byte{byte(len(noNUL)), 0, 0, 0}, noNUL...) //nolint:gosec // G115: the test greeting is short
 	srv := startServer(t, nil, mysqlGreetingRaw(greeting))
 	_, err := New(Options{}).Probe(context.Background(), Target{Host: "127.0.0.1", Port: srv.port(), StartTLS: StartTLSMySQL, Timeout: 2 * time.Second})
 	if err == nil {

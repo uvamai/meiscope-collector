@@ -88,7 +88,7 @@ func TestReadTDSPacketSizeLimit(t *testing.T) {
 
 // mysqlPacketRaw builds a MySQL packet with the given payload length.
 func mysqlPacketRaw(n int) []byte {
-	p := []byte{byte(n), byte(n >> 8), byte(n >> 16), 1}
+	p := []byte{byte(n), byte(n >> 8), byte(n >> 16), 1} //nolint:gosec // G115: n is a small test number
 	return append(p, make([]byte, n)...)
 }
 
