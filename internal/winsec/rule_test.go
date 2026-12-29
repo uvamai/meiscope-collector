@@ -116,6 +116,40 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// TestServiceCanWrite: judge refuses rights for others, and this also rights that the
+// service lacks.
+func TestServiceCanWrite(t *testing.T) {
+	deny := func(sid string) func(*object) {
+		return func(o *object) { o.list = append(o.list, entry{kind: denyEntry, mask: 2, sid: sid}) }
+	}
+	last := func(o *object) *entry { return &o.list[len(o.list)-1] } // the one for the service
+	for name, c := range map[string]struct {
+		change func(*object)
+		want   string // empty: accepted
+	}{
+		"as the collector makes it":      {func(*object) {}, ""},
+		"made by the service":            {func(o *object) { o.owner = ServiceSID }, ""},
+		"inherited":                      {func(o *object) { last(o).flags = inherited }, ""},
+		"administrators only":            {func(o *object) { o.list = o.list[:2] }, "gives the service the rights 0x0"},
+		"its own, but it may do nothing": {func(o *object) { o.owner = ServiceSID; o.list = o.list[:3] }, "gives the service the rights 0x0"},
+		"it may only read":               {func(o *object) { last(o).mask = readExecute }, "gives the service the rights 0x1200a9"},
+		"it may not remove it":           {func(o *object) { last(o).mask = modify &^ deleteIt }, "gives the service"},
+		"only for what is made in it":    {func(o *object) { last(o).flags = inheritOnly }, "gives the service the rights 0x0"},
+		"forbidden to the service":       {deny(ServiceSID), "forbids " + ServiceSID},
+		"forbidden to everybody":         {deny(everyoneSID), "forbids " + everyoneSID},
+		"forbidden to a person":          {deny(personSID), ""},
+		"others may write":               {func(o *object) { o.list = append(o.list, entry{mask: 2, sid: usersSID}) }, usersSID},
+		"a link":                         {func(o *object) { o.reparse = true }, "a link"},
+	} {
+		o := made(ServiceWrites, false)
+		c.change(&o)
+		err := o.serviceCanWrite(ServiceSID)
+		if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // TestJudgeUser: a file of the user who runs a command, once as a secret and
 // once as something whose content is trusted.
 func TestJudgeUser(t *testing.T) {

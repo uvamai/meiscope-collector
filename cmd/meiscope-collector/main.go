@@ -137,15 +137,17 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	shown := newLogMode(getenv)
+	defer func() { shown.lastError(&err) }()
 	cfg, err := platform.LoadConfig(getenv)
 	if err != nil {
-		return err
+		return badSetting(err)
 	}
-	log, shown, err := newLog(stderr, cfg, getenv)
+	log, m, err := newLog(stderr, cfg, getenv)
 	if err != nil {
 		return err
 	}
-	defer func() { shown.lastError(&err) }()
+	shown = m
 	dir := stateDir(getenv)
 	// Waits for an enrol that is under way.
 	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)

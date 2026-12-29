@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -385,6 +386,27 @@ func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 type wrongClock struct {
 	*clock.Manual
 	ahead atomic.Int64
+
+	mu    sync.Mutex
+	asked []time.Duration // each sleep
+}
+
+func (c *wrongClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	c.asked = append(c.asked, d)
+	c.mu.Unlock()
+	return c.Manual.Sleep(ctx, d)
+}
+
+// slept fails unless there were n sleeps, each of a minute: the documents and an
+// event say that it looks every minute.
+func (c *wrongClock) slept(t *testing.T, n int) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if want := slices.Repeat([]time.Duration{time.Minute}, n); !slices.Equal(c.asked, want) {
+		t.Fatalf("it waits %v, want %v", c.asked, want)
+	}
 }
 
 func (c *wrongClock) Now() time.Time { return c.Manual.Now().Add(time.Duration(c.ahead.Load())) }
@@ -392,13 +414,14 @@ func (c *wrongClock) Now() time.Time { return c.Manual.Now().Add(time.Duration(c
 // expiredAtStart starts a runtime whose certificate has ended by the clock. It
 // returns when the runtime waits for its next look. started counts the connections
 // to the core before that.
-func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, started int, end func()) {
+func expiredAtStart(t *testing.T, events *eventList, log *slog.Logger) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, started int, end func()) {
 	t.Helper()
 	clk = &wrongClock{Manual: clock.NewManual(time.Now().Truncate(time.Second))}
 	f = newEnrolledFixture(t, clk, 30*24*time.Hour)
 	f.env[envCTInterval] = "1h"
 	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
 	rt = f.runtime(t, platform.Config{})
+	rt.log = log
 	clk.ahead.Store(int64(365 * 24 * time.Hour))
 	started = f.core.Connections()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -418,12 +441,13 @@ func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *w
 
 func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 	var events eventList
-	f, clk, rt, started, end := expiredAtStart(t, &events)
+	f, clk, rt, started, end := expiredAtStart(t, &events, quietLog())
 	defer end()
 	for range 5 {
-		clk.Advance(expiredLook)
+		clk.Advance(time.Minute)
 		waitSleepers(t, clk.Manual, 1)
 	}
+	clk.slept(t, 6)
 	st := rt.status()
 	if f.core.Connections() != started || st.Certificate.State != "expired" || !st.Certificate.Renewal.Expired {
 		t.Fatalf("connections %d -> %d, status %+v", started, f.core.Connections(), st.Certificate)
@@ -441,16 +465,20 @@ func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 // server a moment later. The collector then goes on by itself.
 func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
 	var events eventList
-	f, clk, rt, started, end := expiredAtStart(t, &events)
+	var log logBuffer
+	f, clk, rt, started, end := expiredAtStart(t, &events, slog.New(slog.NewTextHandler(&log, nil)))
 	defer end()
 	if n := f.core.Connections(); n != started {
 		t.Fatalf("%d connections while the certificate has ended by the clock", n-started)
 	}
 	clk.ahead.Store(0)
-	if n := f.core.Connections(); n != started {
+	clk.Advance(59 * time.Second)
+	clk.slept(t, 1)
+	if n := f.core.Connections(); n != started || clk.Sleepers() != 1 || !rt.isExpired() {
 		t.Fatalf("%d connections before it looked again", n-started)
 	}
-	clk.Advance(expiredLook)
+	events.want(t, winservice.CertificateExpired)
+	clk.Advance(time.Second)
 	waitSleepers(t, clk.Manual, 2) // the renewal and the scopes
 	for deadline := time.Now().Add(30 * time.Second); rt.scopes.Status().Count == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -460,5 +488,9 @@ func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
 	st := rt.status()
 	if st.Certificate.State != "valid" || st.Certificate.Renewal.Expired || rt.isExpired() || st.Scopes.Stopped != "" || rt.sched.isStopped() {
 		t.Fatalf("status %+v", st)
+	}
+	events.want(t, winservice.CertificateExpired, winservice.CertificateValid)
+	if n := strings.Count(log.String(), "has not ended any more: going on"); n != 1 {
+		t.Errorf("the log says %d times that it goes on:\n%s", n, log.String())
 	}
 }

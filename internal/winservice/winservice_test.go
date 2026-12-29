@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -96,38 +100,99 @@ func TestCheckInstalled(t *testing.T) {
 	}
 }
 
-// Every event has its own number, which Windows can show without a file of
-// messages of its own (1 to 1000), and a text without a place for a value.
+// Monitoring uses the numbers, so they never change: a line here is not edited, a
+// new event gets a new one. The words are those by which each text is told from the
+// others.
 func TestEvents(t *testing.T) {
-	seen := map[uint32]bool{}
-	for _, e := range Events() {
-		if e.ID == 0 || e.ID > 1000 || seen[e.ID] {
-			t.Errorf("number %d", e.ID)
+	const notStarted = "The service was not started."
+	want := []struct {
+		id    uint32
+		level Level
+		words []string
+	}{
+		{1, Info, []string{"collector started"}},
+		{2, Info, []string{"collector stopped"}},
+		{3, Warning, []string{"did not stop within 20 seconds"}},
+		{10, Warning, []string{"is not enrolled", "meiscope-collector enrol"}},
+		{11, Error, []string{"The core refuses the certificate", "revoked or retired"}},
+		{12, Error, []string{"By the clock of this machine", "has expired", "Check the clock first"}},
+		{13, Error, []string{"cannot write or rotate its log file"}},
+		{14, Info, []string{"By the clock of this machine", "has not ended any more", "goes on"}},
+		{20, Error, []string{"its own account NT SERVICE\\MeiscopeCollector", notStarted}},
+		{21, Error, []string{"is an administrator", notStarted}},
+		{22, Error, []string{"one privilege", notStarted}},
+		{23, Error, []string{"restricted type", notStarted}},
+		{24, Error, []string{"GODEBUG", "passwords", notStarted}},
+		{25, Error, []string{"GOTRACEBACK", "memory", notStarted}},
+		{26, Error, []string{"The folder of the Meiscope collector in ProgramData", notStarted, "service prepare"}},
+		{27, Error, []string{"The folder state ", notStarted, "service prepare"}},
+		{28, Error, []string{"The folder logs ", "its files cannot be opened", notStarted, "service prepare"}},
+		{29, Error, []string{"collector.env", notStarted, "service prepare"}},
+		{30, Error, []string{"MEISCOPE_DEV_CREDENTIAL", notStarted}},
+		{40, Error, []string{"because of an error"}},
+		{41, Error, []string{"cannot listen", "another program uses the port", "MEISCOPE_HEALTH_ADDR"}},
+		{42, Error, []string{"cannot listen", "does not have the address", "MEISCOPE_HEALTH_ADDR"}},
+	}
+	all := Events()
+	if len(all) != len(want) {
+		t.Fatalf("%d events, want %d", len(all), len(want))
+	}
+	texts := map[string]bool{}
+	for n, e := range all {
+		w := want[n]
+		if e.ID != w.id || e.Level != w.level {
+			t.Errorf("number %d, level %d; want %d, %d", e.ID, e.Level, w.id, w.level)
 		}
-		seen[e.ID] = true
-		if e.Text == "" || strings.ContainsAny(e.Text, "%\n") || !strings.HasSuffix(e.Text, ".") {
+		for _, words := range w.words {
+			if !strings.Contains(e.Text, words) {
+				t.Errorf("%d: %q does not say %q", e.ID, e.Text, words)
+			}
+		}
+		// Windows shows 1 to 1000 without a file of messages of its own.
+		if e.ID > 1000 || texts[e.Text] || strings.ContainsAny(e.Text, "%\n") || !strings.HasSuffix(e.Text, ".") {
 			t.Errorf("%d: %q", e.ID, e.Text)
 		}
-		if e.Level != Info && e.Level != Warning && e.Level != Error {
-			t.Errorf("%d: level %d", e.ID, e.Level)
-		}
+		texts[e.Text] = true
 	}
-	if len(seen) < 20 {
-		t.Errorf("%d events", len(seen))
+
+	// Each one that the package has is in Events.
+	f, err := parser.ParseFile(token.NewFileSet(), "event.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := 0
+	ast.Inspect(f, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CompositeLit); ok {
+			if name, ok := c.Type.(*ast.Ident); ok && name.Name == "Event" {
+				have++
+			}
+		}
+		return true
+	})
+	if have != len(all) {
+		t.Errorf("event.go has %d events, Events returns %d", have, len(all))
 	}
 }
 
 func TestEventOf(t *testing.T) {
 	_, notThere := os.Open(filepath.Join(t.TempDir(), "host.example"))
+	listen := func(err error) error { return fmt.Errorf("listen: %w", &net.OpError{Op: "listen", Err: err}) }
+	windowsSays := func(number syscall.Errno) error { return listen(os.NewSyscallError("bind", number)) }
 	for name, c := range map[string]struct {
 		err  error
 		want Event
 	}{
-		"a refusal":     {fmt.Errorf("start: %w", Refuse(BadSettings, errors.New("line 2"))), BadSettings},
-		"the port":      {fmt.Errorf("listen: %w", &net.OpError{Op: "listen", Err: errors.New("in use")}), PortTaken},
-		"another call":  {&net.OpError{Op: "dial", Err: errors.New("refused")}, Failed},
-		"anything else": {notThere, Failed},
-		"no error":      {nil, Failed}, // it ended although nobody stopped it
+		"a refusal":                  {fmt.Errorf("start: %w", Refuse(BadSettings, errors.New("line 2"))), BadSettings},
+		"the port":                   {windowsSays(10048), PortTaken},
+		"the port is held alone":     {windowsSays(10013), PortTaken},
+		"no address of this machine": {windowsSays(10049), NoAddress},
+		"a name that is not there":   {listen(&net.DNSError{Name: "host.example", IsNotFound: true}), NoAddress},
+		"another reason":             {listen(errors.New("in use")), Failed},
+		"another number":             {windowsSays(10055), Failed},
+		"another call":               {&net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.Errno(10048))}, Failed},
+		"another call to a name":     {&net.OpError{Op: "dial", Err: &net.DNSError{Name: "host.example"}}, Failed},
+		"anything else":              {notThere, Failed},
+		"no error":                   {nil, Failed}, // it ended although nobody stopped it
 	} {
 		if got := EventOf(c.err); got != c.want {
 			t.Errorf("%s: event %d, want %d", name, got.ID, c.want.ID)
@@ -237,7 +302,7 @@ func TestSupervise(t *testing.T) {
 	if err := clk.WaitSleepers(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	clk.Advance(StopLimit - time.Second)
+	clk.Advance(19 * time.Second) // the text of an event says 20
 	select {
 	case o := <-done:
 		t.Fatalf("too early: %+v", o)

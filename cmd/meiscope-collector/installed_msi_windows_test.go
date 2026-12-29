@@ -184,4 +184,8 @@ func TestInstalledProgramBundle(t *testing.T) {
 			t.Errorf("owner %s: %v", owner, err)
 		}
 	}
+	// The command that sets the owner is not for a file of another machine.
+	if _, err := egress.Transport(egress.LoadConfig(envOf(map[string]string{"MEISCOPE_CA_BUNDLE": `\\server.invalid\share\ca.pem`})), nil, egress.Options{PinnedOnly: true}); err == nil || strings.Contains(err.Error(), "icacls") {
+		t.Errorf("a share: %v", err)
+	}
 }

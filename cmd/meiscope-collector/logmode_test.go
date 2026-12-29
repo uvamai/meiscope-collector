@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	stdlog "log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -239,6 +240,66 @@ func TestEveryCollectingCommandHidesItsLastError(t *testing.T) {
 		c.env[envPrivacyMode] = modeMetadataOnly
 		if err := c.run(envOf(c.env)); err == nil || strings.Contains(err.Error(), "zz-marker") {
 			t.Errorf("%s with the setting: %v", name, err)
+		}
+	}
+}
+
+// TestABadSettingKeepsItsValue: a value that cannot be used can be the name of a
+// host. A log that must hold no name says only which setting it is, and somebody at
+// the console sees why.
+func TestABadSettingKeepsItsValue(t *testing.T) {
+	for name, value := range map[string]string{
+		"MEISCOPE_HEALTH_ADDR": "zz-marker.example", "MEISCOPE_LOG_LEVEL": "zz-marker", "MEISCOPE_LOG_FORMAT": "zz-marker", "MEISCOPE_STATUS_REMOTE": "zz-marker",
+		"MEISCOPE_CORE_URL": "http://zz-marker.example", "MEISCOPE_SCOPE_REFRESH": "zz-marker", "MEISCOPE_CT_INTERVAL": "zz-marker",
+		"MEISCOPE_CT_DOMAINS": "*.zz-marker", "MEISCOPE_CT_MAX_ENTRIES_PER_LOG": "zz-marker", "MEISCOPE_PROXY_URL": "zz-marker://proxy.example",
+	} {
+		err := checkSettings(envOf(map[string]string{name: value}))
+		if err == nil || !strings.HasPrefix(err.Error(), name+": ") || !strings.Contains(err.Error(), "zz-marker") {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := errorText(err); got != name+": this value cannot be used" {
+			t.Errorf("%s: a log without names has %q", name, got)
+		}
+	}
+	for name, env := range map[string]map[string]string{
+		"none": nil, "a port by its name": {"MEISCOPE_HEALTH_ADDR": "127.0.0.1:http"}, "no transparency logs": {"MEISCOPE_CT_INTERVAL": "off", "MEISCOPE_CT_DOMAINS": "*.x"},
+		"a line that stops only the scans": {"MEISCOPE_INTERNAL_DENY": "zz", "MEISCOPE_INTERNAL_ALLOW": "zz"},
+		"files of others":                  {"MEISCOPE_CA_BUNDLE": "/none", "MEISCOPE_PROXY_CREDENTIAL": "proxy", "MEISCOPE_PROXY_URL": "http://proxy.example:3128"},
+	} {
+		if err := checkSettings(envOf(env)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := errors.New("zz-marker: x"); errorText(badSetting(err)) != notShown {
+		t.Error("something that is no setting is shown")
+	}
+	for _, mode := range []string{"", modeMetadataOnly} {
+		env := map[string]string{envStateDir: t.TempDir(), envPrivacyMode: mode, "MEISCOPE_LOG_LEVEL": "zz-marker"}
+		err := runCmd(context.Background(), nil, io.Discard, io.Discard, envOf(env))
+		if err == nil || !strings.Contains(err.Error(), "MEISCOPE_LOG_LEVEL") || strings.Contains(err.Error(), "zz-marker") != (mode == "") {
+			t.Errorf("run in mode %q: %v", mode, err)
+		}
+	}
+}
+
+// TestGoLogOfTheService: what a package of Go writes to its own log is in the log of
+// the service, which has no standard error where it could be read.
+func TestGoLogOfTheService(t *testing.T) {
+	flags, prefix, w := stdlog.Flags(), stdlog.Prefix(), stdlog.Writer()
+	t.Cleanup(func() { stdlog.SetFlags(flags); stdlog.SetPrefix(prefix); stdlog.SetOutput(w) })
+	for name, c := range map[string]struct {
+		w    func(io.Writer) io.Writer
+		want bool
+	}{"the service": {func(w io.Writer) io.Writer { return serviceLog{w} }, true}, "a test": {func(w io.Writer) io.Writer { return w }, false}} {
+		stdlog.SetOutput(io.Discard)
+		var out bytes.Buffer
+		if _, _, err := newLog(c.w(&out), platform.Config{LogLevel: "info", LogFormat: "json"}, envOf(map[string]string{envStateDir: t.TempDir()})); err != nil {
+			t.Fatal(err)
+		}
+		stdlog.Print("said by Go")
+		if got := strings.Contains(out.String(), "said by Go"); got != c.want {
+			t.Errorf("%s: in the log: %t", name, got)
 		}
 	}
 }

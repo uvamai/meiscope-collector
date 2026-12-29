@@ -387,6 +387,29 @@ func Open(root *os.Root, name string, r Rule) (*os.File, error) {
 	return f, nil
 }
 
+// ServiceCanWrite says why the service could not write the file name in root, a
+// directory of its own, or nil. A file that is not there is one that the service
+// makes. Nothing is changed. The file is opened as the service does it, so that a
+// program that holds it is found too.
+func ServiceCanWrite(root *os.Root, name string) error {
+	f, err := openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_OPEN, nil)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	o, err := lookAt(f)
+	if err == nil {
+		err = o.serviceCanWrite(service)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return nil
+}
+
 // OpenPrivate opens a file that the user who runs this command names, and that
 // holds a secret: only SYSTEM, Administrators and that user may change it, and
 // nobody else except the service may read it. It can be read and erased through

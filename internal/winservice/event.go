@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
@@ -31,7 +32,7 @@ type Event struct {
 
 const (
 	repair  = " The service was not started. Repair the installation."
-	prepare = " The service was not started. Run as administrator: meiscope-collector service prepare. It says what is wrong."
+	prepare = " The service was not started. Run as administrator: meiscope-collector service prepare. It makes what is missing and says what else is wrong."
 )
 
 // The events.
@@ -44,6 +45,7 @@ var (
 	CertificateRefused = Event{11, Error, "The core refuses the certificate of this Meiscope collector: it was probably revoked or retired in the portal. Nothing is scanned or sent."}
 	CertificateExpired = Event{12, Error, "By the clock of this machine the certificate of the Meiscope collector has expired. Nothing is scanned or sent. Check the clock first. Enrol again only if the clock is right."}
 	LogFailed          = Event{13, Error, "The Meiscope collector cannot write or rotate its log file. It goes on, and lines of its log are lost or the file grows. Look for a full disk or a program that holds the file."}
+	CertificateValid   = Event{14, Info, "By the clock of this machine the certificate of the Meiscope collector has not ended any more. The collector goes on by itself."}
 
 	WrongAccount   = Event{20, Error, "The Meiscope collector does not run as its own account NT SERVICE\\MeiscopeCollector, or this could not be found out." + repair}
 	Administrator  = Event{21, Error, "The account of the Meiscope collector is an administrator, or this could not be found out." + repair}
@@ -54,19 +56,20 @@ var (
 	BadFolder      = Event{26, Error, "The folder of the Meiscope collector in ProgramData is missing or has other rights than the installer gives it." + prepare}
 	BadStateFolder = Event{27, Error, "The folder state of the Meiscope collector is missing or has other rights than the installer gives it." + prepare}
 	BadLogFolder   = Event{28, Error, "The folder logs of the Meiscope collector is missing or has other rights than the installer gives it, or its files cannot be opened." + prepare}
-	BadSettings    = Event{29, Error, "The settings file collector.env of the Meiscope collector is refused. The service was not started. The log file names the line or the reason."}
+	BadSettings    = Event{29, Error, "The settings file collector.env of the Meiscope collector is refused." + prepare + " The log file names the line or the setting."}
 	DevCredentials = Event{30, Error, "A variable MEISCOPE_DEV_CREDENTIAL is set, which only a development build of the Meiscope collector uses. The service was not started. Remove it."}
 
 	Failed    = Event{40, Error, "The Meiscope collector ended because of an error. Windows starts it again. The log file has the reason."}
-	PortTaken = Event{41, Error, "The Meiscope collector cannot listen on its local address, 127.0.0.1:8090 unless MEISCOPE_HEALTH_ADDR names another: another program uses it. Windows starts it again."}
+	PortTaken = Event{41, Error, "The Meiscope collector cannot listen on its local address, 127.0.0.1:8090 unless MEISCOPE_HEALTH_ADDR names another: another program uses the port, or Windows keeps it for itself. Windows starts the collector again."}
+	NoAddress = Event{42, Error, "The Meiscope collector cannot listen on its local address: this machine does not have the address that MEISCOPE_HEALTH_ADDR names, or cannot look up its name. Windows starts the collector again."}
 )
 
 // Events returns all of them.
 func Events() []Event {
 	return []Event{
-		Started, Stopped, StoppedLate, NotEnrolled, CertificateRefused, CertificateExpired, LogFailed,
+		Started, Stopped, StoppedLate, NotEnrolled, CertificateRefused, CertificateExpired, LogFailed, CertificateValid,
 		WrongAccount, Administrator, Privileges, NotRestricted, HTTPDebug, CrashReport, BadFolder, BadStateFolder, BadLogFolder, BadSettings, DevCredentials,
-		Failed, PortTaken,
+		Failed, PortTaken, NoAddress,
 	}
 }
 
@@ -81,15 +84,27 @@ func (r *refusal) Unwrap() error { return r.err }
 // Refuse is the error for a start that is refused with the event e because of err.
 func Refuse(e Event, err error) error { return &refusal{e, err} }
 
+// What Windows says about an address on which a program cannot listen. The names
+// that package syscall has for them are not the numbers that Windows gives.
+const (
+	addressInUse  = syscall.Errno(10048) // WSAEADDRINUSE
+	addressDenied = syscall.Errno(10013) // WSAEACCES: held by one program alone, or kept by Windows
+	addressNoneOf = syscall.Errno(10049) // WSAEADDRNOTAVAIL
+)
+
 // EventOf is the event for the error with which the service ended by itself.
 func EventOf(err error) Event {
 	var r *refusal
 	var n *net.OpError
+	var name *net.DNSError
 	switch {
 	case errors.As(err, &r):
 		return r.event
-	case errors.As(err, &n) && n.Op == "listen":
+	case !errors.As(err, &n) || n.Op != "listen":
+	case errors.Is(n, addressInUse), errors.Is(n, addressDenied):
 		return PortTaken
+	case errors.Is(n, addressNoneOf), errors.As(n, &name):
+		return NoAddress
 	}
 	return Failed
 }

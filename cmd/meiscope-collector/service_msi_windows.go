@@ -112,9 +112,6 @@ func startService(ctx context.Context, process func(string) string) (winservice.
 	if err != nil {
 		return refuse(winservice.BadLogFolder, err)
 	}
-	if err := noMemoryImage(); err != nil {
-		log.Warn("after a crash the system may write the memory of this process, with its keys, to a file", "error", err)
-	}
 	// What Go itself reads is in the process, wherever the settings are.
 	for _, g := range []struct {
 		err error
@@ -131,6 +128,11 @@ func startService(ctx context.Context, process func(string) string) (winservice.
 	getenv, warnings, err := settingsFrom(process)
 	if err != nil {
 		return refuse(winservice.BadSettings, err)
+	}
+	// Before the first event says that it started. The value stays out of the log,
+	// which can be one that must hold no name; prepare shows it.
+	if err := checkSettings(getenv); err != nil {
+		return refuse(winservice.BadSettings, errors.New(errorText(err)))
 	}
 	for _, w := range warnings {
 		log.Warn("the settings come from the settings file only", "detail", w)
@@ -190,7 +192,11 @@ func prepareService(stdout io.Writer) error {
 	if err := winservice.Harden(s); err != nil {
 		return err
 	}
-	if _, err := settings.Load(installDir()); err != nil {
+	getenv, err := settings.Load(installDir())
+	if err == nil {
+		err = checkSettings(getenv)
+	}
+	if err != nil {
 		return fmt.Errorf("the service is ready, but it will not start with these settings: %w", err)
 	}
 	fmt.Fprintf(stdout, "The service %s is ready. Its folder is %s.\n", winservice.Name, installDir())
@@ -213,7 +219,13 @@ func prepareFolders(dir string) error {
 		if err != nil {
 			return notOurs(err)
 		}
+		if name == logDir {
+			err = checkLogs(root)
+		}
 		_ = root.Close()
+		if err != nil {
+			return err
+		}
 	}
 	root, err := winsec.OpenRoot(dir, winsec.ServiceReads)
 	if err != nil {
@@ -229,6 +241,17 @@ func prepareFolders(dir string) error {
 	}
 	_, err = f.WriteString(settings.Template)
 	return errors.Join(err, f.Close())
+}
+
+// checkLogs looks for a file that the service could not write its log to, with
+// which it does not start.
+func checkLogs(root *os.Root) error {
+	for _, name := range []string{logFile, crashLogFile} {
+		if err := winsec.ServiceCanWrite(root, name); err != nil {
+			return fmt.Errorf("the file %s is not as the service needs it: %w. When the service cannot write to it, it does not start. It was not changed. Close the program that has it open, or move it away as an administrator; the service makes a new one. Then run this again", filepath.Join(root.Name(), name), err)
+		}
+	}
+	return nil
 }
 
 func notOurs(err error) error {
