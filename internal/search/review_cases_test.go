@@ -83,7 +83,7 @@ func TestMiraGatewayDies(t *testing.T) {
 		addrs := addrsN(250)
 		clk := clock.NewFake(t0())
 		dieAt := t0().Add(200 * time.Second)
-		o := mk(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+		o := mk(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 			if clk.Now().After(dieAt) {
 				_ = clk.Sleep(context.Background(), 5*time.Second)
 				return ProbeOutcome{Outcome: submit.OutcomeTimeout}

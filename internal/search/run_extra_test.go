@@ -345,7 +345,7 @@ func TestThreeStartsWithoutProgressStop(t *testing.T) {
 			Emit: (&obsSink{}).emit,
 			Save: func(s State) error { return s.Save(path) },
 		}, fixedSecret(), addrs, []int{443})
-		st, _, _ = r.Run(context.Background(), st)
+		_, _, _ = r.Run(context.Background(), st)
 		// The process crashes here: only the pre-connection save reached disk.
 		loaded, err := Load(path)
 		if err != nil {

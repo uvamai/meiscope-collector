@@ -30,7 +30,7 @@ func TestHealthClockSetBack(t *testing.T) {
 		// The clock was set back a day: the last check is in the future.
 		HealthLastCheck: t0().Add(24 * time.Hour),
 	}
-	NewRunner(o, fixedSecret(), addrsN(8), []int{443}).Run(context.Background(), st)
+	_, _, _ = NewRunner(o, fixedSecret(), addrsN(8), []int{443}).Run(context.Background(), st)
 	if len(asked) == 0 {
 		t.Fatal("clock set back a day: the health check did not run")
 	}
@@ -52,7 +52,7 @@ func TestTrialSampleNotRepeated(t *testing.T) {
 	}), fixedSecret(), addrs, []int{443})
 	st, _, _ := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
 	clk.Advance(TrialWait)
-	st, _, err := r.Run(context.Background(), st)
+	_, _, err := r.Run(context.Background(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
