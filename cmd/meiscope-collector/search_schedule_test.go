@@ -57,7 +57,7 @@ func TestSearchOrderBesideNormalOrderThroughSchedule(t *testing.T) {
 		func() (scope.Keyring, error) { return ring, nil },
 		tr, quietLog(), nil, nil, false,
 	)
-	s.runFn = func(ctx context.Context, sc *scope.Scope, emit func(submit.Observation)) (runner.Report, error) {
+	s.runFn = func(_ context.Context, sc *scope.Scope, emit func(submit.Observation)) (runner.Report, error) {
 		ran = append(ran, sc.ID)
 		return runner.Report{}, nil
 	}
