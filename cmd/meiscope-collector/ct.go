@@ -200,6 +200,11 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 	if !policy.Valid() {
 		return privacy.ErrNoPolicy
 	}
+	// A clear collector whose tenant is metadata-only reads nothing: the CT
+	// logs are not polled, not only the sending gated.
+	if !mode.collectingAllowed() {
+		return errModeMetadataOnly
+	}
 	if logs, changed := st.Enter(policy.Epoch()); changed {
 		log.Warn(ctRestartMessage)
 		if logs > 0 {

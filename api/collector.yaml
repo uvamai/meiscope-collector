@@ -10,7 +10,9 @@ info:
     which identifies its tenant and collector record; no request body names a
     tenant. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
-    0.11.0 (host-name hashing, additive): the Meiscope-Data-Mode header on
+    0.11.0 (host-name hashing, additive): a collector health report was drafted
+    under this number and withdrawn before release (the core never served it);
+    0.11.0 is only the Meiscope-Data-Mode header on
     every authenticated answer, with which the core tells the collector its
     own data mode.
     0.10.0 (V1-30, ONB-V1 design.md r5 §5.4; Board item B1, breaking): the

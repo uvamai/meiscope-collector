@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+
+	"github.com/uvamai/meiscope-collector/internal/runner"
 )
 
 // trialSample returns the addresses the trial probes for addrs (1 % of the
@@ -432,5 +435,39 @@ func TestContinueKeepsSkippedBlocks(t *testing.T) {
 	}
 	if len(s.SkippedBlocks) != 1 {
 		t.Fatalf("continue lost the skipped blocks: %+v", s.SkippedBlocks)
+	}
+}
+
+// TestPauseMidSeedEndsThePieceWithoutADecision: a pause that begins while the
+// seeding runs ends the piece with the pacing error; it is not counted as a
+// silence and the search is not stopped (the round-2 R2-3 rule at the seed
+// place itself).
+func TestPauseMidSeedEndsThePieceWithoutADecision(t *testing.T) {
+	clk := clock.NewFake(t0())
+	calls := 0
+	paused := false
+	r := NewRunner(Options{
+		Clock:  clk,
+		Pacing: runner.NewSharedPacer(clk),
+		Paused: func() bool { return paused },
+		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+			calls++
+			paused = true // the pause begins after the first contact
+			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
+		},
+		HealthCandidates: []Endpoint{{Addr: addr("10.20.0.1"), Port: 443}, {Addr: addr("10.20.1.1"), Port: 443}},
+	}, fixedSecret(), nil, []int{443})
+	h := NewHealth()
+	st := State{}
+	rep := Report{}
+	stop, err := r.seedHealth(context.Background(), h, &st, &rep, t0())
+	if !errors.Is(err, runner.ErrPaused) {
+		t.Fatalf("the pacing error was swallowed: stop=%v err=%v", stop, err)
+	}
+	if calls != 1 {
+		t.Fatalf("contacts during the pause: %d", calls)
+	}
+	if st.Stopped || rep.Stopped || rep.Text != "" {
+		t.Fatalf("a pause decided the search: %+v", rep)
 	}
 }
