@@ -4,6 +4,8 @@
 // Windows installer interface and compares it with a fixed list. These tests
 // run on the Windows machine only, after packaging/windows/build.sh has made
 // the MSI. They are pointed at the MSI by MEISCOPE_MSI, else they look in dist.
+//
+//nolint:gosec,errcheck // a test that calls the Windows installer interface through syscalls and runs the tools it just built; paths are the test's own
 package windows
 
 import (
