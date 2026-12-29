@@ -1,0 +1,170 @@
+package search
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
+)
+
+// State is the search position on disk: one per collector, at
+// <state>/search.json, mode 0600. It holds everything a search needs to go on
+// after a restart, a pause or a closed window, and to refuse a new order that
+// gets around the interval or the trial. Nothing in it is ever logged, sent or
+// shown on /status; the secret and the step stay on the collector.
+type State struct {
+	// Ranges and Ports are the job the order was built from (canonical CIDRs
+	// and ports), the fingerprint that says whether a later order is the same
+	// job or a new one.
+	Ranges []netip.Prefix `json:"ranges"`
+	Ports  []int          `json:"ports"`
+
+	// Addresses is the original set of addresses the order was built from.
+	// The order is always calculated from this set, so addresses or ports
+	// taken out are skipped at once and the rest keeps its order.
+	Addresses []netip.Addr `json:"addresses"`
+
+	// Secret is the random-order secret; it is deleted when the search ends.
+	Secret [32]byte `json:"secret"`
+
+	// Step is the position: the number of (port, address) attempts already
+	// made. Only attempts really made move it.
+	Step int `json:"step"`
+
+	// LastStart is when the last search started; the next search may not
+	// start before it is at least a day old.
+	LastStart time.Time `json:"last_start"`
+
+	// TrialPassed records that the 1 % trial passed, so a later piece does
+	// not run it again.
+	TrialPassed bool `json:"trial_passed"`
+
+	// SkippedBlocks are the /24 blocks skipped until the next search (their
+	// health check failed). They stay skipped whatever a person does short of
+	// a new search.
+	SkippedBlocks []netip.Prefix `json:"skipped_blocks,omitempty"`
+
+	// Stopped means the search stopped until a person continues it; it does
+	// not start again by itself at the next interval.
+	Stopped bool `json:"stopped"`
+
+	// StartsWithoutProgress counts consecutive starts that made no attempt.
+	// Three of them stop the search until a person continues it.
+	StartsWithoutProgress int `json:"starts_without_progress"`
+
+	// Pool is the health-check pool: at most 50 addresses that have answered
+	// in this search, spread over the blocks.
+	Pool []netip.Addr `json:"pool,omitempty"`
+
+	// Endpoints are the endpoints found earlier, with the names on their
+	// certificates. An endpoint stays until its address or port is no longer
+	// searched.
+	Endpoints []Endpoint `json:"endpoints,omitempty"`
+
+	// Baselines holds, per /24 block, the addresses that gave a certificate
+	// in the block's last good search.
+	Baselines map[netip.Prefix][]netip.Addr `json:"baselines,omitempty"`
+}
+
+// Endpoint is one endpoint found earlier: an address, a port and the names its
+// certificate carried.
+type Endpoint struct {
+	Addr  netip.Addr `json:"addr"`
+	Port  int        `json:"port"`
+	Names []string   `json:"names,omitempty"`
+}
+
+// The maximum sizes the extract fixes.
+const (
+	// MaxPool is how many addresses the health-check pool may hold.
+	MaxPool = 50
+	// MaxEndpoints is how many endpoints the position keeps; beyond it the
+	// one silent for the longest time goes first.
+	MaxEndpoints = 65536
+
+	// MinInterval is the least time between two searches, counted for the
+	// collector. It matches the scope's own search-interval floor.
+	MinInterval = 24 * time.Hour
+)
+
+var (
+	// ErrMissing means the position file is not there: a search starts from
+	// the beginning, with a new trial.
+	ErrMissing = errors.New("search position file is missing")
+	// ErrDamaged means the position file is there but cannot be read: the
+	// search stays stopped until a person continues it, because the file may
+	// have held a stop.
+	ErrDamaged = errors.New("search position file is damaged")
+)
+
+// Load reads the position file at path. A missing file is ErrMissing; a file
+// that cannot be read or parsed is ErrDamaged, and errors never contain any of
+// the content.
+func Load(path string) (State, error) {
+	b, err := fsutil.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return State{}, ErrMissing
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("%w: %v", ErrDamaged, err)
+	}
+	var s State
+	if err := json.Unmarshal(b, &s); err != nil {
+		return State{}, fmt.Errorf("%w: %v", ErrDamaged, err)
+	}
+	return s, nil
+}
+
+// saveFileAtomic is fsutil.WriteFileAtomic; a seam for the test, which injects
+// a disk failure that cannot be provoked portably otherwise.
+var saveFileAtomic = fsutil.WriteFileAtomic
+
+// Save writes the state atomically, mode 0600, so a crash leaves either the
+// old or the new state, never a torn one.
+func (s State) Save(path string) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return saveFileAtomic(path, b)
+}
+
+// Continue reports whether the arriving job (ranges, ports) is the same job as
+// the saved one. The job is the same when nothing was added: every arriving
+// range lies inside a saved range and every arriving port is a saved port.
+// Addresses or ports taken out keep the search going on the original order;
+// the removed ones are skipped at once.
+func (s State) Continue(ranges []netip.Prefix, ports []int) bool {
+	for _, p := range ranges {
+		if !withinAny(p, s.Ranges) {
+			return false
+		}
+	}
+	for _, p := range ports {
+		if !slices.Contains(s.Ports, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// withinAny reports whether p lies wholly inside one of the saved ranges.
+func withinAny(p netip.Prefix, ranges []netip.Prefix) bool {
+	for _, r := range ranges {
+		if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+// IntervalPassed reports whether at least MinInterval has passed since the last
+// search started, the gate a new search must pass.
+func (s State) IntervalPassed(now time.Time) bool {
+	return s.LastStart.IsZero() || !now.Before(s.LastStart.Add(MinInterval))
+}
