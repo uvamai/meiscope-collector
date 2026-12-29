@@ -10,7 +10,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/scope"
 )
 
-func TestMiraTotalPerSecond(t *testing.T) {
+func TestTotalPerSecond(t *testing.T) {
 	for _, rate := range []float64{1, 10} {
 		clk := &startClock{t0: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}
 		s := NewSharedPacer(clk)
@@ -31,7 +31,7 @@ func TestMiraTotalPerSecond(t *testing.T) {
 	}
 }
 
-func TestMiraBackoffLeaksIntoSearch(t *testing.T) {
+func TestBackoffDoesNotLeakIntoSearch(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
 	s := NewSharedPacer(clk)
 	a := netip.MustParseAddr("10.0.0.1")
@@ -50,9 +50,9 @@ func TestMiraBackoffLeaksIntoSearch(t *testing.T) {
 	}
 }
 
-// TestMiraBackoffAcrossRuns: the back-off of one ordinary run must not carry
+// TestBackoffAcrossRuns: the back-off of one ordinary run must not carry
 // into the next ordinary run of the same scope.
-func TestMiraBackoffAcrossRuns(t *testing.T) {
+func TestBackoffAcrossRuns(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
 	shared := NewSharedPacer(clk)
 	a := netip.MustParseAddr("10.0.0.1")

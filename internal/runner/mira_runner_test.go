@@ -11,7 +11,7 @@ import (
 )
 
 // Two ordinary runs at once, all targets on one address.
-func TestMiraOrdinaryRunsPerHost(t *testing.T) {
+func TestOrdinaryRunsPerHost(t *testing.T) {
 	var ls []*listener
 	mkScope := func(id string) *scope.Scope {
 		var ts []scope.Target
