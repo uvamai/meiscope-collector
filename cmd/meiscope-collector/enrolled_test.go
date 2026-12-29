@@ -302,7 +302,7 @@ type eventList struct {
 }
 
 func (l *eventList) with(ctx context.Context) context.Context {
-	return winservice.With(ctx, winservice.NewReporter(clock.System{}, func(e winservice.Event) error {
+	return winservice.WithReporter(ctx, winservice.NewReporter(clock.System{}, func(e winservice.Event) error {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.got = append(l.got, e)
@@ -390,8 +390,9 @@ type wrongClock struct {
 func (c *wrongClock) Now() time.Time { return c.Manual.Now().Add(time.Duration(c.ahead.Load())) }
 
 // expiredAtStart starts a runtime whose certificate has ended by the clock. It
-// returns when the runtime waits for its next look.
-func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, end func()) {
+// returns when the runtime waits for its next look. started counts the connections
+// to the core before that.
+func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, started int, end func()) {
 	t.Helper()
 	clk = &wrongClock{Manual: clock.NewManual(time.Now().Truncate(time.Second))}
 	f = newEnrolledFixture(t, clk, 30*24*time.Hour)
@@ -399,11 +400,12 @@ func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *w
 	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
 	rt = f.runtime(t, platform.Config{})
 	clk.ahead.Store(int64(365 * 24 * time.Hour))
+	started = f.core.Connections()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); rt.run(events.with(ctx)) }()
 	waitSleepers(t, clk.Manual, 1)
-	return f, clk, rt, func() {
+	return f, clk, rt, started, func() {
 		t.Helper()
 		cancel()
 		select {
@@ -416,16 +418,15 @@ func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *w
 
 func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 	var events eventList
-	f, clk, rt, end := expiredAtStart(t, &events)
+	f, clk, rt, started, end := expiredAtStart(t, &events)
 	defer end()
-	before := f.core.TotalRequests()
 	for range 5 {
 		clk.Advance(expiredLook)
 		waitSleepers(t, clk.Manual, 1)
 	}
 	st := rt.status()
-	if f.core.TotalRequests() != before || st.Certificate.State != "expired" || !st.Certificate.Renewal.Expired {
-		t.Fatalf("calls %d -> %d, status %+v", before, f.core.TotalRequests(), st.Certificate)
+	if f.core.Connections() != started || st.Certificate.State != "expired" || !st.Certificate.Renewal.Expired {
+		t.Fatalf("connections %d -> %d, status %+v", started, f.core.Connections(), st.Certificate)
 	}
 	if st.Scopes.Stopped == "" || st.Probing.State != "stopped" {
 		t.Errorf("scopes %+v, probing %+v", st.Scopes, st.Probing)
@@ -440,12 +441,14 @@ func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 // server a moment later. The collector then goes on by itself.
 func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
 	var events eventList
-	f, clk, rt, end := expiredAtStart(t, &events)
+	f, clk, rt, started, end := expiredAtStart(t, &events)
 	defer end()
-	before := f.core.TotalRequests()
+	if n := f.core.Connections(); n != started {
+		t.Fatalf("%d connections while the certificate has ended by the clock", n-started)
+	}
 	clk.ahead.Store(0)
-	if n := f.core.TotalRequests(); n != before {
-		t.Fatalf("%d calls before it looked again", n-before)
+	if n := f.core.Connections(); n != started {
+		t.Fatalf("%d connections before it looked again", n-started)
 	}
 	clk.Advance(expiredLook)
 	waitSleepers(t, clk.Manual, 2) // the renewal and the scopes

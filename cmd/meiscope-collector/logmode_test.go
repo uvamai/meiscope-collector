@@ -268,10 +268,11 @@ func TestTheLogOfTheServiceFollowsItsMode(t *testing.T) {
 
 // constants looks up the constants of our own packages for go/types.
 type constants struct {
-	fset *token.FileSet
-	pkgs map[string]*types.Package
-	info *types.Info
-	// files are the files of each package that this system builds.
+	fset  *token.FileSet
+	pkgs  map[string]*types.Package
+	info  *types.Info
+	build build.Context
+	// files are the files of each package that build takes.
 	files map[string][]*ast.File
 }
 
@@ -283,7 +284,7 @@ func (c *constants) Import(p string) (*types.Package, error) {
 	if !ours {
 		return noPackages{}.Import(p)
 	}
-	b, err := build.ImportDir(filepath.Join("..", "..", filepath.FromSlash(dir)), 0)
+	b, err := c.build.ImportDir(filepath.Join("..", "..", filepath.FromSlash(dir)), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +302,27 @@ func (c *constants) Import(p string) (*types.Package, error) {
 	return pkg, nil
 }
 
-func readProgram(t *testing.T) *constants {
+// eachBuild runs check on the program as it is built for each system: a file for
+// another one than this is read too.
+func eachBuild(t *testing.T, check func(t *testing.T, c *constants)) {
+	t.Helper()
+	for name, b := range map[string]struct {
+		goos string
+		tags []string
+	}{"linux": {"linux", nil}, "darwin": {"darwin", nil}, "windows": {"windows", nil}, "windows, installed": {"windows", []string{"msi"}}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := build.Default
+			ctx.GOOS, ctx.BuildTags = b.goos, b.tags
+			check(t, readProgram(t, ctx))
+		})
+	}
+}
+
+func readProgram(t *testing.T, b build.Context) *constants {
 	t.Helper()
 	c := &constants{
-		fset: token.NewFileSet(), pkgs: map[string]*types.Package{}, files: map[string][]*ast.File{},
+		build: b,
+		fset:  token.NewFileSet(), pkgs: map[string]*types.Package{}, files: map[string][]*ast.File{},
 		info: &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}},
 	}
 	if _, err := c.Import(thisCommand); err != nil {
@@ -330,8 +348,10 @@ var notConstant = map[string]string{
 // TestLogTextsAreConstant: the log handler lets the message and the keys of a
 // record pass, and errorText what tell and plain were given, so all of them are
 // constant.
-func TestLogTextsAreConstant(t *testing.T) {
-	c := readProgram(t)
+func TestLogTextsAreConstant(t *testing.T) { eachBuild(t, logTextsAreConstant) }
+
+func logTextsAreConstant(t *testing.T, c *constants) {
+	t.Helper()
 	first := map[string]int{ // where the message is
 		"Debug": 0, "Info": 0, "Warn": 0, "Error": 0, "DebugContext": 1, "InfoContext": 1, "WarnContext": 1, "ErrorContext": 1, "Log": 2, "LogAttrs": 2, "With": -1,
 		"logError": 0, "tell": 0, "plain": 0, "bad": 0,
@@ -406,14 +426,16 @@ func TestLogTextsAreConstant(t *testing.T) {
 
 // TestKnownErrorsAreComplete: each exported error of the program is in
 // knownErrors, or here with the reason why it cannot be in a log.
-func TestKnownErrorsAreComplete(t *testing.T) {
+func TestKnownErrorsAreComplete(t *testing.T) { eachBuild(t, knownErrorsAreComplete) }
+
+func knownErrorsAreComplete(t *testing.T, c *constants) {
+	t.Helper()
 	without := []string{
 		"internal/hostmask",         // package privacy turns them into reasons
 		"internal/logfile",          // the log itself: its errors cannot be in it
 		"internal/winsec",           // statedir turns them into its own
 		"internal/fsutil/powerloss", // tests
 	}
-	c := readProgram(t)
 	var have []string
 	for _, f := range c.files[thisCommand] {
 		if path.Base(filepath.ToSlash(c.fset.Position(f.Pos()).Filename)) != "logmode.go" {
