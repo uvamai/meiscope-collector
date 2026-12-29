@@ -23,11 +23,10 @@ concurrency:
 env:
   GOTOOLCHAIN: local
   GO_VERSION: "1.27.5"
-  # WiX Toolset, pinned exactly. The package is checked against this SHA-512
-  # before it runs (packaging/windows/build.sh); a mismatch stops the build.
-  WIX_VERSION: "7.0.1"
-  WIX_URL: "https://github.com/wixtoolset/wix/releases/download/v7.0.1/wix-7.0.1.zip"
-  WIX_SHA512: "REPLACE-WITH-THE-SHA-512-OF-THE-PINNED-WIX-PACKAGE"
+  # The WiX version (7.0.1, wix-cli-x64.msi from the GitHub release) and the
+  # SHA-512 of its package are pinned in one place: packaging/windows/build.sh.
+  # The script compares the download with the hash and stops on a mismatch. The
+  # licence flag (-acceptEula wix7) is set there too, as the founder accepted it.
 
 jobs:
   msi:
@@ -46,12 +45,17 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: build the MSI
         run: packaging/windows/build.sh
-        env:
-          WIX_VERSION: ${{ env.WIX_VERSION }}
-          WIX_URL: ${{ env.WIX_URL }}
-          WIX_SHA512: ${{ env.WIX_SHA512 }}
-      - name: read the MSI back
-        run: go test -count=1 -run 'TestMSI' ./packaging/windows/
+      - name: build the two MSIs that the tests of the life cycle use
+        run: packaging/windows/build.sh test-msis
+      # The tests change this machine (install, update, remove), so they carry the
+      # tag msi and run only here, on a fresh runner with administrator rights, and
+      # not in the unit jobs: those have no MSI. skipcheck fails the step when one
+      # of the named tests does not pass or does not exist.
+      - name: read the MSI back, install, update, repair and remove it
+        run: go run ./scripts/skipcheck -must TestMSIContent,TestMSIConditions,TestMSIExeCarriesTheMSITag,TestMSILifeCycle,TestMSIRemovalNamesWhatStays,TestMSIFailedUpdate,TestMSIFolderIsFixed -- -count=1 -tags=msi ./packaging/windows
+      - name: the state is deleted only when asked, and the enrolment checks the service
+        if: ${{ !cancelled() }}
+        run: go run ./scripts/skipcheck -must TestRemoveStateDeletesTheState,TestRemoveStateNamesWhatStays,TestRemoveStateKeepsTheStateWithoutDeleteState,TestRemoveStateStopsForTheService,TestServiceCommandsNeedTheirExactWords,TestEnrolRestartsTheServiceAndWaits,TestEnrolKeepsTheCodeWithoutAService,TestEnrolSaysWhyTheServiceDidNotStart,TestPortOwnerForReal -- -count=1 -tags=msi ./cmd/meiscope-collector
       - name: keep the MSI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
