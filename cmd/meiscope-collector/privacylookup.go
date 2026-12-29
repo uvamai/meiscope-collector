@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -62,10 +63,10 @@ func privacyLookup(ctx context.Context, names string, hashes []string, stdin io.
 	if len(keys) == 0 {
 		return plain("no hostname key was found here")
 	}
-	var in io.Reader = stdin
+	in := io.Reader(stdin)
 	var file *os.File
 	if names != "-" {
-		if file, err = os.Open(names); err != nil {
+		if file, err = os.Open(filepath.Clean(names)); err != nil {
 			return plain("the file with the names cannot be read")
 		}
 		defer func() { _ = file.Close() }()

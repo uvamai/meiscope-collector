@@ -46,7 +46,7 @@ func TestDataModeHeaderAbsentAndEmpty(t *testing.T) {
 	for name, set := range map[string]bool{"absent": false, "empty": true} {
 		t.Run(name, func(t *testing.T) {
 			var got []submit.DataModeAnswer
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if set {
 					w.Header().Set(submit.HeaderDataMode, "")
 				}
@@ -73,7 +73,7 @@ func TestDataModeHeaderAbsentAndEmpty(t *testing.T) {
 // not only on a successful one.
 func TestDataModeAnswerOnEveryStatus(t *testing.T) {
 	var got []submit.DataModeAnswer
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(submit.HeaderDataMode, submit.DataModeUnknown)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)

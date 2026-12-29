@@ -27,7 +27,7 @@ func (n *nameLossDisk) SyncName(path string) error {
 	if n.syncName != nil {
 		return n.syncName(path)
 	}
-	return n.Disk.SyncDir(filepath.Dir(path))
+	return n.SyncDir(filepath.Dir(path))
 }
 
 // refuse returns a SyncName that answers ErrNotFlushed for every path.
@@ -95,7 +95,7 @@ func TestKeyNameFlushRetries(t *testing.T) {
 		if refused++; refused <= 2 {
 			return fmt.Errorf("%w: in use", fsutil.ErrNotFlushed)
 		}
-		return d.Disk.SyncDir(filepath.Dir(path))
+		return d.SyncDir(filepath.Dir(path))
 	}
 	if err := b.Rekey(); err != nil {
 		t.Fatalf("Rekey: %v", err)
@@ -116,7 +116,7 @@ func TestSegmentNameNotFlushedKeepsTheOldKey(t *testing.T) {
 		if filepath.Base(path) == segmentName(1) {
 			return fmt.Errorf("%w: in use", fsutil.ErrNotFlushed)
 		}
-		return d.Disk.SyncDir(filepath.Dir(path))
+		return d.SyncDir(filepath.Dir(path))
 	}
 	if err := b.Rekey(); !errors.Is(err, ErrNoRoom) {
 		t.Fatalf("Rekey: %v", err)
@@ -145,7 +145,7 @@ func TestPositionNameNotFlushedKeepsTheOldKey(t *testing.T) {
 		if filepath.Base(path) == positionName {
 			return fmt.Errorf("%w: in use", fsutil.ErrNotFlushed)
 		}
-		return d.Disk.SyncDir(filepath.Dir(path))
+		return d.SyncDir(filepath.Dir(path))
 	}
 	if err := b.Rekey(); !errors.Is(err, ErrNoRoom) {
 		t.Fatalf("Rekey: %v", err)
