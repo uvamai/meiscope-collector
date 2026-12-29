@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -131,12 +132,23 @@ func newDataMode(own modeSource, clk clock.Clock, log *slog.Logger, read bool, s
 }
 
 // loadStop reads an earlier clear-mode stop, so that a later run sends nothing.
+// A collector that hashes ignores the stop and removes the file: the core
+// accepts hashes in both modes. A stop file that cannot be read is a stop, not
+// "no file": fail closed.
 func (d *dataMode) loadStop() {
 	if d.stopPath == "" {
 		return
 	}
-	if _, err := os.Stat(d.stopPath); err != nil {
+	if d.hashing() {
+		d.removeStop()
 		return
+	}
+	_, err := os.Stat(d.stopPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return
+	case err != nil:
+		d.log.Warn("the stop file cannot be read; nothing is sent until a genuine full answer from the core removes it", "error", err)
 	}
 	d.mu.Lock()
 	d.ended = true
@@ -167,13 +179,18 @@ func (d *dataMode) hashing() bool {
 }
 
 // note reads the core's answer (submit.WithDataModeAnswer). An answer that
-// says nothing about the mode keeps the previous state.
+// says nothing about the mode keeps the previous state. A genuine full answer
+// — a "full" header on a successful answer — removes the stop a host_not_masked
+// left and resumes collecting; a "full" header on an error status, or no
+// header, does not (a header alone is not proof, and a forged answer must not
+// lift the stop).
 func (d *dataMode) note(a submit.DataModeAnswer) {
 	state, known := classifyDataModeAnswer(a)
 	if !known {
 		return
 	}
 	hashing := d.hashing()
+	clearStop := false
 	d.mu.Lock()
 	changed := state != d.state
 	d.state = state
@@ -183,9 +200,16 @@ func (d *dataMode) note(a submit.DataModeAnswer) {
 			d.collectStopped = true
 		case coreModeFull:
 			d.collectStopped = false
+			if d.ended && a.Status >= 200 && a.Status < 300 {
+				d.ended = false
+				clearStop = true
+			}
 		}
 	}
 	d.mu.Unlock()
+	if clearStop {
+		d.removeStop()
+	}
 	if changed {
 		d.logState(state, hashing)
 	}
@@ -326,7 +350,19 @@ func (d *dataMode) writeStop() {
 	if d.stopPath == "" {
 		return
 	}
-	_ = os.WriteFile(d.stopPath, []byte("{}\n"), 0o600) //nolint:gosec // a marker, not a credential
+	if err := os.WriteFile(d.stopPath, []byte("{}\n"), 0o600); err != nil { //nolint:gosec // a marker, not a credential
+		d.log.Warn("the stop file could not be written", "error", err)
+	}
+}
+
+// removeStop removes the clear-mode stop file.
+func (d *dataMode) removeStop() {
+	if d.stopPath == "" {
+		return
+	}
+	if err := os.Remove(d.stopPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.log.Warn("the stop file could not be removed", "error", err)
+	}
 }
 
 // apply returns obs in the form of the collector's own mode.

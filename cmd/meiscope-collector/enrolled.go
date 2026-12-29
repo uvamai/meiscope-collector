@@ -327,7 +327,6 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	// data mode and gates sending on it.
 	mode := modeSource(func() privacy.Policy { return rt.currentMode() })
 	dm := newDataMode(mode, deps.clk, log, true, stopFilePath(getenv))
-	dm.loadStop()
 	sub, err := submit.New(store.CoreURL(), hc, dm, submit.WithClock(deps.clk), submit.WithUserAgent(userAgent()), submit.WithLogger(log),
 		submit.WithDataMode(dm.header), submit.WithDataModeAnswer(dm.note))
 	if err != nil {
@@ -356,6 +355,9 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}
 	rt.scopes = scopesync.New(sub.Scopes, keys, tr, deps.clk, log)
 	rt.scopes.ErrorText = rt.renewer.ErrorText
+	// loadStop reads the own mode (through the mode closure above) to tell a
+	// hashing collector from a clear one, so it runs once rt is set.
+	dm.loadStop()
 	// The probe schedule runs exactly the scopes the set holds now and
 	// verifies each again against the pinned keys, read on every tick (a
 	// renewal may rotate them). Nothing runs once the collector certificate
@@ -690,6 +692,10 @@ const blockedByLock = "state_directory_locked"
 // blockedByMode: the mode does not allow it (loadMode). The log has the cause.
 const blockedByMode = "privacy_mode"
 
+// blockedByStop: a clear-mode host_not_masked, or the stop file it left,
+// keeps the collector from scanning and sending until a genuine full answer.
+const blockedByStop = "privacy_stop"
+
 // privacyStatus says in which form observations are sent. KeyID and Dropped are
 // there in metadata-only mode only. CoreMode is what the core reported its own
 // data mode to be.
@@ -804,6 +810,8 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 		st.Blocked = blockedByMode
 	case rt.denyErr != nil:
 		st.Blocked = blockedByDeny
+	case rt.dm.isEnded():
+		st.Blocked = blockedByStop
 	}
 	switch {
 	case rt.allowErr != nil:

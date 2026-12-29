@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/platform"
+	"github.com/uvamai/meiscope-collector/internal/statedir"
 )
 
 // TestEnrolledReadsTheCoreDataMode: the enrolled service reads the core's answer
@@ -41,6 +44,29 @@ func TestEnrolledReadsTheCoreDataMode(t *testing.T) {
 	}
 	if rt.dm.sendRefusal() != nil || !rt.dm.collectingAllowed() {
 		t.Fatal("the collector did not resume on full")
+	}
+}
+
+// TestEnrolledStatusShowsTheStop: while a clear-mode stop stands, GET /status
+// names it (privacy_stop) as why nothing is collected or sent.
+func TestEnrolledStatusShowsTheStop(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	if err := os.WriteFile(filepath.Join(f.dir, privacyStopFile), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rt := f.runtime(t, platform.Config{})
+	l, enrolled, err := shareMode(context.Background(), rt.store.Dir(), statedir.LockWait)
+	if err != nil || !enrolled {
+		t.Fatalf("shareMode: %v (enrolled %v)", err, enrolled)
+	}
+	rt.mode = l
+	t.Cleanup(func() { giveBack(l) })
+	if !rt.loadMode(context.Background()) {
+		t.Fatal("the mode could not be loaded")
+	}
+	if st := rt.status(); st.Blocked != blockedByStop {
+		t.Fatalf("blocked %q, want %q", st.Blocked, blockedByStop)
 	}
 }
 

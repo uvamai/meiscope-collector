@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,12 +179,14 @@ func TestDataModeClearStop(t *testing.T) {
 		t.Errorf("the message is not logged:\n%s", buf.String())
 	}
 
-	// A later run reads the stop file and sends nothing.
+	// A later run that has already learned the core is full still reads the stop
+	// file and sends nothing until a genuine full answer removes it.
 	buf.Reset()
 	d2 := newDataMode(inMode(privacy.Full()), clock.NewFake(time.Now()), log, true, filepath.Join(dir, privacyStopFile))
+	d2.note(submit.DataModeAnswer{Status: 200, Value: "full", Present: true})
 	d2.loadStop()
-	if d2.sendRefusal() == nil {
-		t.Fatal("a later run after a stop does not refuse to send")
+	if err := d2.sendRefusal(); err == nil || err.Error() != modeMetadataOnlyMessage {
+		t.Fatalf("a later run after a stop does not refuse: %v", err)
 	}
 
 	// A hashing collector holds the refused records and logs the fault.
@@ -198,5 +202,55 @@ func TestDataModeClearStop(t *testing.T) {
 	}
 	if strings.Contains(hb.String(), "disable") {
 		t.Errorf("the fault mentions disable:\n%s", hb.String())
+	}
+}
+
+// TestDataModeStopFileIsIgnoredAndRemovedWhenHashing: a hashing collector with
+// a stop file an earlier clear run left ignores it and removes it, so it is not
+// blocked for good.
+func TestDataModeStopFileIsIgnoredAndRemovedWhenHashing(t *testing.T) {
+	dir := t.TempDir()
+	stop := filepath.Join(dir, privacyStopFile)
+	if err := os.WriteFile(stop, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	d := newDataMode(inMode(hashingPolicy(t)), clock.NewFake(time.Now()), slog.New(slog.NewTextHandler(&buf, nil)), true, stop)
+	d.note(submit.DataModeAnswer{Status: 200, Value: "metadata_only", Present: true})
+	d.loadStop()
+	if d.isEnded() || !d.collectingAllowed() || d.sendRefusal() != nil {
+		t.Fatal("a hashing collector is ended by a clear-mode stop")
+	}
+	if _, err := os.Stat(stop); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the stop file was not removed: %v", err)
+	}
+}
+
+// TestDataModeGenuineFullAnswerRemovesTheStop: a genuine full answer (a full
+// header on a success) removes the stop and resumes collecting; a full header on
+// an error status does not.
+func TestDataModeGenuineFullAnswerRemovesTheStop(t *testing.T) {
+	obs := markedObservations()
+	refused := submit.Result{Rejected: []submit.Rejection{{Index: 0, Code: "invalid_target", Message: "host_not_masked: the host is clear"}}}
+	dir := t.TempDir()
+	stop := filepath.Join(dir, privacyStopFile)
+	d := newDataMode(inMode(privacy.Full()), clock.NewFake(time.Now()), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), true, stop)
+	d.note(submit.DataModeAnswer{Status: 200, Value: "full", Present: true})
+	d.noteResult(obs, refused)
+	if !d.isEnded() {
+		t.Fatal("the stop was not set")
+	}
+	// A "full" header on an error status is not a genuine full answer.
+	d.note(submit.DataModeAnswer{Status: http.StatusServiceUnavailable, Value: "full", Present: true})
+	if !d.isEnded() {
+		t.Fatal("a full header on an error lifted the stop")
+	}
+	// A genuine full answer removes it and resumes collecting.
+	d.note(submit.DataModeAnswer{Status: 200, Value: "full", Present: true})
+	if d.isEnded() || !d.collectingAllowed() || d.sendRefusal() != nil {
+		t.Fatal("a genuine full answer did not remove the stop")
+	}
+	if _, err := os.Stat(stop); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the stop file was not removed: %v", err)
 	}
 }
