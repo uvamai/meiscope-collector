@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -37,7 +38,8 @@ Commands:
   version             print build information
   run                 run the collector: /healthz; once enrolled, renewal, scopes and CT over mTLS (docs/install.md);
                       not enrolled, a dry run of the probe schedule when MEISCOPE_SCOPE_FILE is set (docs/probe.md)
-  enrol --token-file F enrol with the core once: key on this host, certificate from the core (docs/install.md)
+  enrol --token-file F [--core-url U]
+                      enrol with the core once: key on this host, certificate from the core (docs/install.md)
   ct-poll [--every 1h] poll Certificate Transparency for the owned domains (docs/ct.md)
   ct-baseline --domain D  coverage of the CT poller against the crt.sh baseline
   receiver run         run the optional log-push receiver (disabled by default; docs/install.md)
@@ -71,9 +73,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return 2
 	}
 	if args[0] != "version" && args[0] != "help" && args[0] != "-h" && args[0] != "--help" {
-		if err := errors.Join(devCredentialGuard(), httpDebugGuard(getenv)); err != nil {
+		// What Go itself reads is in the process, wherever the settings are.
+		err := errors.Join(devCredentialGuard(), httpDebugGuard(getenv), crashReportGuard(runtime.GOOS, getenv))
+		var warnings []string
+		if err == nil {
+			getenv, warnings, err = settingsFrom(getenv)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "meiscope-collector: %v\n", err)
 			return 1
+		}
+		for _, w := range warnings {
+			fmt.Fprintf(stderr, "meiscope-collector: warning: %s\n", w)
 		}
 	}
 	var err error

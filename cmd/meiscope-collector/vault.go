@@ -18,6 +18,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/vault"
+	"github.com/uvamai/meiscope-collector/internal/winsec"
 )
 
 const envBufferKeyRef = "MEISCOPE_BUFFER_KEY_REF"
@@ -143,8 +144,12 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 			return fmt.Errorf("state directory: %w", err)
 		}
 		defer func() { _ = state.Close() }()
+		old := whoMadeText(state)
 		if err := vault.Apply(state.ForSetup(), l, installed, conf.Names()); err != nil {
 			return err
+		}
+		if old != "" {
+			fmt.Fprintln(stdout, old+"replaced")
 		}
 		fmt.Fprintf(stdout, "these credentials now come from the vault only: %s\n", strings.Join(conf.Names(), ", "))
 		var left []string
@@ -162,6 +167,24 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 		}
 		return nil
 	})
+}
+
+// whoMade is replaced by a test.
+var whoMade = (*statedir.Dir).WhoMade
+
+// whoMadeText is the begin of a line about the setup in state when it is not one
+// that only administrators can have written, and else empty.
+func whoMadeText(state *statedir.Dir) string {
+	maker, err := whoMade(state, vault.FileName)
+	switch {
+	case err != nil:
+		return "nobody could check who made the set-up that was there; it was "
+	case maker == winsec.SomebodyElse:
+		return "the set-up that was there was not made by an administrator; it was "
+	case maker == winsec.Changeable:
+		return "others than administrators could change the set-up that was there; it was "
+	}
+	return ""
 }
 
 // fileContents reads the credential file for a command that can also work
@@ -205,8 +228,15 @@ func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(strin
 			return fmt.Errorf("state directory: %w", err)
 		}
 		defer func() { _ = state.Close() }()
+		old := ""
+		if installed {
+			old = whoMadeText(state)
+		}
 		if err := vault.Remove(state.ForSetup(), l, installed, marked); err != nil {
 			return err
+		}
+		if old != "" {
+			fmt.Fprintln(stdout, old+"removed")
 		}
 		fmt.Fprintf(stdout, "the vault is no longer used; restart the collector: %s\n", advice.Restart(runtime.GOOS))
 		return nil

@@ -171,3 +171,13 @@ func TestRenewerUsesTheSavedOneAfterAJump(t *testing.T) {
 		t.Fatalf("generation %d, waits %v\n%s", c.store.Generation(), c.clk.waits, c.log.String())
 	}
 }
+
+// Enrolling again throws the identity away, which is good when only the clock was
+// wrong.
+func TestTheExpiryTextNamesTheClockFirst(t *testing.T) {
+	text := enrol.ErrExpired.Error()
+	clk, again := strings.Index(text, "check the clock of this host first"), strings.Index(text, "enrol again")
+	if clk < 0 || again < clk {
+		t.Error(text)
+	}
+}

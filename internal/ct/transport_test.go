@@ -71,7 +71,7 @@ func TestCrtShBacksOffOn429(t *testing.T) {
 		answer{status: 200, body: `[{"id":1,"serial_number":"0a","name_value":"a.owned.example","common_name":"a.owned.example"}]`},
 		answer{status: 200, body: pemCert},
 	)
-	c := NewCrtSh(srv.URL, nil, clk, CrtShPoliteness, "test")
+	c := NewCrtSh(srv.URL, http.DefaultTransport, clk, CrtShPoliteness, "test")
 	rows, err := c.Search(context.Background(), "owned.example")
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows %v, err %v", rows, err)
@@ -95,7 +95,7 @@ func TestCrtShBacksOffOn429(t *testing.T) {
 func TestCrtShGivesUpAfterRetries(t *testing.T) {
 	clk := clock.NewFake(t0)
 	srv := newScripted(t, clk, answer{status: 429})
-	c := NewCrtSh(srv.URL, nil, clk, CrtShPoliteness, "test")
+	c := NewCrtSh(srv.URL, http.DefaultTransport, clk, CrtShPoliteness, "test")
 	_, err := c.Search(context.Background(), "owned.example")
 	if !IsStatus(err, 429) {
 		t.Fatalf("want a 429 StatusError, got %v", err)
@@ -114,7 +114,7 @@ func TestLongRetryAfterEndsTheAttempt(t *testing.T) {
 	// The Cert Spotter free tier answers 429 with Retry-After up to an hour;
 	// the poll does not hang for it (crt.sh is tried instead).
 	srv := newScripted(t, clk, answer{status: 429, retryAfter: "3600"})
-	c := NewCrtSh(srv.URL, nil, clk, CertSpotterPoliteness, "test")
+	c := NewCrtSh(srv.URL, http.DefaultTransport, clk, CertSpotterPoliteness, "test")
 	_, err := c.Search(context.Background(), "owned.example")
 	var se *StatusError
 	if !errors.As(err, &se) || se.StatusCode != 429 || se.RetryAfter != time.Hour {
@@ -132,7 +132,7 @@ func TestRetryAfterHTTPDateWithUTC(t *testing.T) {
 		answer{status: 503, retryAfter: t0.Add(20*time.Second).Format("Mon, 02 Jan 2006 15:04:05") + " UTC"},
 		answer{status: 200, body: "[]"},
 	)
-	c := NewCrtSh(srv.URL, nil, clk, LogPoliteness, "test")
+	c := NewCrtSh(srv.URL, http.DefaultTransport, clk, LogPoliteness, "test")
 	if _, err := c.Search(context.Background(), "owned.example"); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestTransportIsReadOnlyAndSetsUserAgent(t *testing.T) {
 	uas := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { uas <- r.Header.Get("User-Agent") }))
 	defer srv.Close()
-	hc := newHTTPClient(nil, clock.NewFake(t0), Politeness{}, "meiscope-collector/test")
+	hc := newHTTPClient(http.DefaultTransport, clock.NewFake(t0), Politeness{}, "meiscope-collector/test")
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL, http.NoBody)
 	if resp, err := hc.Do(req); err == nil {
 		_ = resp.Body.Close()
@@ -159,5 +159,19 @@ func TestTransportIsReadOnlyAndSetsUserAgent(t *testing.T) {
 	_ = resp.Body.Close()
 	if ua := <-uas; ua != "meiscope-collector/test" {
 		t.Fatalf("User-Agent %q", ua)
+	}
+}
+
+// A caller that forgot the transport must not call the service past the proxy.
+func TestNoTransportSendsNothing(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer srv.Close()
+	resp, err := newHTTPClient(nil, clock.NewFake(t0), Politeness{}, "test").Get(srv.URL) //nolint:noctx // a test
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, errNoTransport) || called {
+		t.Fatalf("%v, called %t", err, called)
 	}
 }

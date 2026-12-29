@@ -37,15 +37,18 @@ This file is renamed to the version at its release.
   now `run`, `ct-poll` and `ct-baseline` called these services directly, or
   through `HTTPS_PROXY`. Let the proxy pass the services named in docs/ct.md, or
   list them in `MEISCOPE_NO_PROXY` to go on calling them directly.
-  `MEISCOPE_CA_BUNDLE` is not used for them. A proxy URL with a user name or
-  password is refused here too; use `MEISCOPE_PROXY_CREDENTIAL`.
+  `MEISCOPE_CA_BUNDLE` is not used for them. A user name or password in
+  `MEISCOPE_PROXY_URL` or `HTTPS_PROXY` is refused here too; use `MEISCOPE_PROXY_CREDENTIAL`.
 
 ## Changes
 
 - The service looks at least once an hour whether its certificate must be renewed.
   A corrected clock or a host that stood still no longer makes a renewal late. A
-  clock that is past the end of the certificate for less than an hour no longer
-  stops the collector.
+  clock that is past the end of the certificate for less than an hour, while the
+  service is running, no longer stops the collector.
+- `enrol` has the new option `--core-url`, which can take the place of the setting
+  `MEISCOPE_CORE_URL`. When both name different cores, `enrol` stops before the
+  code is used.
 - `enrol` and the renewal of the certificate write the identity under a lock,
   the file `identity.lock` in the state directory. It is empty and stays
   there. `enrol` holds it from its last check until the identity is written;

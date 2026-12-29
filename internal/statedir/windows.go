@@ -53,6 +53,13 @@ func links(*os.File) (uint64, error) { return 1, nil }
 // not write, and it cannot remove one either.
 func (d *Dir) exchanged(*os.File, string) (bool, error) { return false, nil }
 
+// WhoMade says who can have written the file name, which an administrator sets
+// up.
+func (d *Dir) WhoMade(name string) (winsec.Maker, error) {
+	m, err := d.place.WhoMade(name)
+	return m, ours(err)
+}
+
 func (d *Dir) makeFile(name string, _ int, _ fs.FileMode) (*os.File, error) {
 	f, err := d.place.Create(name, d.setup)
 	return f, ours(err)

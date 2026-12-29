@@ -83,7 +83,19 @@ func readToken(flagToken, file string, stdin io.Reader, stderr io.Writer) (token
 
 // buildPlatform is what this binary was built for.
 func buildPlatform() enrol.Platform {
-	return enrol.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Package: platform.Package, Version: platform.Version}
+	return enrol.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Package: packaged(platform.Package), Version: platform.Version}
+}
+
+// canEnrol reports whether the program was built as a package for the system it
+// runs on. The core binds a code to both.
+func canEnrol(p enrol.Platform) bool {
+	switch p.Package {
+	case "deb", "rpm", "container":
+		return p.OS == "linux"
+	case "msi":
+		return p.OS == "windows"
+	}
+	return false
 }
 
 // enrolDeps are the enrol command's external dependencies (tests replace them).
@@ -94,10 +106,12 @@ type enrolDeps struct {
 	platform func() enrol.Platform
 	// caBundle is the Meiscope CA bundle built into the package.
 	caBundle func() []byte
+	// refuseTokenArg refuses --token.
+	refuseTokenArg bool
 }
 
 func defaultEnrolDeps() enrolDeps {
-	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM}
+	return enrolDeps{stdin: os.Stdin, creds: defaultCredentialSource, platform: buildPlatform, caBundle: cabundle.PEM, refuseTokenArg: installed}
 }
 
 func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps enrolDeps) error {
@@ -105,6 +119,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	fs.SetOutput(stderr)
 	token := fs.String("token", "", "deprecated: use --token-file (arguments are visible to other users and kept in shell history)")
 	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
+	coreFlag := fs.String("core-url", "", "the https URL of the core's collector endpoint (default: MEISCOPE_CORE_URL)")
 	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
 	caFlag := fs.String("ca-bundle", "", "PEM file of the CA to trust for enrolment instead of the Meiscope CA bundle built into the package (default: MEISCOPE_CA_BUNDLE, else the built-in bundle); only for a core that is not Meiscope's own service")
 	if err := fs.Parse(args); err != nil {
@@ -112,6 +127,9 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if *token != "" && deps.refuseTokenArg {
+		return errors.New("--token is not accepted here: Windows can keep each command line in its log, and the code with it. Ask for a new code and give it with --token-file - (it is asked for and not shown)")
 	}
 	tok, tf, err := readToken(*token, *tokenFileFlag, deps.stdin, stderr)
 	if err != nil {
@@ -134,17 +152,12 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return fmt.Errorf("the collector name is required (--name or %s) and must be the name approved in the portal: lower-case letters, digits and hyphens, starting with a letter or digit, at most 63 characters", envCollectorName)
 	}
 	plat := deps.platform()
-	switch plat.Package {
-	case "deb", "rpm", "container":
-	default:
+	if !canEnrol(plat) {
 		return errors.New("this binary was not built as a Meiscope package (deb, rpm or container), so the core cannot match it to an approved request: install the package from the release page")
 	}
-	cfg, err := platform.LoadConfig(getenv)
+	cfg, err := enrolConfig(getenv, strings.TrimSpace(*coreFlag))
 	if err != nil {
 		return err
-	}
-	if cfg.CoreURL == "" {
-		return errors.New("MEISCOPE_CORE_URL is not set: the https URL of the core's collector endpoint")
 	}
 	dir := stateDir(getenv)
 	if err := notEnrolled(dir); err != nil {
@@ -222,6 +235,34 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	// only when it starts.
 	fmt.Fprintf(stdout, "start the collector, or restart it if it is already running: %s\n", advice.Restart(runtime.GOOS))
 	return nil
+}
+
+// enrolConfig is platform.LoadConfig with the core of --core-url, if it is given.
+// A setting with another core is refused before the code is used: the service
+// would not start with it.
+func enrolConfig(getenv func(string) string, coreURL string) (platform.Config, error) {
+	if coreURL == "" {
+		cfg, err := platform.LoadConfig(getenv)
+		if err == nil && cfg.CoreURL == "" {
+			err = errors.New("MEISCOPE_CORE_URL is not set: the https URL of the core's collector endpoint; set it or use --core-url")
+		}
+		return cfg, err
+	}
+	if set := getenv("MEISCOPE_CORE_URL"); set != "" && !sameURL(set, coreURL) {
+		return platform.Config{}, errors.New("--core-url and the setting MEISCOPE_CORE_URL name different cores, and the collector would not start afterwards: correct or remove the setting")
+	}
+	cfg, err := platform.LoadConfig(func(name string) string {
+		if name == "MEISCOPE_CORE_URL" {
+			return coreURL
+		}
+		return getenv(name)
+	})
+	if err != nil {
+		if why, ok := strings.CutPrefix(err.Error(), "MEISCOPE_CORE_URL: "); ok {
+			err = errors.New("--core-url: " + why)
+		}
+	}
+	return cfg, err
 }
 
 // notEnrolled refuses a state directory that holds an identity.
