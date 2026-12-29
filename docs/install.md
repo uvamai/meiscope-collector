@@ -997,8 +997,8 @@ what stayed or could not be deleted.
 
 ### The service in the event log
 
-The service writes to the Windows event log under the source "Meiscope
-Collector". What a crash of the program itself prints goes to
+The service writes to the Windows event log under the source
+"MeiscopeCollector". What a crash of the program itself prints goes to
 `C:\ProgramData\Meiscope Collector\logs\crash.log` (on other systems it goes
 to standard error).
 
@@ -1020,9 +1020,10 @@ itself), and event 14 when the clock is right again and the certificate has
 not ended. The installer's own events are 50 to 54, including 53/54 for what
 `DELETESTATE=1` deleted or could not delete.
 
-The program folder is installed where only administrators can write; whoever
-moves it elsewhere must keep that true, because `service prepare` and every
-start check the folder's rights and refuse a writable one (event 26).
+The collector's folder in ProgramData is created where only administrators
+can write; whoever changes its rights must keep that true, because
+`service prepare` and every start check them and refuse a writable folder
+(event 26).
 
 ## Network
 
