@@ -351,7 +351,7 @@ func removeStateCmd(stdout io.Writer, events *winservice.Reporter, s removalSwit
 		left = []string{err.Error()}
 	}
 	if len(left) > 0 {
-		events.Report(winservice.StateNotDeleted.With(left))
+		events.Report(winservice.StateNotDeleted.Listing(left))
 		return fmt.Errorf("not everything in %s was deleted: %s", outer, strings.Join(left, "; "))
 	}
 	events.Report(winservice.StateDeleted)

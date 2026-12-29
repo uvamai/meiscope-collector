@@ -361,10 +361,10 @@ func TestOpenCrashLog(t *testing.T) {
 
 // TestEventWith: what stays on the disk follows the text, and a long list is cut.
 func TestEventWith(t *testing.T) {
-	if got, want := StateNotDeleted.With([]string{"one", "two"}).Text, StateNotDeleted.Text+"\r\none\r\ntwo"; got != want {
+	if got, want := StateNotDeleted.Listing([]string{"one", "two"}).Text, StateNotDeleted.Text+"\r\none\r\ntwo"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
-	long := StateNotDeleted.With(slices.Repeat([]string{"entry"}, 25)).Text
+	long := StateNotDeleted.Listing(slices.Repeat([]string{"entry"}, 25)).Text
 	if n := strings.Count(long, "entry"); n != 20 || !strings.HasSuffix(long, "\r\nand 5 more") {
 		t.Errorf("%d entries: %q", n, long)
 	}

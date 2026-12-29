@@ -25,7 +25,7 @@ const (
 // Event is an entry in the event log of Windows, which more people and programs
 // read than the log of the collector. Its text is constant: it holds no name, no
 // address and no error text. Monitoring uses the numbers, so they never change. Only
-// StateNotDeleted has something after its text (With).
+// StateNotDeleted has something after its text (Listing).
 type Event struct {
 	ID    uint32
 	Level Level
@@ -73,9 +73,9 @@ var (
 	StateNotDeleted = Event{54, Error, "The settings, the state and the logs of the removed Meiscope collector were not deleted completely, although DELETESTATE=1 was given. If Windows takes back the removal, the collector may need a new enrolment."}
 )
 
-// With is e with what stays on the disk after its text: only paths in the folder of
+// Listing is e with what stays on the disk after its text: only paths in the folder of
 // the collector and the reasons of Windows. Not more than an entry can hold.
-func (e Event) With(left []string) Event {
+func (e Event) Listing(left []string) Event {
 	const most = 20
 	more := ""
 	if len(left) > most {
