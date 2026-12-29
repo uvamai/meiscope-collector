@@ -1,11 +1,13 @@
 package egress_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -93,6 +95,75 @@ func (p *connectProxy) seen() ([]string, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.connects...), p.denied
+}
+
+// newEchoProxy answers every CONNECT with 407 and repeats the sign-in it
+// received in the reason phrase of the status line.
+func newEchoProxy(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				auth := ""
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if line == "\r\n" {
+						break
+					}
+					if strings.HasPrefix(strings.ToLower(line), "proxy-authorization:") {
+						auth = strings.TrimSpace(line[len("Proxy-Authorization:"):])
+					}
+				}
+				_, _ = fmt.Fprintf(c, "HTTP/1.1 407 no: Proxy-Authorization: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", auth)
+			}(c)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// TestProxyEchoOfSignInIsNotShown: a proxy that repeats the sign-in in its
+// status line gets an error with the status number only; the echoed value is
+// in neither the error nor the log.
+func TestProxyEchoOfSignInIsNotShown(t *testing.T) {
+	core, err := submittest.NewProposedCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	proxy := newEchoProxy(t)
+	cfg := egress.Config{ProxyURL: proxy, CredentialRef: "proxy_credential", CABundle: caFile(t, core)} //nolint:gosec // test-only, synthetic value
+	creds := credSource{"proxy_credential": proxyUser + ":" + proxyPass}
+	tr, err := egress.Transport(cfg, creds, egress.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	cl, _ := submit.New(core.URL, egress.Client(tr, 5*time.Second), privacy.Full(), submit.WithRetry(retry.Policy{Attempts: 0}), submit.WithLogger(log))
+	_, err = cl.Submit(context.Background(), []submit.Observation{obs()})
+	if err == nil {
+		t.Fatal("submission succeeded through an echoing proxy")
+	}
+	if !strings.Contains(err.Error(), "407") {
+		t.Fatalf("the error does not give the status number: %v", err)
+	}
+	log.Error("submission failed", "error", err)
+	assertNoSecret(t, err.Error())
+	assertNoSecret(t, logs.String())
 }
 
 func caFile(t *testing.T, core *submittest.Core) string {

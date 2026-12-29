@@ -74,6 +74,21 @@ type Options struct {
 // ErrNoPinnedCA is returned for PinnedOnly when there is no bundle at all.
 var ErrNoPinnedCA = errors.New("no Meiscope CA bundle: this build carries none, so give the CA certificate file with --ca-bundle (or MEISCOPE_CA_BUNDLE); enrolment trusts only that CA")
 
+// proxyConnectError is the failure of a CONNECT request through a proxy. It
+// holds the status number only, never the reason phrase, which the proxy
+// chooses and may repeat a sign-in in.
+type proxyConnectError struct {
+	host   string
+	status int
+}
+
+func (e *proxyConnectError) Error() string {
+	return fmt.Sprintf("proxy %s: the CONNECT answer was HTTP %d", e.host, e.status)
+}
+
+// HTTPStatus is the status number, for logs in metadata-only mode.
+func (e *proxyConnectError) HTTPStatus() int { return e.status }
+
 // Transport returns an http.Transport for cfg. creds may be nil when no
 // proxy credential is configured.
 func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transport, error) {
@@ -117,6 +132,14 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 		return nil, err
 	}
 	t.Proxy = proxy
+	// A proxy can repeat anything in the reason phrase of its answer, our
+	// sign-in included. Only the status number is kept.
+	t.OnProxyConnectResponse = func(_ context.Context, proxyURL *url.URL, _ *http.Request, res *http.Response) error {
+		if res.StatusCode == http.StatusOK {
+			return nil
+		}
+		return &proxyConnectError{host: proxyURL.Host, status: res.StatusCode}
+	}
 	if cfg.CredentialRef != "" {
 		if creds == nil {
 			return nil, errors.New("MEISCOPE_PROXY_CREDENTIAL is set but there is no credential source")
