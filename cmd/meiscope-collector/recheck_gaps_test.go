@@ -66,10 +66,11 @@ func TestRecheckChangedModeBlocksUntilRestart(t *testing.T) {
 // not push the check to the next minute (the slack).
 func TestRecheckRunsOnAnEarlyTick(t *testing.T) {
 	f, clk, rt, log := recheckRuntime(t)
+	rt.idle() // the first check; the next is due in a minute
 	if err := os.WriteFile(filepath.Join(f.dir, credential.DefaultFile), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	clk.Advance(time.Minute - time.Second) // the tick is one second early
+	clk.Advance(time.Minute - time.Second) // the second tick is one second early
 	rt.idle()
 	if rt.status().Blocked == "" {
 		t.Fatalf("the early tick skipped the check; log: %s", log.String())
