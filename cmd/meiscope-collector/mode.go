@@ -45,9 +45,9 @@ func (m modeSource) held() []submit.Observation { return nil }
 // noteResult: a command without a core answer does nothing with rejections.
 func (m modeSource) noteResult([]submit.Observation, submit.Result) {}
 
-// collectingAllowed: a command without a core answer collects whenever there is
-// a mode to collect in.
-func (m modeSource) collectingAllowed() bool { return m().Valid() }
+// collectingAllowed: a command without a core answer always collects; the form
+// of the observations is checked by apply, which refuses a missing mode.
+func (m modeSource) collectingAllowed() bool { return true }
 
 // apply returns obs in the form of the mode. Everything that sends observations
 // calls it first; Check then finds what did not go through it. What the mode does

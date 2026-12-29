@@ -70,10 +70,10 @@ const (
 // The refusal errors of the gate. The zero Policy is refused by its own Check,
 // so these are only for the core's answer.
 var (
-	errModeMetadataOnly     = plain(modeMetadataOnlyMessage)
-	errModeChecked          = plain(modeCheckedMessage)
-	errModeCheckedNoBuffer  = plain(modeCheckedNoBufferMessage)
-	errServerTooOld         = plain(modeServerTooOldMessage)
+	errModeMetadataOnly    = plain(modeMetadataOnlyMessage)
+	errModeChecked         = plain(modeCheckedMessage)
+	errModeCheckedNoBuffer = plain(modeCheckedNoBufferMessage)
+	errServerTooOld        = plain(modeServerTooOldMessage)
 	// errModeNotRead is the refusal before the core has answered with the
 	// header at all.
 	errModeNotRead = plain("nothing is sent: the core has not said which data mode it is in")
