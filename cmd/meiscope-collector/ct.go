@@ -150,7 +150,7 @@ func ctTransport(getenv func(string) string, deps ctDeps, creds credential.Sourc
 	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	return egress.Redacted(t, t), nil
 }
 
 // ctSetup builds the poller for ctCfg and loads its saved progress (shared

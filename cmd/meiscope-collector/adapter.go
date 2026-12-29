@@ -340,7 +340,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	hc := egress.Client(tr, 2*time.Minute)
+	hc := egress.Client(egress.Redacted(tr, tr), 2*time.Minute)
 	feats, err := adapter.LoadFeatures(getenv)
 	if err != nil {
 		return err
