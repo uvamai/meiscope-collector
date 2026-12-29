@@ -968,9 +968,32 @@ or a sidecar, and call `http://127.0.0.1:8090/...` from there. Set
 
 ## Windows
 
-There is no Windows package yet. A release has a Windows file only when it is
-signed, and signing is not set up yet; until then use Linux or the container
-image.
+### Install on Windows Server
+
+The release page has an MSI for Windows Server 2022 and 2025 (x64). It is not
+signed with a code-signing certificate; a paid certificate comes when a
+Windows-native customer asks for one. Because of that, do two things:
+
+1. **Verify the download.** Compare the file's SHA-256 with the one the
+   release page shows: `Get-FileHash .\meiscope-collector_<version>_windows_amd64.msi`
+   must print the same value. Do not install a file whose hash differs.
+2. **Expect the unknown-publisher prompt.** SmartScreen or the installer will
+   say the publisher is unknown. After the hash check, continue.
+
+The MSI installs the collector as a native Windows service under the virtual
+account `NT SERVICE\MeiscopeCollector`, into
+`C:\Program Files\Meiscope Collector` only. Put the settings into
+`collector.env` in `C:\ProgramData\Meiscope Collector`, then run `enrol` as
+an administrator with the command the portal shows: it enrols, restarts the
+service and waits until the service runs enrolled. The one-time code is only
+used after every check has passed, so a refusal does not spend it.
+
+An update (a newer MSI) keeps the state, the settings and the logs; a
+downgrade is refused: to go back, remove the program and install the older
+MSI, which finds the kept state. A failed update leaves the old version
+running. A plain removal keeps the state, the settings and the logs;
+`msiexec /x <msi> DELETESTATE=1` removes them too, and the event log says
+what stayed or could not be deleted.
 
 ## Network
 

@@ -134,8 +134,23 @@ This file is renamed to the version at its release.
   `LimitCORE=0`. A crash reporter of the system can have rules of its own.
 - `credential list` prints a stored name that is not a valid credential name
   in quotes, with its control characters escaped.
-- A release has a Windows file only when the file is signed. Signing is not set
-  up yet, so this release has no Windows program.
+- This release has a Windows installer (MSI) for the first time. It is not
+  signed: verify the download against the SHA-256 the release page shows, and
+  at the install accept the unknown-publisher prompt (docs/install.md, "Install
+  on Windows Server"). A paid signing certificate comes when a Windows-native
+  customer asks for one. The MSI installs the collector as a native Windows
+  service under the virtual account `NT SERVICE\MeiscopeCollector`, into
+  `C:\Program Files\Meiscope Collector` only, on Windows Server 2022 and 2025;
+  an update keeps the state, a downgrade is refused, and a failed update
+  leaves the old version running. A plain removal keeps the state, the logs
+  and the settings, so an older MSI can take over; `msiexec ... DELETESTATE=1`
+  removes them too and says in the event log what stayed or could not be
+  deleted. The new command `service remove-state` deletes the state directory
+  of an installed service and says exactly what it removed; `--help` and
+  unknown arguments never delete. `enrol` on Windows restarts the service and
+  waits until it runs enrolled; it checks the service, the settings and an
+  earlier enrolment before the one-time code is used, so a refusal never
+  spends the code; it asks the address the service really listens on.
 - A new setting `MEISCOPE_INTERNAL_DENY` lists addresses and blocks the
   collector never scans, whatever a signed scope says, checked for every
   scan; an unreadable line stops all scanning but not the renewal of the
@@ -149,6 +164,30 @@ This file is renamed to the version at its release.
   public targets still run, and `GET /status` shows
   `"internal_allow": "unreadable"` without `blocked`. When a run refuses
   private addresses the log offers a corrected line to paste (docs/install.md).
+- The collector reads the core's data mode from the header
+  `Meiscope-Data-Mode` on every answer, before anything is sent. When the core
+  says `metadata_only` and this collector sends host names in clear, it stops
+  sending and scanning, polls no CT logs, says so in `GET /status`
+  (`"core_mode"`), and looks again on its own: a later `full` answer from the
+  core lifts the stop by itself. An answer from a core too old to have the
+  header also stops sending ("server too old"). The gate is asked again before
+  every retry of a send, and `adapter run --every` asks it at the start of
+  every cycle, so a bad first answer no longer wedges the command until a
+  restart. Results of a stopped run are not kept unless a buffer is open; the
+  collector offers them again on its next cycle or scan.
+- The new command `privacy lookup` turns host names, paths and store names
+  from a portal export back into their hashes, with the keys this collector
+  holds: names go into a file or standard input, never onto the command line.
+  At most 1,000 hashes per call and 1,000,000 lines per list; a credential
+  file that cannot be read is named as that, never as "no key".
+- The scan pacer books the per-network slot and the collector-wide slot in
+  one step, so two starts in one network keep their distance also when the
+  total gate delays one of them.
+- The probe suite grew a no-route barrier (no probe test can reach a
+  non-loopback address on either platform), an embedded TLS zoo for odd
+  server stacks, hostile-certificate tests, and a seeded-estate recall gate
+  that a release must pass at 100% (scripts/recall.sh). A Windows test
+  failure under load was traced to a too-short lock wait and repaired.
 - A signed order that asks for a search of address ranges (instead of an
   explicit target list) is checked and still refused: no search runs in this
   version. The collector checks its ranges, sizes and ports, and any violation
