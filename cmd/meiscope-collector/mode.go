@@ -30,6 +30,10 @@ type submitMode interface {
 	held() []submit.Observation
 	// noteResult acts on the core's rejections.
 	noteResult(obs []submit.Observation, res submit.Result)
+	// collectingAllowed reports whether reading the sources is allowed now. A
+	// command without a core answer always collects; the dataMode stops a
+	// clear collector on metadata_only.
+	collectingAllowed() bool
 }
 
 // policy is the mode itself.
@@ -40,6 +44,10 @@ func (m modeSource) held() []submit.Observation { return nil }
 
 // noteResult: a command without a core answer does nothing with rejections.
 func (m modeSource) noteResult([]submit.Observation, submit.Result) {}
+
+// collectingAllowed: a command without a core answer collects whenever there is
+// a mode to collect in.
+func (m modeSource) collectingAllowed() bool { return m().Valid() }
 
 // apply returns obs in the form of the mode. Everything that sends observations
 // calls it first; Check then finds what did not go through it. What the mode does

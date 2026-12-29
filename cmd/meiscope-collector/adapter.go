@@ -381,9 +381,6 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 		if err != nil {
 			return err
 		}
-		// Ask the core for its mode before the first submission, as the
-		// owned-domains request does; the answer is read through the gate.
-		_, _ = sub.OwnedDomains(ctx)
 	} else {
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
 		stateFile = ""
@@ -424,6 +421,14 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
 	for {
 		reloadExpired(store, deps.clk, log)
+		if sub != nil {
+			// Ask the core for its mode at the start of every cycle, as the
+			// owned-domains request does; the answer is read through the gate.
+			// Without it a clear collector that started on a bad answer (the
+			// core down, unknown or metadata_only) never learns the core is
+			// full again.
+			_, _ = sub.OwnedDomains(ctx)
+		}
 		err := adapterCycle(ctx, env, instances, cursors, sm, sub, buf, sw, stdout, log)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {
@@ -524,6 +529,12 @@ func openBuffer(ctx context.Context, getenv func(string) string, creds credentia
 // switched off are offered to it first, so that the instances can go on in the
 // same cycle once it takes them.
 func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, mode submitMode, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
+	if !mode.collectingAllowed() {
+		// The core's answer (metadata_only for a clear collector, or a stop on
+		// file) does not allow reading the adapters this cycle. The mode is
+		// asked again at the start of the next cycle.
+		return errModeMetadataOnly
+	}
 	var sink adapter.Sink
 	dry := &stdoutSink{}
 	switch {

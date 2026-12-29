@@ -408,6 +408,66 @@ func TestEnrolledAdapterRunEveryGoesOnAfterOtherRefusals(t *testing.T) {
 	}
 }
 
+// TestEnrolledAdapterRunEveryAsksTheModeEachCycle: adapter run --every asks the
+// core for its mode at the start of every cycle, so a clear collector that
+// started on a bad first answer (metadata_only here) recovers once the core is
+// full again, and a metadata_only cycle does not read the adapters.
+func TestEnrolledAdapterRunEveryAsksTheModeEachCycle(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	clk := &everyClock{Fake: clock.NewFake(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)), every: 24 * time.Hour, wait: func(n int) {
+		if n == 1 {
+			f.core.SetDataMode("full") // the tenant returns to full after the first cycle
+		}
+		if n == 3 {
+			cancel()
+		}
+	}}
+	deps := adapterTestDeps(nil)
+	deps.clk = clk
+	f.core.SetDataMode("metadata_only") // the bad first answer
+	var out, errb bytes.Buffer
+	if err := adapterCmd(ctx, []string{"run", "--config", writeConfig(t), "--every", "24h"}, &out, &errb, env, deps); err != nil {
+		t.Fatalf("adapter run --every stopped: %v\n%s", err, errb.String())
+	}
+	if clk.n != 3 {
+		t.Fatalf("%d cycles, want 3", clk.n)
+	}
+	// The mode is asked at the start of every cycle, not once before the loop.
+	if n := f.core.Requests(submit.OwnedDomainsPath); n != 3 {
+		t.Fatalf("%d owned-domain requests over 3 cycles, want 3", n)
+	}
+	// The metadata_only cycle reads no adapter and sends nothing; the first full
+	// cycle collects (the second full cycle finds the cursor already advanced
+	// and sends nothing more).
+	if n := f.core.Requests(submit.ObservationsPath); n != 1 {
+		t.Fatalf("%d submissions over 3 cycles, want 1", n)
+	}
+}
+
+// TestEnrolledAdapterRunSkipsTheAdaptersOnMetadataOnly: a clear collector does
+// not read its adapters while the core reports metadata_only; the cycle ends
+// with the metadata-only message, not with a submission.
+func TestEnrolledAdapterRunSkipsTheAdaptersOnMetadataOnly(t *testing.T) {
+	f := newSubmitFixture(t)
+	env := f.adapterEnv(map[string]string{"MEISCOPE_ADAPTER_STATE_FILE": filepath.Join(t.TempDir(), "cursors.json")})
+	deps := adapterTestDeps(nil)
+	f.core.SetDataMode("metadata_only")
+	var out, errb bytes.Buffer
+	err := adapterCmd(context.Background(), []string{"run", "--config", writeConfig(t)}, &out, &errb, env, deps)
+	if err == nil || !strings.Contains(err.Error(), modeMetadataOnlyMessage) {
+		t.Fatalf("run: %v\n%s", err, errb.String())
+	}
+	if strings.Contains(errb.String(), "adapter run") {
+		t.Fatalf("the adapters were read on metadata_only:\n%s", errb.String())
+	}
+	if n := f.core.Requests(submit.ObservationsPath); n != 0 {
+		t.Fatalf("%d submissions on metadata_only", n)
+	}
+}
+
 // TestEnrolledCTPollEveryGoesOnAfterOtherRefusals: as for adapter run, only
 // a 401 stops ct-poll --every, whichever of its two calls to the core is
 // answered otherwise.
