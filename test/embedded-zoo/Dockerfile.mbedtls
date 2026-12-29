@@ -1,0 +1,8 @@
+# mbedTLS 2.x server, built from the source in test/embedded-zoo/servers.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libmbedtls-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY servers/mbedtls-server.c /src/server.c
+RUN gcc -O2 -o /srv/mbedtls-server /src/server.c -lmbedtls -lmbedx509 -lmbedcrypto
+EXPOSE 4433
+ENTRYPOINT ["/srv/mbedtls-server"]

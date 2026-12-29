@@ -140,6 +140,14 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	if len(denied) > 0 {
 		r.o.Logger.InfoContext(ctx, "targets on the deny list, not probed", "scope", sc.ID, "count", len(denied))
 	}
+	// A target listed as an ordinary target on a port searches cannot probe is
+	// an override: it is probed because it is listed explicitly, and the run
+	// leaves a log entry for it.
+	for _, j := range jobs {
+		if scope.BlockedSearchPort(j.Target.Port) {
+			r.o.Logger.WarnContext(ctx, "target on a port blocked for searches, probed as an ordinary target", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port)
+		}
+	}
 	// Collect the distinct private addresses the internal allow list refuses,
 	// for the one line the run then logs about them.
 	var refusedMu sync.Mutex

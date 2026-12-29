@@ -1,0 +1,9 @@
+# wolfSSL server, built from the source in test/embedded-zoo/servers, through
+# wolfSSL's OpenSSL-compatible API.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libwolfssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY servers/wolfssl-server.c /src/server.c
+RUN gcc -O2 -o /srv/wolfssl-server /src/server.c -lwolfssl
+EXPOSE 4433
+ENTRYPOINT ["/srv/wolfssl-server"]

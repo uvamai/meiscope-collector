@@ -1,0 +1,14 @@
+Container images used by test/embedded-zoo/compose.yml. Reviewed at every
+release and pinned by digest before use. The simulator image names below are
+placeholders: confirm the canonical registry name and pin a digest before the
+fixture runs anywhere.
+
+Base images (built into, not run):
+- debian:bookworm-slim        (Dockerfile.mbedtls, Dockerfile.wolfssl)
+- golang:1.27-bookworm        (Dockerfile.lwip, build stage)
+- gcr.io/distroless/static-debian12:nonroot  (Dockerfile.lwip, run stage)
+
+Simulator images (run directly):
+- honeynet/conpot   (Conpot ICS honeypot)
+- snap7/server      (Siemens S7 / ISO-TSAP server) — verify the registry name
+- openplc/openplc   (OpenPLC runtime) — verify the registry name

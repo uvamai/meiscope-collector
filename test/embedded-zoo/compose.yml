@@ -1,0 +1,57 @@
+# Embedded TLS zoo and OT simulators: test-only servers for the probe, run in
+# CI by `task test:embedded-zoo`. Every service sits on one internal network
+# with no route out, so nothing here can reach the internet; the test connects
+# from the host over 127.0.0.1 only. Certificates come from
+# test/embedded-zoo/gen at run time; no key is committed. The simulator images
+# are named in images.txt, which is reviewed at every release.
+name: meiscope-embedded-zoo
+
+services:
+  # mbedTLS 2.x: an embedded-style TLS stack built from the source here.
+  mbedtls:
+    build: { context: ., dockerfile: Dockerfile.mbedtls }
+    volumes:
+      - ./certs:/certs:ro
+    ports: ["127.0.0.1:14431:4433"]
+    networks: [no-route]
+
+  # wolfSSL: another embedded-style TLS stack, through its OpenSSL API.
+  wolfssl:
+    build: { context: ., dockerfile: Dockerfile.wolfssl }
+    volumes:
+      - ./certs:/certs:ro
+    ports: ["127.0.0.1:14432:4433"]
+    networks: [no-route]
+
+  # A server with a very small connection table (lwIP style): it answers a few
+  # connections and resets the rest.
+  lwip:
+    build: { context: ., dockerfile: Dockerfile.lwip }
+    volumes:
+      - ./certs:/certs:ro
+    ports: ["127.0.0.1:14433:4433"]
+    networks: [no-route]
+
+  # Conpot: an industrial control system honeypot.
+  conpot:
+    image: honeynet/conpot
+    ports:
+      - "127.0.0.1:14102:102"
+      - "127.0.0.1:14502:502"
+    networks: [no-route]
+
+  # Snap7: a Siemens S7 (ISO-TSAP) server.
+  snap7:
+    image: snap7/server
+    ports: ["127.0.0.1:14202:102"]
+    networks: [no-route]
+
+  # OpenPLC: a programmable logic controller runtime.
+  openplc:
+    image: openplc/openplc
+    ports: ["127.0.0.1:14503:502"]
+    networks: [no-route]
+
+networks:
+  no-route:
+    internal: true

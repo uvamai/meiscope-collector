@@ -1,0 +1,11 @@
+# A tiny TLS server with a very small connection table, in the style of an
+# embedded lwIP host.
+FROM golang:1.27-bookworm AS build
+WORKDIR /src
+COPY servers/lwip.go .
+RUN CGO_ENABLED=0 go build -tags lwipserver -o /srv/lwip-server lwip.go
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /srv/lwip-server /srv/lwip-server
+EXPOSE 4433
+ENTRYPOINT ["/srv/lwip-server"]

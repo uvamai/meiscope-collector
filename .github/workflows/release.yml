@@ -43,6 +43,11 @@ jobs:
         env:
           MEISCOPE_REQUIRE_CA_BUNDLE: "1"
         run: go test -count=1 -run '^TestBuiltInBundle$' ./internal/cabundle
+      - name: Seeded-estate recall
+        # Before a release, the probe must find every server and certificate
+        # of the closed estate; the number it prints is the recall of the
+        # released probe.
+        run: sh scripts/recall.sh
       - name: Build binaries and packages
         run: |
           task build
