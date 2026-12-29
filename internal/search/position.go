@@ -44,6 +44,27 @@ type State struct {
 	// not run it again.
 	TrialPassed bool `json:"trial_passed"`
 
+	// TrialAnswered are the addresses that answered in the trial (a refused
+	// connection counts as an answer); they are contacted again after the
+	// 10-minute wait.
+	TrialAnswered []netip.Addr `json:"trial_answered,omitempty"`
+
+	// TrialWaitUntil is when the 10-minute wait after the trial ends; the zero
+	// value means no wait is pending.
+	TrialWaitUntil time.Time `json:"trial_wait_until,omitempty"`
+
+	// TrialSilent holds, per re-contacted address, the time of its first
+	// silence; a second silence 30 to 60 seconds later makes it silent.
+	TrialSilent map[netip.Addr]time.Time `json:"trial_silent,omitempty"`
+
+	// HealthLastCheck is when the health check last ran; the zero value means
+	// it has not run yet, so the candidates must be asked first.
+	HealthLastCheck time.Time `json:"health_last_check,omitempty"`
+
+	// SkippedAt holds, per skipped block, when it was skipped, so the rule
+	// that three blocks within 10 minutes stop the search survives a restart.
+	SkippedAt map[netip.Prefix]time.Time `json:"skipped_at,omitempty"`
+
 	// SkippedBlocks are the /24 blocks skipped until the next search (their
 	// health check failed). They stay skipped whatever a person does short of
 	// a new search.
@@ -100,6 +121,12 @@ var (
 	// search stays stopped until a person continues it, because the file may
 	// have held a stop.
 	ErrDamaged = errors.New("search position file is damaged")
+	// ErrSearchRunning means a different search order is still active; only
+	// one search runs per collector, so the new order is refused.
+	ErrSearchRunning = errors.New("a search is already running")
+	// ErrIntervalNotPassed means the next search may not start within a day of
+	// the last one.
+	ErrIntervalNotPassed = errors.New("the next search may not start within a day of the last one")
 )
 
 // Load reads the position file at path. A missing file is ErrMissing; a file
@@ -167,4 +194,46 @@ func withinAny(p netip.Prefix, ranges []netip.Prefix) bool {
 // search started, the gate a new search must pass.
 func (s State) IntervalPassed(now time.Time) bool {
 	return s.LastStart.IsZero() || !now.Before(s.LastStart.Add(MinInterval))
+}
+
+// Start decides how a search for the arriving job (ranges, ports, addrs) begins
+// from the saved state (or the error Load returned for it). A missing file
+// starts from the beginning with a new trial; a damaged file stays stopped
+// until a person continues it; the same job goes on at its position without a
+// new trial; a different job while a search is still active is refused (one
+// search per collector); a different job starts a new search, with a new trial,
+// at the earliest a day after the last one started.
+func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time) (State, error) {
+	switch {
+	case errors.Is(loadErr, ErrDamaged):
+		return State{Stopped: true}, nil
+	case errors.Is(loadErr, ErrMissing):
+		return fresh(ranges, ports, addrs, now)
+	}
+	if loaded.Continue(ranges, ports) {
+		return loaded, nil
+	}
+	if loaded.Secret != [32]byte{} {
+		return State{}, ErrSearchRunning
+	}
+	if !loaded.IntervalPassed(now) {
+		return State{}, ErrIntervalNotPassed
+	}
+	return fresh(ranges, ports, addrs, now)
+}
+
+// fresh builds the state of a brand-new search: a new secret, the original set
+// of addresses and the start time.
+func fresh(ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time) (State, error) {
+	secret, err := NewSecret()
+	if err != nil {
+		return State{}, err
+	}
+	return State{
+		Ranges:    ranges,
+		Ports:     ports,
+		Addresses: addrs,
+		Secret:    secret,
+		LastStart: now,
+	}, nil
 }

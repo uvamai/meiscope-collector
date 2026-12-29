@@ -144,3 +144,109 @@ func slicesEqualAddr(a, b []netip.Addr) bool {
 	}
 	return true
 }
+
+// TestStateRoundTripTrialAndHealth: the trial and health fields survive a save
+// and load.
+func TestStateRoundTripTrialAndHealth(t *testing.T) {
+	s := testState()
+	s.TrialAnswered = []netip.Addr{addr("10.20.0.5")}
+	s.TrialWaitUntil = time.Date(2026, 12, 29, 8, 10, 0, 0, time.UTC)
+	s.TrialSilent = map[netip.Addr]time.Time{addr("10.20.0.5"): time.Date(2026, 12, 29, 8, 11, 0, 0, time.UTC)}
+	s.HealthLastCheck = time.Date(2026, 12, 29, 8, 1, 0, 0, time.UTC)
+	s.SkippedAt = map[netip.Prefix]time.Time{mustPrefix("10.20.1.0/24"): time.Date(2026, 12, 29, 8, 2, 0, 0, time.UTC)}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "search.json")
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.TrialAnswered) != 1 || got.TrialAnswered[0] != addr("10.20.0.5") {
+		t.Fatalf("trial_answered lost: %+v", got.TrialAnswered)
+	}
+	if !got.TrialWaitUntil.Equal(s.TrialWaitUntil) || len(got.TrialSilent) != 1 || !got.HealthLastCheck.Equal(s.HealthLastCheck) {
+		t.Fatalf("trial/health fields lost: %+v", got)
+	}
+	if len(got.SkippedAt) != 1 {
+		t.Fatalf("skipped_at lost: %+v", got.SkippedAt)
+	}
+}
+
+// TestStartMissingFileStartsFresh: a missing position file starts a new search
+// with a new secret and a new trial.
+func TestStartMissingFileStartsFresh(t *testing.T) {
+	now := t0()
+	ranges := []netip.Prefix{mustPrefix("10.20.0.0/24")}
+	ports := []int{443}
+	addrs := Addresses(ranges, nil)
+	st, err := Start(State{}, ErrMissing, ranges, ports, addrs, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Secret == [32]byte{} || st.TrialPassed {
+		t.Fatalf("a fresh search has no secret or a passed trial: %+v", st)
+	}
+	if !st.LastStart.Equal(now) || !slicesEqualAddr(st.Addresses, addrs) {
+		t.Fatalf("fresh search lost its start or addresses: %+v", st)
+	}
+}
+
+// TestStartDamagedStaysStopped: a damaged position file keeps the search
+// stopped until a person continues it.
+func TestStartDamagedStaysStopped(t *testing.T) {
+	st, err := Start(State{}, ErrDamaged, nil, nil, nil, t0())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Stopped {
+		t.Fatalf("a damaged file did not stop the search: %+v", st)
+	}
+}
+
+// TestStartSameJobContinues: the same job goes on at its position, whatever the
+// interval.
+func TestStartSameJobContinues(t *testing.T) {
+	s := testState() // 10.20.0.0/22, ports 443/636
+	s.Step = 7
+	now := t0().Add(time.Hour) // well within the interval
+	st, err := Start(s, nil, []netip.Prefix{mustPrefix("10.20.0.0/22")}, []int{443, 636}, s.Addresses, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Step != 7 {
+		t.Fatalf("the same job did not go on at its position: %+v", st)
+	}
+}
+
+// TestStartDifferentJobRefusedWhileRunning: a different job while a search is
+// active is refused.
+func TestStartDifferentJobRefusedWhileRunning(t *testing.T) {
+	s := testState() // secret set, so an active search
+	_, err := Start(s, nil, []netip.Prefix{mustPrefix("10.30.0.0/24")}, []int{443}, nil, t0())
+	if !errors.Is(err, ErrSearchRunning) {
+		t.Fatalf("a second order was not refused: %v", err)
+	}
+}
+
+// TestStartDifferentJobInterval: after the interval a different job starts
+// fresh; before it, it is refused.
+func TestStartDifferentJobInterval(t *testing.T) {
+	s := testState()
+	s.Secret = [32]byte{} // the previous search finished
+	now := t0()           // same day: interval not passed
+	ranges := []netip.Prefix{mustPrefix("10.30.0.0/24")}
+	addrs := Addresses(ranges, nil)
+	if _, err := Start(s, nil, ranges, []int{443}, addrs, now); !errors.Is(err, ErrIntervalNotPassed) {
+		t.Fatalf("a new search within a day was not refused: %v", err)
+	}
+	st, err := Start(s, nil, ranges, []int{443}, addrs, now.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Secret == [32]byte{} || st.TrialPassed {
+		t.Fatalf("a new search after the interval did not start fresh: %+v", st)
+	}
+}
