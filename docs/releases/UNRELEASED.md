@@ -83,6 +83,14 @@ This file is renamed to the version at its release.
   hostname key; without a backup nobody can then look up the names that were sent
   with it (docs/install.md, "End metadata-only mode"). When the key is not found and
   no settings name another file, the command stops and says so; `--key-lost` goes on.
+- The new command `privacy status` shows how a collector is set up for metadata-only
+  mode, by key ids and never a key. It ends with exit code 1 when nothing would be
+  collected, and when that cannot be told because `MEISCOPE_PRIVACY_MODE` is not
+  visible to it. The new command `privacy export` writes the hostname key for your
+  other collectors, to a new file or to standard output for a pipe. It refuses a
+  terminal, a file and a socket as standard output, but behind a pipe it cannot see
+  where the key ends up (docs/install.md). It needs a collector that is set up for the
+  mode, which this version does not offer.
 - Observations that wait in the local buffer from another privacy mode or with
   another hostname key are dropped by the next `adapter run`, which counts them in
   the log and reads every source again from the beginning. Before, the command

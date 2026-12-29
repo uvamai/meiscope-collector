@@ -170,6 +170,40 @@ func TestJudgeUser(t *testing.T) {
 	}
 }
 
+// TestPrivate: a file as CreatePrivate asks for it, and what a directory or a file
+// system can make of it.
+func TestPrivate(t *testing.T) {
+	for user, want := range map[string]int{personSID: 3, systemSID: 2, administratorsSID: 2} {
+		if got := len(wantedPrivate(user)); got != want {
+			t.Errorf("%s: %d entries, want %d", user, got, want)
+		}
+	}
+	for name, c := range map[string]struct {
+		user   string
+		change func(*object)
+		want   string // empty: accepted
+	}{
+		"as it is":            {personSID, func(*object) {}, ""},
+		"made by the system":  {systemSID, func(*object) {}, ""},
+		"of administrators":   {personSID, func(o *object) { o.owner = administratorsSID }, ""},
+		"of somebody else":    {personSID, func(o *object) { o.owner = personSID + "7" }, "owner is"},
+		"users read":          {personSID, func(o *object) { o.list = append(o.list, entry{mask: readExecute, sid: usersSID}) }, usersSID},
+		"the service reads":   {personSID, func(o *object) { o.list = append(o.list, entry{mask: readExecute, sid: ServiceSID}) }, ServiceSID},
+		"inherits":            {personSID, func(o *object) { o.protected = false }, "from the directory above"},
+		"not all of the list": {personSID, func(o *object) { o.list = o.list[:2] }, "2 entries, not 3"},
+		"no list, as on FAT":  {personSID, func(o *object) { o.hasList, o.list = false, nil }, "no access list"},
+		"a directory":         {personSID, func(o *object) { o.dir = true }, "a directory"},
+		"a link":              {personSID, func(o *object) { o.reparse = true }, "a link"},
+	} {
+		o := object{disk: true, links: 1, owner: c.user, hasList: true, protected: true, list: wantedPrivate(c.user)}
+		c.change(&o)
+		err := o.private(c.user)
+		if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // TestKindOf: whose directory it is, tried in this order.
 func TestKindOf(t *testing.T) {
 	const other = personSID + "7"
