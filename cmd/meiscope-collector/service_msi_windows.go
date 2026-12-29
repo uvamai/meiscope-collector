@@ -164,7 +164,7 @@ func prepareService(stdout io.Writer) error {
 	}
 	m, err := mgr.Connect()
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		return fmt.Errorf("%w. Run the command %s", err, advice.Elevate("windows"))
+		return notElevated(err)
 	}
 	if err != nil {
 		return fmt.Errorf("the service manager of Windows: %w", err)
@@ -243,12 +243,16 @@ func prepareFolders(dir string) error {
 	return errors.Join(err, f.Close())
 }
 
-// checkLogs looks for a file that the service could not write its log to, with
-// which it does not start.
+// checkLogs looks for a file the service cannot write its log to, or that
+// others may read or change. The message names which of the two it is.
 func checkLogs(root *os.Root) error {
 	for _, name := range []string{logFile, crashLogFile} {
 		if err := winsec.ServiceCanWrite(root, name); err != nil {
-			return fmt.Errorf("the file %s is not as the service needs it: %w. When the service cannot write to it, it does not start. It was not changed. Close the program that has it open, or move it away as an administrator; the service makes a new one. Then run this again", filepath.Join(root.Name(), name), err)
+			path := filepath.Join(root.Name(), name)
+			if errors.Is(err, winsec.ErrRefused) {
+				return fmt.Errorf("the file %s is not as the service needs it: others may read or change it (%w). It was not changed. Fix the rights, or move the file away as an administrator; the service makes a new one. Then run this again", path, err)
+			}
+			return fmt.Errorf("the file %s is not as the service needs it: %w. When the service cannot write to it, it does not start. It was not changed. Close the program that has it open, or move it away as an administrator; the service makes a new one. Then run this again", path, err)
 		}
 	}
 	return nil
