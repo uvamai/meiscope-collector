@@ -56,7 +56,7 @@ func serviceCmd(args []string, stdout, stderr io.Writer, process func(string) st
 	case "prepare":
 		err = prepareService(stdout)
 	case "remove-state":
-		err = removeStateCmd(stderr, process, args[1:])
+		err = removeStateCmd(stdout, stderr, process, args[1:])
 	default:
 		fmt.Fprint(stderr, usage+serviceUsage)
 		return 2
@@ -278,7 +278,7 @@ func notOurs(err error) error {
 // What cannot be removed is named and the removal goes on. args are the
 // KEY=value pairs the installer puts after the command (DELETESTATE=1,
 // DISABLEROLLBACK=1); the process environment is checked before them.
-func removeStateCmd(stderr io.Writer, getenv func(string) string, args []string) error {
+func removeStateCmd(stdout, stderr io.Writer, getenv func(string) string, args []string) error {
 	passed := map[string]string{}
 	for _, a := range args {
 		if k, v, ok := strings.Cut(a, "="); ok {
@@ -306,6 +306,9 @@ func removeStateCmd(stderr io.Writer, getenv func(string) string, args []string)
 	winsec.RemoveRoot(root, settings.File, report)
 	if deleteState {
 		winsec.RemoveRoot(root, filepath.Base(identity.DefaultDir()), report)
+		// If Windows rolls the removal back, the service comes back without its
+		// identity: say that a new enrolment is needed.
+		fmt.Fprintln(stdout, "the state was removed; if the removal is rolled back, the collector needs a new enrolment")
 	}
 	winsec.RemoveRootSelf(root, report)
 	return nil
