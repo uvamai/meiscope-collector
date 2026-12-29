@@ -354,6 +354,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 
 	mode := inMode(policy)
 	var sm submitMode = mode
+	var dm *dataMode
 	var sub *submit.Client
 	var buf *buffer.Buffer
 	var store *identity.Store // the identity the core client presents; nil: none
@@ -373,7 +374,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			coreHC = hc
 			log.Warn(unenrolledWarning, "state_directory", stateDir(getenv), "trusts", "the system roots and MEISCOPE_CA_BUNDLE")
 		}
-		dm := newDataMode(mode, deps.clk, log, true, stopFilePath(getenv))
+		dm = newDataMode(mode, deps.clk, log, true, stopFilePath(getenv))
 		dm.loadStop()
 		sm = dm
 		sub, err = submit.New(cfg.CoreURL, coreHC, dm, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log),
@@ -406,6 +407,9 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			}); err != nil {
 				return err
 			}
+			// Only with a buffer are observations kept while the core is being
+			// checked: the 72-hours message is true only here.
+			dm.bufferOpen = true
 			defer func() { _ = buf.Close() }()
 		} else {
 			log.Warn("MEISCOPE_BUFFER_DIR is not set: observations are not buffered while the core is unreachable")

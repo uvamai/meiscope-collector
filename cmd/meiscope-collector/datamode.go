@@ -60,14 +60,20 @@ const (
 	modeCheckedMessage       = "Meiscope is being checked. The collector goes on working and keeps its results on this server for up to 72 hours. You do not need to do anything."
 	modeServerTooOldMessage  = "This Meiscope server is too old to report its data mode. Nothing is sent. Update the Meiscope server first."
 	modeHashesRefusedMessage = "The core refused correctly hashed names. Do not turn hashing off. Contact Meiscope."
+
+	// modeCheckedNoBufferMessage is the "being checked" text where no buffer is
+	// open: the observations of this run are not kept, and the collector offers
+	// them again on its next cycle.
+	modeCheckedNoBufferMessage = "Meiscope is being checked. The collector goes on working. The results of this run are not kept; the collector offers them again on its next cycle."
 )
 
 // The refusal errors of the gate. The zero Policy is refused by its own Check,
 // so these are only for the core's answer.
 var (
-	errModeMetadataOnly = plain(modeMetadataOnlyMessage)
-	errModeChecked      = plain(modeCheckedMessage)
-	errServerTooOld     = plain(modeServerTooOldMessage)
+	errModeMetadataOnly     = plain(modeMetadataOnlyMessage)
+	errModeChecked          = plain(modeCheckedMessage)
+	errModeCheckedNoBuffer  = plain(modeCheckedNoBufferMessage)
+	errServerTooOld         = plain(modeServerTooOldMessage)
 	// errModeNotRead is the refusal before the core has answered with the
 	// header at all.
 	errModeNotRead = plain("nothing is sent: the core has not said which data mode it is in")
@@ -110,6 +116,11 @@ type dataMode struct {
 	// stopPath is the privacy-stop.json of this collector; empty in tests that
 	// do not write it.
 	stopPath string
+
+	// bufferOpen reports whether observations are kept in a buffer while the
+	// core is being checked: only then is the 72-hours message true. It is set
+	// once, before the first cycle, and only read afterwards.
+	bufferOpen bool
 
 	mu             sync.Mutex
 	state          coreModeState
@@ -224,7 +235,11 @@ func (d *dataMode) logState(s coreModeState, hashing bool) {
 		}
 	case coreModeUnknown:
 		if !hashing {
-			d.log.Warn(modeCheckedMessage)
+			if d.bufferOpen {
+				d.log.Warn(modeCheckedMessage)
+			} else {
+				d.log.Warn(modeCheckedNoBufferMessage)
+			}
 		}
 	case coreModeServerTooOld:
 		d.log.Error(modeServerTooOldMessage)
@@ -264,7 +279,10 @@ func (d *dataMode) sendRefusal() error {
 		if hashing {
 			return nil
 		}
-		return errModeChecked
+		if d.bufferOpen {
+			return errModeChecked
+		}
+		return errModeCheckedNoBuffer
 	case coreModeServerTooOld:
 		return errServerTooOld
 	default:

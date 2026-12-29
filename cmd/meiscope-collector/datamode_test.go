@@ -128,16 +128,19 @@ func TestDataModeCollectingStopsAndResumes(t *testing.T) {
 // text, once.
 func TestDataModeLogsTheMessages(t *testing.T) {
 	for name, c := range map[string]struct {
-		p    privacy.Policy
-		note submit.DataModeAnswer
-		text string
+		p          privacy.Policy
+		note       submit.DataModeAnswer
+		text       string
+		bufferOpen bool
 	}{
-		"metadata_only":  {privacy.Full(), submit.DataModeAnswer{Status: 200, Value: "metadata_only", Present: true}, modeMetadataOnlyMessage},
-		"unknown":        {privacy.Full(), submit.DataModeAnswer{Status: 200, Value: "unknown", Present: true}, modeCheckedMessage},
-		"server_too_old": {privacy.Full(), submit.DataModeAnswer{Status: 200, Present: false}, modeServerTooOldMessage},
+		"metadata_only":    {privacy.Full(), submit.DataModeAnswer{Status: 200, Value: "metadata_only", Present: true}, modeMetadataOnlyMessage, false},
+		"unknown":          {privacy.Full(), submit.DataModeAnswer{Status: 200, Value: "unknown", Present: true}, modeCheckedNoBufferMessage, false},
+		"unknown buffered": {privacy.Full(), submit.DataModeAnswer{Status: 200, Value: "unknown", Present: true}, modeCheckedMessage, true},
+		"server_too_old":   {privacy.Full(), submit.DataModeAnswer{Status: 200, Present: false}, modeServerTooOldMessage, false},
 	} {
 		var buf bytes.Buffer
 		d := dmFor(c.p, &buf)
+		d.bufferOpen = c.bufferOpen
 		d.note(submit.DataModeAnswer{Status: 200, Value: "full", Present: true})
 		buf.Reset()
 		d.note(c.note)
@@ -151,7 +154,7 @@ func TestDataModeLogsTheMessages(t *testing.T) {
 	d := dmFor(hashingPolicy(t), &buf)
 	d.note(submit.DataModeAnswer{Status: 200, Value: "metadata_only", Present: true})
 	d.note(submit.DataModeAnswer{Status: 200, Value: "unknown", Present: true})
-	if s := buf.String(); strings.Contains(s, modeMetadataOnlyMessage) || strings.Contains(s, modeCheckedMessage) {
+	if s := buf.String(); strings.Contains(s, modeMetadataOnlyMessage) || strings.Contains(s, modeCheckedMessage) || strings.Contains(s, modeCheckedNoBufferMessage) {
 		t.Errorf("a hashing collector logs the clear-mode texts:\n%s", s)
 	}
 }
