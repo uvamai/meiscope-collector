@@ -92,8 +92,9 @@ func TestEnrolledInternalDenyUnreadable(t *testing.T) {
 		t.Fatalf("not renewed: %v, %+v", err, rt.renewer.Status())
 	}
 
-	// The log says the deny line is the problem and names the bad entry.
-	if n := log.count(t, "ERROR", blockedByDenyMessage); n != 1 {
+	// The log says the deny line is the problem and names the bad entry. CT is
+	// off in this fixture, so the message does not say that CT is polled.
+	if n := log.count(t, "ERROR", blockedByDenyNoCTMessage); n != 1 {
 		t.Fatalf("the deny line was reported %d times, want once", n)
 	}
 	if !strings.Contains(log.String(), "entry 2") {
@@ -213,5 +214,102 @@ func TestInternalDenyWiredThroughTheEnrolledPath(t *testing.T) {
 	settle(t, rt.sched)
 	if conns.Load() != 0 {
 		t.Fatalf("%d connections to a denied target", conns.Load())
+	}
+}
+
+// TestBlockedWithAnOrderLockModeAndDeny: when the service cannot take its lock
+// because it already holds a later one, /status names the lock first, whatever
+// the mode and the deny line say too.
+func TestBlockedWithAnOrderLockModeAndDeny(t *testing.T) {
+	clk := clock.NewManual(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	f.env[envPrivacyMode] = modeMetadataOnly
+	f.env[envInternalDeny] = "10.0.0.0/8,not-an-address"
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.loadMode(context.Background()) { // the mode is read and fails too
+		t.Fatal("the mode was loaded in metadata-only mode without its key")
+	}
+	d, err := statedir.Open(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	later, err := d.Lock(context.Background(), statedir.IdentityLock, statedir.Exclusive, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = later.Unlock() }()
+	runUntilTheEnd(t, rt)
+	waitSleepers(t, clk, 2) // the renewer and the wait for the lock
+	if st := rt.status(); st.Blocked != blockedByLock {
+		t.Fatalf("blocked %q, want %q", st.Blocked, blockedByLock)
+	}
+	if rt.hasMode() {
+		t.Fatal("the service took the lock in the wrong order")
+	}
+}
+
+// TestDenyLineBlocksOnlyTheProbe: with a deny line set, the schedule probes
+// nothing, but CT polling and scope fetching go on.
+func TestDenyLineBlocksOnlyTheProbe(t *testing.T) {
+	clk := clock.NewManual(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	cs, _ := fakeCTServices(t)
+	f.env[envCTInterval] = "1h"
+	f.env["MEISCOPE_CT_CERTSPOTTER_URL"], f.env["MEISCOPE_CT_CRTSH_FALLBACK"] = cs.URL, "false"
+	f.env[envInternalDeny] = "10.0.0.0/8,not-an-address"
+	f.core.Submit.SetDomains("owned.example")
+	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runUntilTheEnd(t, rt)
+	waitSleepers(t, clk, 3) // the renewer, the scopes and CT
+	if st := rt.status(); st.Blocked != blockedByDeny {
+		t.Fatalf("blocked %q, want %q", st.Blocked, blockedByDeny)
+	}
+	if signed, err := rt.sched.source(); err != nil || len(signed) != 0 {
+		t.Fatalf("schedule offers %d scopes, %v: probing must be blocked", len(signed), err)
+	}
+	if n := f.core.Requests(submit.OwnedDomainsPath); n == 0 {
+		t.Fatal("CT polling stopped with the deny line")
+	}
+	if n := f.core.Requests(submit.ScopesPath); n == 0 {
+		t.Fatal("scope fetch stopped with the deny line")
+	}
+	if st := rt.status(); !st.CT.Enabled {
+		t.Fatalf("CT status %+v, want CT polling enabled", st.CT)
+	}
+	if !strings.Contains(blockedByDenyMessage, "CT") || !strings.Contains(blockedByDenyMessage, "still polled") {
+		t.Fatalf("the message about the deny line does not say that CT polling continues: %s", blockedByDenyMessage)
+	}
+}
+
+// TestDenyLineMessageWithoutCT: with MEISCOPE_CT_INTERVAL=off the message about
+// an unreadable deny line does not say that CT is still polled.
+func TestDenyLineMessageWithoutCT(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	f.env[envCTInterval] = "off"
+	f.env[envInternalDeny] = "10.0.0.0/8,not-an-address"
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatalf("an unreadable deny line ended the service: %v", err)
+	}
+	if rt.ctPoll != nil {
+		t.Fatal("CT polling is on")
+	}
+	if n := log.count(t, "ERROR", blockedByDenyNoCTMessage); n != 1 {
+		t.Fatalf("the deny line was reported %d times with the no-CT text, want once", n)
+	}
+	if strings.Contains(blockedByDenyNoCTMessage, "CT") {
+		t.Fatalf("the no-CT message still mentions CT: %s", blockedByDenyNoCTMessage)
 	}
 }

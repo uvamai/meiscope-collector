@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"io"
 	stdlog "log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -172,7 +174,7 @@ func TestCTSignsInAtTheProxy(t *testing.T) {
 			if err != nil {
 				log.WriteString(err.Error())
 			}
-			if !strings.Contains(log.String(), "Forbidden") || strings.Contains(log.String(), password) {
+			if !strings.Contains(log.String(), "403") || strings.Contains(log.String(), password) {
 				t.Fatalf("a refused tunnel: %s", log.String())
 			}
 			if got := p.hosts(); !slices.Equal(got, []string{"CONNECT certspotter.invalid:443"}) {
@@ -253,6 +255,99 @@ func TestCTChecksTheCertificateOfTheService(t *testing.T) {
 		text := fmt.Sprint(log.String(), err)
 		if asked.Load() != 0 || !strings.Contains(text, "certificate") {
 			t.Errorf("%s: asked %d times: %s", name, asked.Load(), text)
+		}
+	}
+}
+
+// newEchoProxy answers every CONNECT with 407 and repeats the sign-in it got
+// in the reason phrase of the status line.
+func newEchoProxy(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				auth := ""
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if line == "\r\n" {
+						break
+					}
+					if strings.HasPrefix(strings.ToLower(line), "proxy-authorization:") {
+						auth = strings.TrimSpace(line[len("Proxy-Authorization:"):])
+					}
+				}
+				_, _ = fmt.Fprintf(c, "HTTP/1.1 407 no: Proxy-Authorization: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", auth)
+			}(c)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// TestCTProxyEchoIsNotShown: a proxy that repeats the sign-in in its status
+// line never gets the sign-in into a CT command's log or error.
+func TestCTProxyEchoIsNotShown(t *testing.T) {
+	const password = "synthetic-echo-password"
+	echo := base64.StdEncoding.EncodeToString([]byte("collector:" + password))
+	for name, poll := range ctCommands {
+		t.Run(name, func(t *testing.T) {
+			proxy := newEchoProxy(t)
+			var log bytes.Buffer
+			err := poll(t, map[string]string{
+				"MEISCOPE_PROXY_URL": proxy, "MEISCOPE_PROXY_CREDENTIAL": "proxy",
+				"MEISCOPE_CT_CERTSPOTTER_URL": "https://certspotter.invalid",
+				"MEISCOPE_CT_CRTSH_URL":       "https://crtsh.invalid",
+				"MEISCOPE_CT_CRTSH_FALLBACK":  "false",
+			}, func(func(string) string) (credential.Source, error) {
+				return staticCreds{"proxy": "collector:" + password}, nil
+			}, &log)
+			text := log.String()
+			if err != nil {
+				text += err.Error()
+			}
+			if strings.Contains(text, echo) || strings.Contains(text, password) {
+				t.Fatalf("the echoed sign-in is in the log or error: %s", text)
+			}
+			if !strings.Contains(text, "407") {
+				t.Fatalf("the status number is missing: %s", text)
+			}
+		})
+	}
+}
+
+// TestEveryClientIsRedacted pins the five places in this package where an
+// outbound client wraps its transport in egress.Redacted, so that a proxy that
+// echoes the sign-in can never leak it. Removing one of these wraps lets a
+// proxy credential into a log or error.
+func TestEveryClientIsRedacted(t *testing.T) {
+	for _, c := range []struct {
+		file string
+		n    int
+	}{
+		{"adapter.go", 1},  // adapter run
+		{"ct.go", 1},       // CT transport (ct-poll, ct-baseline, the service's CT)
+		{"enrolled.go", 2}, // the core client of a standalone command and of the service
+		{"enrol.go", 1},    // enrolment
+	} {
+		b, err := os.ReadFile(c.file) //nolint:gosec // a file of this package
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bytes.Count(b, []byte("egress.Redacted(")); got != c.n {
+			t.Errorf("%s has %d egress.Redacted( calls, want %d", c.file, got, c.n)
 		}
 	}
 }

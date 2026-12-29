@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,6 +69,10 @@ type fakeAzure struct {
 	imdsCalls  int
 	override   map[string]func(r *http.Request) *http.Response
 	throttle   map[string]int // path -> number of 429 answers still to give
+
+	imdsOnce sync.Once
+	imdsTr   *http.Transport
+	imdsSrv  *httptest.Server
 }
 
 func newFake(t *testing.T, dir string) *fakeAzure {
@@ -96,6 +102,37 @@ func audience(host string) string {
 		return "https://vault.azure.net/.default"
 	}
 	return ""
+}
+
+// Direct gives directClient a real *http.Transport that answers the metadata
+// service (169.254.169.254) from this fake, so that a managed-identity request
+// is exercised end to end without a proxy.
+func (f *fakeAzure) Direct() *http.Transport {
+	f.imdsOnce.Do(func() {
+		f.imdsSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Header.Get("Metadata") != "true" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"invalid_request"}`)
+				return
+			}
+			f.mu.Lock()
+			f.imdsCalls++
+			f.mu.Unlock()
+			tok := tokens[r.URL.Query().Get("resource")+"/.default"]
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":"86399","token_type":"Bearer"}`, tok)
+		}))
+		f.t.Cleanup(f.imdsSrv.Close)
+		f.imdsTr = &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr != "169.254.169.254:80" {
+					return nil, fmt.Errorf("unexpected dial %s", addr)
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(f.imdsSrv.URL, "http://"))
+			},
+		}
+	})
+	return f.imdsTr
 }
 
 func (f *fakeAzure) RoundTrip(r *http.Request) (*http.Response, error) {

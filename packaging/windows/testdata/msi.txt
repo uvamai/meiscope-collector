@@ -1,0 +1,176 @@
+[ActionText] Action | Description | Template
+CheckSettings | Checking the settings and the folders of a collector that was here before. If they are refused, nothing is changed; the event log, source MeiscopeCollector, says why. | 
+PrepareService | Making the folders of the collector and restricting its service. If this fails, everything is taken back; the event log, source MeiscopeCollector, has the reason. | 
+StartCollector | Starting the service MeiscopeCollector. If it does not start, the installation stays and the event log, source MeiscopeCollector, says so. The way back to an older version: remove this one without DELETESTATE=1, then install the older MSI. State, logs and settings stay. | 
+
+[AdminExecuteSequence] Action | Condition | Sequence
+CostFinalize |  | 1000
+CostInitialize |  | 800
+FileCost |  | 900
+InstallAdminPackage |  | 3900
+InstallFiles |  | 4000
+InstallFinalize |  | 6600
+InstallInitialize |  | 1500
+InstallValidate |  | 1400
+
+[AdminUISequence] Action | Condition | Sequence
+CostFinalize |  | 1000
+CostInitialize |  | 800
+ExecuteAction |  | 1300
+FileCost |  | 900
+
+[AdvtExecuteSequence] Action | Condition | Sequence
+CostFinalize |  | 1000
+CostInitialize |  | 800
+InstallFinalize |  | 6600
+InstallInitialize |  | 1500
+InstallValidate |  | 1400
+PublishFeatures |  | 6300
+PublishProduct |  | 6400
+
+[AppSearch] Property | Signature_
+ROLLBACKPOLICY | RollbackPolicy
+ROLLBACKUSERPOLICY | RollbackUserPolicy
+WINDOWSBUILDNUMBER | WindowsBuildNumber
+
+[Binary] Name
+CollectorExe
+
+[Component] Component | ComponentId | Directory_ | Attributes | Condition | KeyPath
+CABundleComponent | {E3F4A5B6-C7D8-4E9F-0A1B-2C3D4E5F6A1B} | ProgramFolder | 256 |  | CABundleFile
+EventSourceComponent | {F4A5B6C7-D8E9-4F0A-1B2C-3D4E5F6A1B2C} | ProgramFolder | 260 |  | reg5nkbtnqxiwDreCq3XV9z1WuBTts
+LicenceComponent | {D2E3F4A5-B6C7-4D8E-9F0A-1B2C3D4E5F6A} | ProgramFolder | 256 |  | LicenceFile
+ProgramComponent | {C1D2E3F4-A5B6-4C7D-8E9F-0A1B2C3D4E5F} | ProgramFolder | 256 |  | ExeFile
+
+[CustomAction] Action | Type | Source | Target | ExtendedType
+CheckSettings | 3074 | CollectorExe | service check | 
+PrepareService | 3090 | ExeFile | service prepare from-installer | 
+RefuseWithoutRollback | 19 |  | Nothing was changed. Rollback of Windows Installer is switched off, so a removal that deletes the state (DELETESTATE=1) could not be undone. Remove the collector without DELETESTATE=1: its state, logs and settings stay then. | 
+RemoveState | 3650 | CollectorExe | service remove-state DELETESTATE=[DELETESTATE] DISABLEROLLBACK=[DISABLEROLLBACK] | 
+StartCollector | 3154 | ExeFile | service start | 
+StateGoes | 51 | StateMessage | DELETESTATE=1: the state, the logs and the settings of the collector in [CommonAppDataFolder]Meiscope Collector are deleted at the end. The collector then needs a new enrolment, also when Windows takes this removal back after that. What could not be deleted is named in the event log, source MeiscopeCollector. | 
+StateStays | 51 | StateMessage | The state, the logs and the settings of the collector stay in [CommonAppDataFolder]Meiscope Collector. To delete them too, remove the collector with DELETESTATE=1. | 
+StopCollector | 3410 | ExeFile | service stop | 
+
+[Directory] Directory | Directory_Parent | DefaultDir
+ProgramFiles64Folder | TARGETDIR | PFiles64
+ProgramFolder | ProgramFiles64Folder | szxzyxyn|Meiscope Collector
+TARGETDIR |  | SourceDir
+
+[Feature] Feature | Feature_Parent | Title | Description | Display | Level | Directory_ | Attributes
+WixDefaultFeature |  |  |  | 0 | 1 |  | 0
+
+[FeatureComponents] Feature_ | Component_
+WixDefaultFeature | CABundleComponent
+WixDefaultFeature | EventSourceComponent
+WixDefaultFeature | LicenceComponent
+WixDefaultFeature | ProgramComponent
+
+[File] File | Component_ | FileName | Attributes | Sequence
+CABundleFile | CABundleComponent | xp2irypd.pem|meiscope-collector-ca.pem | 512 | 4
+ExeFile | ProgramComponent | 3ggo625u.exe|meiscope-collector.exe | 512 | 5
+LicenceFile | LicenceComponent | LICENSE | 512 | 1
+NoticeFile | LicenceComponent | NOTICE | 512 | 2
+ThirdPartyNoticesFile | LicenceComponent | u-zdb4ns|THIRD-PARTY-NOTICES | 512 | 3
+
+[InstallExecuteSequence] Action | Condition | Sequence
+AppSearch |  | 50
+CheckSettings | NOT Installed OR REINSTALL | 1899
+CostFinalize |  | 1000
+CostInitialize |  | 800
+CreateFolders |  | 3700
+DeleteServices | VersionNT | 2000
+FileCost |  | 900
+FindRelatedProducts |  | 25
+InstallExecute | NOT Installed | 6500
+InstallFiles |  | 4000
+InstallFinalize |  | 6600
+InstallInitialize |  | 1500
+InstallServices | VersionNT | 5800
+InstallValidate |  | 1400
+LaunchConditions |  | 100
+MigrateFeatureStates |  | 1200
+MsiConfigureServices | VersionNT>=600 | 5850
+PrepareService | NOT Installed OR REINSTALL | 5801
+ProcessComponents |  | 1600
+PublishFeatures |  | 6300
+PublishProduct |  | 6400
+RefuseWithoutRollback | REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND DELETESTATE="1" AND RollbackDisabled | 1401
+RegisterProduct |  | 6100
+RegisterUser |  | 6000
+RemoveExistingProducts |  | 6501
+RemoveFiles |  | 3500
+RemoveFolders |  | 3600
+RemoveRegistryValues |  | 2600
+RemoveState | REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND DELETESTATE="1" | 6599
+StartCollector | NOT Installed OR REINSTALL | 6503
+StartServices | VersionNT | 5900
+StateGoes | REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND DELETESTATE="1" | 1403
+StateStays | REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND DELETESTATE<>"1" | 1402
+StopCollector | NOT Installed OR REINSTALL | 6502
+StopServices | VersionNT | 1900
+UnpublishFeatures |  | 1800
+ValidateProductID |  | 700
+WriteRegistryValues |  | 5000
+
+[InstallUISequence] Action | Condition | Sequence
+AppSearch |  | 50
+CostFinalize |  | 1000
+CostInitialize |  | 800
+ExecuteAction |  | 1300
+FileCost |  | 900
+FindRelatedProducts |  | 25
+LaunchConditions |  | 100
+MigrateFeatureStates |  | 1200
+ValidateProductID |  | 700
+
+[LaunchCondition] Condition | Description
+Installed OR NOT INSTALLFOLDER | The Meiscope collector installs only into C:\Program Files\Meiscope Collector\. Install it without INSTALLFOLDER.
+Installed OR WINDOWSBUILDNUMBER >= 20348 | This version of Windows cannot run the collector. Install it on a newer server in the same network: from there it reads the certificates of this machine over the network.
+NOT (REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND DELETESTATE="1" AND (DISABLEROLLBACK OR (ROLLBACKPOLICY AND ROLLBACKPOLICY <> "#0") OR (ROLLBACKUSERPOLICY AND ROLLBACKUSERPOLICY <> "#0"))) | Nothing was changed. Rollback of Windows Installer is switched off, so a removal that deletes the state (DELETESTATE=1) could not be undone. Switch rollback on, or remove the collector without DELETESTATE=1: its state, logs and settings stay then.
+NOT WIX_DOWNGRADE_DETECTED | A newer version of the Meiscope collector is already installed. Remove it first, or install the newer MSI.
+
+[Media] DiskId | LastSequence | DiskPrompt | Cabinet | VolumeLabel | Source
+1 | 5 |  | #cab1.cab |  | 
+
+[MsiFileHash] not compared
+
+[MsiServiceConfig] MsiServiceConfig | Name | Event | ConfigType | Argument | Component_
+MeiscopeCollector.DS | MeiscopeCollector | 5 | 3 | 1 | ProgramComponent
+
+[Property] Property | Value
+ALLUSERS | 1
+Manufacturer | UVAMAI
+ProductCode | (of this build)
+ProductLanguage | 1033
+ProductName | Meiscope Collector
+ProductVersion | (of this build)
+REINSTALLMODE | amus
+SecureCustomProperties | DELETESTATE;INSTALLFOLDER;ROLLBACKPOLICY;ROLLBACKUSERPOLICY;WINDOWSBUILDNUMBER;WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED
+UpgradeCode | {B7E4D2A1-5C3F-4A9E-8D6B-2F1A3C4E5B6D}
+
+[RegLocator] Signature_ | Root | Key | Name | Type
+RollbackPolicy | 2 | SOFTWARE\Policies\Microsoft\Windows\Installer | DisableRollback | 18
+RollbackUserPolicy | 1 | SOFTWARE\Policies\Microsoft\Windows\Installer | DisableRollback | 18
+WindowsBuildNumber | 2 | SOFTWARE\Microsoft\Windows NT\CurrentVersion | CurrentBuildNumber | 18
+
+[Registry] Registry | Root | Key | Name | Value | Component_
+reg5nkbtnqxiwDreCq3XV9z1WuBTts | 2 | SYSTEM\CurrentControlSet\Services\EventLog\Application\MeiscopeCollector | EventMessageFile | #%%SystemRoot%\System32\EventCreate.exe | EventSourceComponent
+reg8wWsVnOJFHBVsDRqLwpHsKEew4I | 2 | SYSTEM\CurrentControlSet\Services\EventLog\Application\MeiscopeCollector | TypesSupported | #7 | EventSourceComponent
+
+[ServiceControl] ServiceControl | Name | Event | Arguments | Wait | Component_
+ControlCollector | MeiscopeCollector | 162 |  | 1 | ProgramComponent
+
+[ServiceInstall] ServiceInstall | Name | DisplayName | ServiceType | StartType | ErrorControl | LoadOrderGroup | Dependencies | StartName | Password | Arguments | Component_ | Description
+CollectorService | MeiscopeCollector | Meiscope collector | 16 | 2 | 32769 |  |  | NT SERVICE\MeiscopeCollector |  | service run | ProgramComponent | The Meiscope collector: outbound-only TLS probe and adapter runner.
+
+[Signature] Signature | FileName | MinVersion | MaxVersion | MinSize | MaxSize | MinDate | MaxDate | Languages
+
+
+[Upgrade] UpgradeCode | Language | Attributes | Remove | ActionProperty
+{B7E4D2A1-5C3F-4A9E-8D6B-2F1A3C4E5B6D} | 1033 | 2 |  | WIX_DOWNGRADE_DETECTED
+{B7E4D2A1-5C3F-4A9E-8D6B-2F1A3C4E5B6D} | 1033 | 513 |  | WIX_UPGRADE_DETECTED
+
+[_Validation] not compared
+
+[platform and language] x64;1033

@@ -16,6 +16,12 @@ import (
 // change.
 var ErrRefused = errors.New("refused")
 
+// ErrServiceCannotWrite is the error for a file the service needs to write but
+// cannot: its own rights are too few, or an entry forbids it something that
+// counts for every group it is in. It is not an ErrRefused: the file is safe,
+// only the service cannot write it.
+var ErrServiceCannotWrite = errors.New("the service cannot write to it")
+
 // ErrPlace is an ErrRefused for a file that is in a place where its rights say
 // nothing or that is a link: not on a drive of this machine, for example.
 var ErrPlace = fmt.Errorf("%w", ErrRefused)
@@ -287,13 +293,13 @@ func (o object) serviceCanWrite(service string) error {
 		switch {
 		case e.flags&inheritOnly != 0:
 		case e.kind == denyEntry && !strings.HasPrefix(e.sid, personPrefix):
-			return refuse("its access list forbids %s the rights %#x, which can count for the service", e.sid, e.mask)
+			return fmt.Errorf("%w: its access list forbids %s the rights %#x, which can count for the service", ErrServiceCannotWrite, e.sid, e.mask)
 		case e.kind == allowEntry && e.sid == service:
 			may |= e.mask
 		}
 	}
 	if may&modify != modify {
-		return refuse("its access list gives the service the rights %#x, and it needs %#x", may, uint32(modify))
+		return fmt.Errorf("%w: its access list gives the service the rights %#x, and it needs %#x", ErrServiceCannotWrite, may, uint32(modify))
 	}
 	return nil
 }

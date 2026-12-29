@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -168,7 +170,7 @@ func enrolledCoreClient(held bool, getenv func(string) string, coreURL string, b
 			return nil, nil, err
 		}
 	}
-	return egress.Client(store.Transport(base), timeout), store, nil
+	return egress.Client(egress.Redacted(base, store.Transport(base)), timeout), store, nil
 }
 
 // renewedSince answers the core's 401 in adapter run --every and ct-poll
@@ -254,15 +256,24 @@ type enrolledRuntime struct {
 
 	readMode func(context.Context) (privacy.Policy, error) // see loadMode
 
-	dm *dataMode // reads the core's answer about its data mode; the gate of sub
+	dm *dataMode // reads the core's answer about its data mode; the gate of submissions
 
-	mu           sync.Mutex
-	mode         *statedir.Lock // nothing is scanned or polled without it (waitForMode)
-	policy       privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
-	policyErr    error          // why there is none
-	denyErr      error          // why the internal deny line cannot be read: every scan is refused
-	allowErr     error          // why the internal allow line cannot be read: no private address is scanned
-	allowMissing bool           // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
+	mu        sync.Mutex
+	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
+	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
+	policyErr error          // why there is none
+	// The mode that loadMode accepted at the start, and why it did not. The
+	// one-minute re-check of the credential file (checkCredentialFile) may take
+	// the mode away and may give back only this one; a service that started
+	// blocked (startErr != nil) stays blocked until it is restarted.
+	startPolicy privacy.Policy
+	startErr    error
+	// rechecking is set while the re-check has blocked the service, so that it
+	// looks again every minute until both files are right again.
+	rechecking   bool
+	denyErr      error // why the internal deny line cannot be read: every scan is refused
+	allowErr     error // why the internal allow line cannot be read: no private address is scanned
+	allowMissing bool  // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
 	expired      bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
@@ -273,6 +284,16 @@ type enrolledRuntime struct {
 	ctStop     context.CancelFunc // cancels the CT poll in progress; nil when none
 	ctLast     time.Time
 	ctErr      error
+
+	credPaths   []credential.FileSource
+	credStates  []credFileState
+	credAtStart []credFileState // the files as watchCredentialFile first saw them
+	credChecked time.Time
+	// keySeen is set when the re-check found a hostname key without a mark
+	// (errSetupNotFinished): the block stays until the service is restarted.
+	keySeen bool
+	// modeLoaded is set by loadMode, once, before which no re-check may run.
+	modeLoaded bool
 }
 
 // newEnrolledRuntime loads the identity in the state directory and checks
@@ -319,9 +340,9 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	// answer on it (scope fetch, submission, owned domains, renewal) is
 	// watched for a core that refuses this collector (noteCoreAnswer).
 	var rt *enrolledRuntime // set below, before the first request
-	hc := egress.Client(&answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
+	hc := egress.Client(egress.Redacted(base, &answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
 		rt.noteCoreAnswer(ctx, gen, status)
-	}}, time.Minute)
+	}}), time.Minute)
 	// Until the mode is read nothing is sent; renewal, scopes and owned domains
 	// do not pass the gate. The gate also reads the core's answer about its own
 	// data mode and gates sending on it.
@@ -376,7 +397,11 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		// on.
 		rt.denyErr = err
 		deny = nil
-		rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
+		if ctEvery == 0 {
+			rt.log.ErrorContext(context.Background(), blockedByDenyNoCTMessage, "error", err)
+		} else {
+			rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
+		}
 	}
 	allow, allowErr := loadInternalAllow(getenv)
 	var allowUnreadable bool
@@ -438,6 +463,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 			return pollOnce(ctx, poller, st, ctCfg.StateFile, dm, sub, "", io.Discard, log)
 		}
 	}
+	rt.watchCredentialFile(getenv)
 	return rt, nil
 }
 
@@ -656,8 +682,147 @@ func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 	return err
 }
 
+// credentialCheckEvery is how often the service looks whether the credential
+// file changed or became unreadable.
+const credentialCheckEvery = time.Minute
+
+// credentialCheckSlack is the room the service gives the serve tick before it
+// skips a check. The serve tick and credentialCheckEvery are both a minute; a
+// tick that comes a little early must not push the check to the next minute.
+const credentialCheckSlack = time.Second
+
+// fileChangedMessage is logged once for a change of the credential file.
+// It holds no path and no content.
+const fileChangedMessage = "the credential file changed or cannot be read; the privacy mode and its key are checked again"
+
+// credFileState is what the service remembers of one credential file: its
+// bytes when it can be read, that it is not there, or that it cannot be read.
+type credFileState struct {
+	kind byte // 0 absent, 1 readable, 2 unreadable
+	sum  [sha256.Size]byte
+}
+
+func readCredFileState(src credential.FileSource) credFileState {
+	b, err := src.Raw()
+	switch {
+	case err == nil:
+		return credFileState{kind: 1, sum: sha256.Sum256(b)}
+	case errors.Is(err, fs.ErrNotExist):
+		return credFileState{}
+	default:
+		return credFileState{kind: 2}
+	}
+}
+
+// watchCredentialFile reads the credential files at the start: the one the
+// settings name, and the one in the state directory when the settings name
+// another.
+func (rt *enrolledRuntime) watchCredentialFile(getenv func(string) string) {
+	src, elsewhere, err := credentialFiles(getenv)
+	if err != nil {
+		return
+	}
+	places := []credential.FileSource{src}
+	if elsewhere {
+		places = append(places, defaultFiles(getenv))
+	}
+	rt.credPaths = places
+	rt.credStates = make([]credFileState, len(places))
+	for i, place := range places {
+		rt.credStates[i] = readCredFileState(place)
+	}
+	rt.credAtStart = slices.Clone(rt.credStates)
+	rt.credChecked = rt.clk.Now()
+}
+
+// checkCredentialFile re-reads the credential files once a minute. On a
+// change of the bytes or when a file becomes unreadable it logs one line and
+// runs the key checks again, which decide whether the service may go on. A
+// service that started blocked stays blocked: the re-check never lifts that.
+// While a re-check has blocked the service it looks again every minute, so
+// that it resumes once both files are right again.
+func (rt *enrolledRuntime) checkCredentialFile() {
+	if len(rt.credPaths) == 0 {
+		return
+	}
+	now := rt.clk.Now()
+	if now.Add(credentialCheckSlack).Before(rt.credChecked.Add(credentialCheckEvery)) {
+		return
+	}
+	rt.credChecked = now
+	changed := false
+	gone := false
+	for i, place := range rt.credPaths {
+		st := readCredFileState(place)
+		gone = gone || st.kind == 0 && rt.credAtStart[i].kind != 0
+		if st != rt.credStates[i] {
+			rt.credStates[i] = st
+			changed = true
+		}
+	}
+	rt.mu.Lock()
+	startErr, rechecking, modeLoaded, keySeen := rt.startErr, rt.rechecking, rt.modeLoaded, rt.keySeen
+	rt.mu.Unlock()
+	if startErr != nil || !modeLoaded {
+		// A service that starts blocked stays blocked until it is restarted, and
+		// one that has not loaded the mode yet does not re-check at all: a file
+		// that is gone, or a key seen meanwhile, never lifts the block.
+		return
+	}
+	if (!changed && !rechecking) || keySeen || (rechecking && gone) {
+		return
+	}
+	if rt.readMode == nil {
+		return
+	}
+	if changed {
+		rt.log.Warn(fileChangedMessage)
+	}
+	rt.recheckMode()
+}
+
+// errModeChanged is the error of a re-check that found a privacy mode other
+// than the one the service started with. A change of the mode needs a restart.
+var errModeChanged = plain("the privacy mode changed since the service started; restart the service to collect in the new mode")
+
+// recheckMode reads the mode again after a change of the credential file, or
+// once a minute while an earlier re-check has blocked the service. It may take
+// the mode away and may give back only the mode that loadMode accepted at the
+// start, never another.
+func (rt *enrolledRuntime) recheckMode() {
+	p, err := rt.readMode(context.Background())
+	rt.mu.Lock()
+	startPolicy := rt.startPolicy
+	wasBlocked := rt.policyErr != nil
+	rt.keySeen = errors.Is(err, errSetupNotFinished)
+	switch {
+	case err != nil:
+		rt.policy, rt.policyErr = privacy.Policy{}, err
+	case p.Epoch() != startPolicy.Epoch() || p.KeyID() != startPolicy.KeyID():
+		rt.policy, rt.policyErr = privacy.Policy{}, errModeChanged
+	default:
+		rt.policy, rt.policyErr = p, nil
+	}
+	rt.rechecking = rt.policyErr != nil
+	result, policyErr := rt.policy, rt.policyErr
+	rt.mu.Unlock()
+
+	// The mode of the log follows the mode in effect: nothing is shown by name
+	// while the service is blocked.
+	rt.shown.set(result)
+
+	// The stop is named with its reason, the resume without a path or a key.
+	switch {
+	case policyErr != nil && !wasBlocked:
+		rt.log.ErrorContext(context.Background(), recheckBlockedMessage, "error", policyErr)
+	case policyErr == nil && wasBlocked:
+		rt.log.InfoContext(context.Background(), modeResumedMessage)
+	}
+}
+
 // idle is called every idle interval by serve.
 func (rt *enrolledRuntime) idle() {
+	rt.checkCredentialFile()
 	if rt.isExpired() {
 		rt.log.Error("the collector certificate has expired: the collector no longer calls the core", "action", enrol.ErrExpired)
 	}
@@ -666,8 +831,9 @@ func (rt *enrolledRuntime) idle() {
 // enrolledStatus is the GET /status answer: enrolment state, never secrets.
 type enrolledStatus struct {
 	Enrolled bool `json:"enrolled"`
-	// Blocked is why nothing is scanned or polled: blockedByLock,
-	// blockedByMode, blockedByDeny, or empty.
+	// Blocked is why nothing is probed: blockedByLock and blockedByMode stop
+	// probing, CT polling and sending; blockedByDeny stops only probing (the
+	// certificate is renewed, scopes are fetched and CT is polled); or empty.
 	Blocked string `json:"blocked,omitempty"`
 	// InternalAllow is the state of the internal allow line: internalAllowOK,
 	// internalAllowMissing when the setting is not there, or
@@ -722,8 +888,13 @@ func statusOf(p privacy.Policy) privacyStatus {
 const blockedByDeny = "deny_line"
 
 // blockedByDenyMessage is logged when the internal deny line cannot be read:
-// the service keeps running, but every scan is refused until the line is fixed.
-const blockedByDenyMessage = "nothing is scanned: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
+// probing stops until the line is fixed; the certificate is still renewed,
+// scopes are still fetched and CT is still polled.
+const blockedByDenyMessage = "nothing is probed: the internal deny line is not valid; the certificate is still renewed, scopes are still fetched and CT is still polled; fix the line and restart the service"
+
+// blockedByDenyNoCTMessage is blockedByDenyMessage without the mention of CT,
+// logged when CT polling is off.
+const blockedByDenyNoCTMessage = "nothing is probed: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
 
 // allowUnreadableMessage is logged when the internal allow line cannot be read:
 // the service keeps running, but no private address is scanned until the line
@@ -820,7 +991,9 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	}
 	st.Privacy = statusOf(rt.policy)
 	st.Privacy.CoreMode = rt.dm.status()
-	st.CT = ctPollState{Enabled: rt.ctPoll != nil, LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}
+	// CT polling starts only once the mode is loaded (run), so a service that
+	// is blocked must not say that CT is enabled.
+	st.CT = ctPollState{Enabled: rt.ctPoll != nil && rt.policy.Valid(), LastPoll: rt.ctLast, LastError: rt.shown.text(rt.ctErr)}
 	if rt.ctPoll != nil {
 		st.CT.Interval = rt.ctEvery.String()
 	}

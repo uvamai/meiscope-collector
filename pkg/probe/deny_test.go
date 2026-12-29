@@ -49,16 +49,26 @@ func TestParseDeny(t *testing.T) {
 // and what is wrong, never the entry itself, so the content of a bad entry
 // never reaches a log, in either mode.
 func TestDenyErrorHidesTheEntry(t *testing.T) {
-	_, err := ParseDeny("10.0.0.0/8,zz-secret-host")
-	if err == nil {
-		t.Fatal("accepted a bad entry")
-	}
-	got := err.Error()
-	if strings.Contains(got, "zz-secret-host") || !strings.Contains(got, "entry 2") {
-		t.Fatalf("error %q names the entry itself, or not the entry number", got)
-	}
-	if noName := err.(*denyError).NoName(); noName != got {
-		t.Fatalf("NoName %q differs from Error %q", noName, got)
+	for name, c := range map[string]struct {
+		line, secret, want string
+	}{
+		"not an address or CIDR block": {"10.0.0.0/8,zz-secret-host", "zz-secret-host", "entry 2 is not an address or CIDR block"},
+		"not a CIDR block":             {"zz-secret-host/24", "zz-secret-host", "entry 1 is not a CIDR block"},
+		"an IPv6 zone":                 {"fe80::1%zz-secret-zone", "zz-secret-zone", "entry 1 has an IPv6 zone, which is not supported"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseDeny(c.line)
+			if err == nil {
+				t.Fatal("accepted a bad entry")
+			}
+			got := err.Error()
+			if strings.Contains(got, c.secret) || !strings.Contains(got, c.want) {
+				t.Fatalf("error %q names the entry itself, or not %q", got, c.want)
+			}
+			if noName := err.(*denyError).NoName(); noName != got {
+				t.Fatalf("NoName %q differs from Error %q", noName, got)
+			}
+		})
 	}
 }
 
@@ -335,9 +345,17 @@ func TestClassifyAddrReservedRangeEdges(t *testing.T) {
 			outside: []string{"198.17.255.255", "198.20.0.0"},
 		},
 		{
+			// 240.0.0.0, the first address after 224.0.0.0/4, is inside the
+			// class E block below, so the first address not covered by another
+			// refused block is 223.255.255.255 just before it.
+			name:    "224.0.0.0/4 IPv4 multicast",
+			inside:  []string{"224.0.0.0", "239.255.255.255"},
+			outside: []string{"223.255.255.255"},
+		},
+		{
 			// 255.255.255.255, the very last address, is the broadcast /32 on
-			// its own; 239.255.255.255 below is IPv4 multicast (224.0.0.0/4),
-			// and nothing is above 255.255.255.254 in this range but those two.
+			// its own; 239.255.255.255 is IPv4 multicast (224.0.0.0/4), and
+			// nothing is above 255.255.255.254 in this range but those two.
 			name:    "240.0.0.0/4 class E",
 			inside:  []string{"240.0.0.0", "255.255.255.254"},
 			outside: []string{"223.255.255.255"},

@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -15,7 +16,9 @@ import (
 //     loopback Host header (localhost, 127.0.0.1 or [::1], with or without a
 //     port). A Host check alone would not stop a peer on the network; a
 //     peer check alone would not stop DNS rebinding from a local browser.
-//   - GET /status needs the same unless MEISCOPE_STATUS_REMOTE=true.
+//   - GET /status needs the same unless MEISCOPE_STATUS_REMOTE=true. When the
+//     listener is not on the loopback, no program of this machine can have a
+//     loopback peer address; the peer address is then the address that was called.
 //   - Every path but /healthz refuses a cross-site request: an Origin header
 //     must be absent (curl, scripts) or name a loopback host.
 //
@@ -29,6 +32,21 @@ func isLoopbackPeer(r *http.Request) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// isThisMachine reports whether the request came from this machine: from a loopback
+// address, or from the same address to which it came. Another machine cannot open a
+// connection from an address of this one, because the answers would not reach it.
+func isThisMachine(r *http.Request) bool {
+	if isLoopbackPeer(r) {
+		return true
+	}
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	called, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	return ok && called.AddrPort().Addr().Unmap() == peer.Addr().Unmap()
 }
 
 // isLoopbackHost reports whether hostport (a Host header or URL host) names
@@ -89,6 +107,11 @@ func listenerGuard(h http.Handler, remoteStatus bool) http.Handler {
 		case r.URL.Path == "/status" && remoteStatus:
 			if !sameOriginOK(r) {
 				http.Error(w, "forbidden: cross-site request", http.StatusForbidden)
+				return
+			}
+		case r.URL.Path == "/status":
+			if !isThisMachine(r) || !isLoopbackHost(r.Host) || !sameOriginOK(r) {
+				http.Error(w, "forbidden: this endpoint accepts loopback requests only", http.StatusForbidden)
 				return
 			}
 		default:

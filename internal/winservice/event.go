@@ -3,6 +3,7 @@ package winservice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"syscall"
@@ -23,7 +24,8 @@ const (
 
 // Event is an entry in the event log of Windows, which more people and programs
 // read than the log of the collector. Its text is constant: it holds no name, no
-// address and no error text. Monitoring uses the numbers, so they never change.
+// address and no error text. Monitoring uses the numbers, so they never change. Only
+// StateNotDeleted has something after its text (Listing).
 type Event struct {
 	ID    uint32
 	Level Level
@@ -62,7 +64,30 @@ var (
 	Failed    = Event{40, Error, "The Meiscope collector ended because of an error. Windows starts it again. The log file has the reason."}
 	PortTaken = Event{41, Error, "The Meiscope collector cannot listen on its local address, 127.0.0.1:8090 unless MEISCOPE_HEALTH_ADDR names another: another program uses the port, or Windows keeps it for itself. Windows starts the collector again."}
 	NoAddress = Event{42, Error, "The Meiscope collector cannot listen on its local address: this machine does not have the address that MEISCOPE_HEALTH_ADDR names, or cannot look up its name. Windows starts the collector again."}
+
+	// Of the installer, which keeps no output of a program that it runs.
+	PrepareFailed   = Event{50, Error, "The installer could not make the service of the Meiscope collector ready, so it changes nothing or takes back what it changed. Mostly the folder Meiscope Collector in ProgramData, or something in it, has other rights than the installer gives it. Look at what is in it, move it away as an administrator and install again."}
+	PrepareSettings = Event{51, Error, "The settings file collector.env of the Meiscope collector is refused, so the installer changes nothing or takes back what it changed. Correct the file and install again. Where the collector is still installed, run as administrator: meiscope-collector service prepare. It names the line or the setting."}
+	StartFailed     = Event{52, Error, "The installer could not start the service of the Meiscope collector. The installation stays. An event before this one says why, if the collector itself refused to start. The way back: remove this version without DELETESTATE=1, then install the MSI of the version before. Settings, state and logs stay."}
+	StateDeleted    = Event{53, Info, "The settings, the state and the logs of the removed Meiscope collector were deleted, as DELETESTATE=1 asks for. If Windows takes back the removal after this, the collector needs a new enrolment."}
+	StateNotDeleted = Event{54, Error, "The settings, the state and the logs of the removed Meiscope collector were not deleted completely, although DELETESTATE=1 was given. If Windows takes back the removal, the collector may need a new enrolment."}
 )
+
+// Listing is e with what stays on the disk after its text: only paths in the folder of
+// the collector and the reasons of Windows. Not more than an entry can hold.
+func (e Event) Listing(left []string) Event {
+	const most = 20
+	more := ""
+	if len(left) > most {
+		more = fmt.Sprintf("\r\nand %d more", len(left)-most)
+		left = left[:most]
+	}
+	for _, l := range left {
+		e.Text += "\r\n" + l
+	}
+	e.Text += more
+	return e
+}
 
 // Events returns all of them.
 func Events() []Event {
@@ -70,6 +95,7 @@ func Events() []Event {
 		Started, Stopped, StoppedLate, NotEnrolled, CertificateRefused, CertificateExpired, LogFailed, CertificateValid,
 		WrongAccount, Administrator, Privileges, NotRestricted, HTTPDebug, CrashReport, BadFolder, BadStateFolder, BadLogFolder, BadSettings, DevCredentials,
 		Failed, PortTaken, NoAddress,
+		PrepareFailed, PrepareSettings, StartFailed, StateDeleted, StateNotDeleted,
 	}
 }
 

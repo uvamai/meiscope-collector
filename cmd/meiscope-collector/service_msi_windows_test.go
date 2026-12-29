@@ -66,7 +66,8 @@ type installedService struct {
 	*mgr.Service
 	t          *testing.T
 	exe, outer string
-	seen       int // the newest event before the step; -1: not looked yet
+	seen       int  // the newest event before the step; -1: not looked yet
+	deleted    bool // the test has deleted the service itself
 }
 
 func must(t *testing.T, err error) {
@@ -102,7 +103,11 @@ func install(t *testing.T) *installedService {
 		_ = s.ResetRecoveryActions()
 		_, _ = s.Control(svc.Stop)
 		i.waitFor(svc.Stopped, time.Minute)
-		if err := errors.Join(s.Delete(), s.Close(), m.Disconnect(), os.RemoveAll(outer)); err != nil {
+		var deleted error
+		if !i.deleted {
+			deleted = s.Delete()
+		}
+		if err := errors.Join(deleted, s.Close(), m.Disconnect(), os.RemoveAll(outer)); err != nil {
 			t.Error(err)
 		}
 		for end := time.Now().Add(30 * time.Second); os.Remove(exe) != nil; { // its process ends a moment later
@@ -503,38 +508,69 @@ func (i *installedService) refusals(state, logs, file string) {
 	}
 }
 
-// badLogs: files to which the service cannot write its log. The log is then perhaps
-// empty, so prepare has to say what is wrong.
+// badLogs: files the service cannot write its log to, and files others may
+// read or change. The log is then perhaps empty, so prepare has to say which
+// of the two it is.
 func (i *installedService) badLogs(logs string) {
 	t := i.t
 	t.Helper()
 	const adminOnly = "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	const cannotWrite = "When the service cannot write to it, it does not start"
 	for _, name := range []string{logFile, crashLogFile} {
 		path := filepath.Join(logs, name)
-		for what, c := range map[string]func() (undo func()){
-			"a folder": func() func() {
-				must(t, os.Mkdir(path, 0o700))
-				return func() { must(t, os.Remove(path)) }
+		for what, c := range map[string]struct {
+			make func() func()
+			want string
+			runs bool // the service itself can work with it
+		}{
+			"a folder": {
+				make: func() func() {
+					must(t, os.Mkdir(path, 0o700))
+					return func() { must(t, os.Remove(path)) }
+				},
+				want: cannotWrite,
 			},
-			"only for administrators": func() func() {
-				winsectest.File(t, path, adminOnly, "")
-				return func() { must(t, os.Remove(path)) }
+			"only for administrators": {
+				make: func() func() {
+					winsectest.File(t, path, adminOnly, "")
+					return func() { must(t, os.Remove(path)) }
+				},
+				want: cannotWrite,
 			},
-			"held by another program": func() func() {
-				must(t, os.WriteFile(path, nil, 0o600))
-				release, err := winsectest.Hold(path, windows.FILE_SHARE_READ)
-				must(t, err)
-				return func() { release(); must(t, os.Remove(path)) }
+			"held by another program": {
+				make: func() func() {
+					must(t, os.WriteFile(path, nil, 0o600))
+					release, err := winsectest.Hold(path, windows.FILE_SHARE_READ)
+					must(t, err)
+					return func() { release(); must(t, os.Remove(path)) }
+				},
+				want: cannotWrite,
+			},
+			"open to others": {
+				make: func() func() {
+					winsectest.File(t, path, winsectest.Loose, "")
+					return func() { must(t, os.Remove(path)) }
+				},
+				want: "others may read or change it",
+				runs: true,
 			},
 		} {
 			must(t, os.Rename(path, path+".kept"))
-			undo := c()
+			undo := c.make()
 			what = name + ", " + what
-			if out, err := i.command("service", "prepare"); err == nil || !strings.Contains(out, path) || !strings.Contains(out, "is not as the service needs it") {
+			if out, err := i.command("service", "prepare"); err == nil || !strings.Contains(out, path) || !strings.Contains(out, "is not as the service needs it") || !strings.Contains(out, c.want) {
 				t.Errorf("%s: prepare says %v: %s", what, err, out)
 			}
 			must(t, i.SetRecoveryActionsOnNonCrashFailures(false))
-			i.refused(what, winservice.BadLogFolder)
+			if c.runs { // the installer refuses it, the service writes its log
+				must(t, i.Start())
+				i.waitFor(svc.Running, 30*time.Second)
+				i.healthy()
+				i.stopNow()
+				i.wantEvents(winservice.Started, winservice.NotEnrolled, winservice.Stopped)
+			} else {
+				i.refused(what, winservice.BadLogFolder)
+			}
 			undo()
 			must(t, os.Rename(path+".kept", path))
 		}
