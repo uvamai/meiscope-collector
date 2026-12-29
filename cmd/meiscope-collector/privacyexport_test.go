@@ -477,6 +477,10 @@ func TestExportToStandardOutput(t *testing.T) {
 	if !strings.Contains(told, "Key id: "+key.ID()+" ") || strings.Contains(told, "< FILE") || !strings.Contains(told, "2. Stop the service there and run, with the key from your vault on standard input,") || !strings.Contains(told, "4. Delete every file with the key that was made on the way.") {
 		t.Error(told)
 	}
+	// It cannot know whether the command behind the pipe made a file: it must not say so.
+	if strings.Contains(told, "was written") || !strings.HasPrefix(told, "The hostname key was sent to standard output.\n") || !strings.Contains(told, "this command cannot see if the command behind the pipe made a file or refused to") {
+		t.Errorf("the text says more than the command knows: %s", told)
+	}
 
 	file := filepath.Join(t.TempDir(), "key")
 	f, err := os.Create(file) //nolint:gosec // a file of the test
@@ -616,7 +620,7 @@ func TestExportUsage(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"privacy export --out FILE|-", "readable for you only; it must not exist", "privacy status",
+		"privacy export --out FILE|-", "readable for you only; it must not exist:\n                          an existing file or directory is refused, never replaced,\n                          and nothing is written", "cannot see whether the command behind the\n                          pipe made a file or refused to", "privacy status",
 		"Before init,\nrotate and disable stop the service and every other command of the collector. The\nservice can go on during export and status.",
 		"A terminal, a file or a socket as standard\n                          output is refused. Through docker, kubectl, ssh or\n                          PowerShell this command sees only a pipe",
 		"It ends with an error when\nnothing would be collected, or when that cannot be told",
@@ -810,5 +814,29 @@ func TestStatusShowsBothPlaces(t *testing.T) {
 	}
 	if _, err := privacyRun(t, map[string]string{envStateDir: t.TempDir()}, nil, "status"); err == nil || !strings.Contains(err.Error(), "is not enrolled") {
 		t.Errorf("not enrolled: %v", err)
+	}
+}
+
+// TestExportWithALockThatCannotBeTaken: when the lock that keeps two exports apart
+// cannot be taken for a reason other than another holder, nothing is written and the
+// error says so. The key must not go out without the lock.
+func TestExportWithALockThatCannotBeTaken(t *testing.T) {
+	p := newTwoPlaces(t)
+	setUpMode(t, p.dir)
+	if err := os.Mkdir(filepath.Join(p.dir, statedir.CredentialsLock), 0o700); err != nil { // a name that cannot be opened as a lock
+		t.Fatal(err)
+	}
+	to := t.TempDir()
+	file := filepath.Join(to, "key")
+	inState := contentsOf(t, p.dir)
+	out, err := exportTo(t, p.settings(false, ""), file)
+	if err == nil || !strings.Contains(err.Error(), "a lock in the state directory cannot be taken; nothing was written") || out != "" {
+		t.Errorf("%v, %q", err, out)
+	}
+	if _, serr := os.Lstat(file); !errors.Is(serr, fs.ErrNotExist) || len(contentsOf(t, to)) != 0 {
+		t.Errorf("something was written: %v", serr)
+	}
+	if !maps.Equal(inState, contentsOf(t, p.dir)) {
+		t.Error("the state directory was changed")
 	}
 }

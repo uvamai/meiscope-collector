@@ -387,6 +387,29 @@ func Open(root *os.Root, name string, r Rule) (*os.File, error) {
 	return f, nil
 }
 
+// ServiceCanWrite says why the service could not write the file name in root, a
+// directory of its own, or nil. A file that is not there is one that the service
+// makes. Nothing is changed. The file is opened as the service does it, so that a
+// program that holds it is found too.
+func ServiceCanWrite(root *os.Root, name string) error {
+	f, err := openIn(root, name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_OPEN, nil)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	o, err := lookAt(f)
+	if err == nil {
+		err = o.serviceCanWrite(service)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return nil
+}
+
 // OpenPrivate opens a file that the user who runs this command names, and that
 // holds a secret: only SYSTEM, Administrators and that user may change it, and
 // nobody else except the service may read it. It can be read and erased through
@@ -397,7 +420,8 @@ func OpenPrivate(path string) (*os.File, error) {
 
 // OpenTrusted opens a file for reading that the user who runs this command
 // names, and whose content is trusted: only SYSTEM, Administrators and that user
-// may change it. Others may read it. No link is followed, in no part of the path.
+// may change it, in the installed program not even that user (trustedUser). Others
+// may read it. No link is followed, in no part of the path.
 func OpenTrusted(path string) (*os.File, error) {
 	return openOfUser(path, windows.FILE_GENERIC_READ, true)
 }
@@ -419,6 +443,9 @@ func openOfUser(path string, access uint32, othersRead bool) (*os.File, error) {
 	o, err := lookAt(f)
 	who, uerr := user()
 	if err = errors.Join(err, uerr); err == nil {
+		if othersRead {
+			who = trustedUser(who, OwnDirectories)
+		}
 		err = o.judgeUser(who, service, othersRead)
 	}
 	if err != nil {

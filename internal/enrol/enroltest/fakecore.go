@@ -18,12 +18,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +75,8 @@ type Core struct {
 	srv *httptest.Server
 	t   testing.TB
 
+	connections atomic.Int64
+
 	mu       sync.Mutex
 	redeemed map[string]bool
 	scopes   []byte // GET /scopes answer
@@ -117,6 +121,11 @@ func NewCore(t testing.TB) *Core {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.Cert)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(c.serve))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			c.connections.Add(1)
+		}
+	}
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{testpki.TLSCertificate(leaf, key)},
@@ -274,6 +283,10 @@ func (c *Core) LastClientSerial() string {
 	}
 	return c.ClientSerials[len(c.ClientSerials)-1]
 }
+
+// Connections returns how many connections were opened, also those that ended
+// before a request because the certificate was refused.
+func (c *Core) Connections() int { return int(c.connections.Load()) }
 
 // TotalRequests returns how many requests reached the core on any path.
 func (c *Core) TotalRequests() int {
