@@ -149,6 +149,17 @@ func (o object) judgeUser(user, service string, othersRead bool) error {
 	})
 }
 
+// trustedUser is whose files are trusted: those of the user who runs the command,
+// but in the installed program only an administrator's. That one also runs as the
+// service, which must not trust what it could have written, and what a command
+// accepts must be good for the service too.
+func trustedUser(user string, own bool) string {
+	if own {
+		return user
+	}
+	return administratorsSID
+}
+
 // judgeOwn applies the rule for a directory of the user who runs this program,
 // and for the files in it: nobody else but SYSTEM and Administrators has any
 // right there.

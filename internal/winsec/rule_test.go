@@ -170,6 +170,37 @@ func TestJudgeUser(t *testing.T) {
 	}
 }
 
+// TestTrustedUser: the installed program trusts no file of the user who runs it,
+// who can be the service.
+func TestTrustedUser(t *testing.T) {
+	for _, user := range []string{personSID, ServiceSID, systemSID, administratorsSID} {
+		for name, c := range map[string]struct {
+			owner string
+			more  []entry
+			ok    bool // in the installed program
+		}{
+			"an administrator's":       {administratorsSID, nil, true},
+			"the system's":             {systemSID, nil, true},
+			"everybody may read it":    {administratorsSID, []entry{{mask: readExecute, sid: usersSID}}, true},
+			"the service may read it":  {administratorsSID, []entry{{mask: readExecute, sid: ServiceSID}}, true},
+			"the user's":               {user, nil, adminOwns(user)},
+			"the user may change it":   {administratorsSID, []entry{{mask: modify, sid: user}}, adminOwns(user)},
+			"the service's":            {ServiceSID, nil, false},
+			"the service may write it": {administratorsSID, []entry{{mask: modify, sid: ServiceSID}}, false},
+		} {
+			o := object{disk: true, links: 1, owner: c.owner, hasList: true, list: c.more}
+			if err := o.judgeUser(trustedUser(user, false), ServiceSID, true); (err == nil) != c.ok {
+				t.Errorf("run by %s, %s: %v", user, name, err)
+			}
+			if name == "the user's" {
+				if err := o.judgeUser(trustedUser(user, true), ServiceSID, true); err != nil {
+					t.Errorf("run by %s in development: %v", user, err)
+				}
+			}
+		}
+	}
+}
+
 // TestPrivate: a file as CreatePrivate asks for it, and what a directory or a file
 // system can make of it.
 func TestPrivate(t *testing.T) {

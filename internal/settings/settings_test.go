@@ -1,6 +1,9 @@
 package settings_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -167,5 +170,94 @@ func TestEverySettingIsInTheList(t *testing.T) {
 	}
 	if len(used) < 30 {
 		t.Errorf("only %d settings found in the source", len(used))
+	}
+}
+
+// What reads the environment itself goes past the settings file, and nobody would
+// notice in an installed collector. The list says who may.
+func TestOnlyTheStartReadsTheEnvironment(t *testing.T) {
+	may := map[string]bool{ // true: seen
+		"cmd/meiscope-collector/main.go":                   false, // hands it to the commands as getenv
+		"cmd/meiscope-collector/settings_msi_windows.go":   false, // warns about what is not used
+		"cmd/meiscope-collector/creds_release.go":          false, // refuses the credentials of a development build
+		"internal/fsutil/fulldisk/fulldisk.go":             false, // for tests
+		"internal/statedir/lockelsewhere/lockelsewhere.go": false, // for tests
+		"internal/submit/submittest/fakecore.go":           false, // for tests
+	}
+	root := filepath.Join("..", "..")
+	for _, dir := range []string{"cmd", "internal", "pkg"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			for _, call := range environmentReads(t, path) {
+				if _, ok := may[rel]; !ok {
+					t.Errorf("%s uses %s: take the setting from getenv, which an installed collector fills from its settings file", rel, call)
+				}
+				may[rel] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for file, seen := range may {
+		if !seen {
+			t.Errorf("%s does not read the environment any more: take it off the list", file)
+		}
+	}
+}
+
+// environmentReads finds, in a Go file for any system, what reads the
+// environment, whatever name the package has there.
+func environmentReads(t *testing.T, path string) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packages := map[string]string{}
+	for _, i := range f.Imports {
+		p := strings.Trim(i.Path.Value, `"`)
+		switch p {
+		case "os", "syscall", "golang.org/x/sys/windows", "golang.org/x/sys/unix":
+			name := p[strings.LastIndex(p, "/")+1:]
+			if i.Name != nil {
+				name = i.Name.Name
+			}
+			packages[name] = p
+		}
+	}
+	var found []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		s, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if x, ok := s.X.(*ast.Ident); ok && packages[x.Name] != "" {
+			switch s.Sel.Name {
+			case "Getenv", "LookupEnv", "Environ", "ExpandEnv", "GetEnvironmentVariable", "GetEnvironmentStrings":
+				found = append(found, packages[x.Name]+"."+s.Sel.Name)
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func TestEnvironmentReads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.go")
+	const src = "package x\nimport (\n\tsystem \"os\"\n\t\"syscall\"\n)\nvar get = system.Getenv\nfunc f() { syscall.Getenv(\"A\"); system.Open(\"os.Getenv\") }\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := environmentReads(t, path); !slices.Equal(got, []string{"os.Getenv", "syscall.Getenv"}) {
+		t.Fatalf("%q", got)
 	}
 }

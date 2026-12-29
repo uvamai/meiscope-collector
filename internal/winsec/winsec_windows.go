@@ -397,7 +397,8 @@ func OpenPrivate(path string) (*os.File, error) {
 
 // OpenTrusted opens a file for reading that the user who runs this command
 // names, and whose content is trusted: only SYSTEM, Administrators and that user
-// may change it. Others may read it. No link is followed, in no part of the path.
+// may change it, in the installed program not even that user (trustedUser). Others
+// may read it. No link is followed, in no part of the path.
 func OpenTrusted(path string) (*os.File, error) {
 	return openOfUser(path, windows.FILE_GENERIC_READ, true)
 }
@@ -419,6 +420,9 @@ func openOfUser(path string, access uint32, othersRead bool) (*os.File, error) {
 	o, err := lookAt(f)
 	who, uerr := user()
 	if err = errors.Join(err, uerr); err == nil {
+		if othersRead {
+			who = trustedUser(who, OwnDirectories)
+		}
 		err = o.judgeUser(who, service, othersRead)
 	}
 	if err != nil {
