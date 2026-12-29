@@ -185,7 +185,7 @@ func TestStartMissingFileStartsFresh(t *testing.T) {
 	ranges := []netip.Prefix{mustPrefix("10.20.0.0/24")}
 	ports := []int{443}
 	addrs := Addresses(ranges, nil)
-	st, err := Start(State{}, ErrMissing, ranges, ports, addrs, now)
+	st, err := Start(State{}, ErrMissing, ranges, ports, addrs, now, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestStartMissingFileStartsFresh(t *testing.T) {
 // TestStartDamagedStaysStopped: a damaged position file keeps the search
 // stopped until a person continues it.
 func TestStartDamagedStaysStopped(t *testing.T) {
-	st, err := Start(State{}, ErrDamaged, nil, nil, nil, t0())
+	st, err := Start(State{}, ErrDamaged, nil, nil, nil, t0(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestStartSameJobContinues(t *testing.T) {
 	s := testState() // 10.20.0.0/22, ports 443/636
 	s.Step = 7
 	now := t0().Add(time.Hour) // well within the interval
-	st, err := Start(s, nil, []netip.Prefix{mustPrefix("10.20.0.0/22")}, []int{443, 636}, s.Addresses, now)
+	st, err := Start(s, nil, []netip.Prefix{mustPrefix("10.20.0.0/22")}, []int{443, 636}, s.Addresses, now, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestStartSameJobContinues(t *testing.T) {
 // active is refused.
 func TestStartDifferentJobRefusedWhileRunning(t *testing.T) {
 	s := testState() // secret set, so an active search
-	_, err := Start(s, nil, []netip.Prefix{mustPrefix("10.30.0.0/24")}, []int{443}, nil, t0())
+	_, err := Start(s, nil, []netip.Prefix{mustPrefix("10.30.0.0/24")}, []int{443}, nil, t0(), "")
 	if !errors.Is(err, ErrSearchRunning) {
 		t.Fatalf("a second order was not refused: %v", err)
 	}
@@ -242,10 +242,10 @@ func TestStartDifferentJobInterval(t *testing.T) {
 	now := t0()           // same day: interval not passed
 	ranges := []netip.Prefix{mustPrefix("10.30.0.0/24")}
 	addrs := Addresses(ranges, nil)
-	if _, err := Start(s, nil, ranges, []int{443}, addrs, now); !errors.Is(err, ErrIntervalNotPassed) {
+	if _, err := Start(s, nil, ranges, []int{443}, addrs, now, ""); !errors.Is(err, ErrIntervalNotPassed) {
 		t.Fatalf("a new search within a day was not refused: %v", err)
 	}
-	st, err := Start(s, nil, ranges, []int{443}, addrs, now.Add(24*time.Hour))
+	st, err := Start(s, nil, ranges, []int{443}, addrs, now.Add(24*time.Hour), "")
 	if err != nil {
 		t.Fatal(err)
 	}

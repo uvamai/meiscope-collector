@@ -160,7 +160,8 @@ func TestSeedHealthNoneAnswerStops(t *testing.T) {
 	h := NewHealth()
 	st := State{}
 	rep := Report{}
-	if !r.seedHealth(context.Background(), h, &st, &rep, t0()) {
+	stop, _ := r.seedHealth(context.Background(), h, &st, &rep, t0())
+	if !stop {
 		t.Fatal("seed did not stop")
 	}
 	if !st.Stopped || rep.Text != noKnownServersText {
@@ -189,7 +190,8 @@ func TestSeedHealthFormsPool(t *testing.T) {
 	h := NewHealth()
 	st := State{}
 	rep := Report{}
-	if r.seedHealth(context.Background(), h, &st, &rep, t0()) {
+	stop, _ := r.seedHealth(context.Background(), h, &st, &rep, t0())
+	if stop {
 		t.Fatal("seed stopped")
 	}
 	if len(h.Pool()) != 2 {
@@ -210,7 +212,8 @@ func TestSeedHealthNoCandidatesText(t *testing.T) {
 	h := NewHealth()
 	st := State{}
 	rep := Report{}
-	if r.seedHealth(context.Background(), h, &st, &rep, t0()) {
+	stop, _ := r.seedHealth(context.Background(), h, &st, &rep, t0())
+	if stop {
 		t.Fatal("seed stopped")
 	}
 	if rep.Text != noCandidatesText {
@@ -233,10 +236,12 @@ func TestHealthTickFailsSilentAddress(t *testing.T) {
 	st := State{}
 	rep := Report{}
 	now := t0()
-	if r.healthTick(context.Background(), h, &st, &rep, now) {
+	stop, _ := r.healthTick(context.Background(), h, &st, &rep, now)
+	if stop {
 		t.Fatal("the first silence stopped")
 	}
-	if r.healthTick(context.Background(), h, &st, &rep, now.Add(40*time.Second)) {
+	stop, _ = r.healthTick(context.Background(), h, &st, &rep, now.Add(40*time.Second))
+	if stop {
 		t.Fatal("one failure stopped the whole search")
 	}
 	if len(st.SkippedBlocks) != 1 || st.SkippedBlocks[0] != mustPrefix("10.20.0.0/24") {
@@ -262,7 +267,8 @@ func TestReaskPoolAfterBreak(t *testing.T) {
 	h.Seed(addr("10.20.1.1"), 443)
 	st := State{}
 	rep := Report{}
-	if !r.reaskPool(context.Background(), h, &st, &rep, t0()) {
+	stop, _ := r.reaskPool(context.Background(), h, &st, &rep, t0())
+	if !stop {
 		t.Fatal("two silent pool addresses did not stop")
 	}
 	if !st.Stopped {
@@ -289,7 +295,8 @@ func TestReaskPoolLeavesSilentAddresses(t *testing.T) {
 	h.Seed(addr("10.20.2.1"), 443)
 	st := State{}
 	rep := Report{}
-	if r.reaskPool(context.Background(), h, &st, &rep, t0()) {
+	stop, _ := r.reaskPool(context.Background(), h, &st, &rep, t0())
+	if stop {
 		t.Fatal("two of three silent stopped the search")
 	}
 	if len(h.Pool()) != 1 || h.Pool()[0] != addr("10.20.0.1") {

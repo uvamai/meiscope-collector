@@ -24,7 +24,7 @@ func mk(clk clock.Clock, p func(context.Context, netip.Addr, int) ProbeOutcome) 
 }
 
 // A: a caller that calls Run once a minute, every device healthy.
-func TestMiraTrialEveryMinute(t *testing.T) {
+func TestTrialEveryMinute(t *testing.T) {
 	addrs := addrsN(200)
 	clk := clock.NewFake(t0())
 	r := NewRunner(mk(clk, alwaysCert), fixedSecret(), addrs, []int{443})
@@ -40,7 +40,7 @@ func TestMiraTrialEveryMinute(t *testing.T) {
 }
 
 // B: trial address silent, Run called each 65 s after the wait.
-func TestMiraTrialSilentNeverDecides(t *testing.T) {
+func TestTrialSilentNeverDecides(t *testing.T) {
 	addrs := addrsN(200)
 	clk := clock.NewFake(t0())
 	dead, asks := false, 0
@@ -65,7 +65,7 @@ func TestMiraTrialSilentNeverDecides(t *testing.T) {
 }
 
 // C: continue after a failed trial.
-func TestMiraContinueAfterTrialStop(t *testing.T) {
+func TestContinueAfterTrialStop(t *testing.T) {
 	addrs := addrsN(200)
 	clk := clock.NewFake(t0())
 	r := NewRunner(mk(clk, alwaysCert), fixedSecret(), addrs, []int{443})
@@ -78,7 +78,7 @@ func TestMiraContinueAfterTrialStop(t *testing.T) {
 }
 
 // D: servers die during a real run, one block each (a gateway fails).
-func TestMiraGatewayDies(t *testing.T) {
+func TestGatewayDies(t *testing.T) {
 	for _, pool := range []int{1, 4, 12} {
 		addrs := addrsN(250)
 		clk := clock.NewFake(t0())
@@ -113,21 +113,22 @@ func TestMiraGatewayDies(t *testing.T) {
 }
 
 // E: the all-of-two rule driven through healthTick at 40 s.
-func TestMiraAllOfTwoFail(t *testing.T) {
+func TestAllOfTwoFail(t *testing.T) {
 	clk := clock.NewFake(t0())
 	r := NewRunner(mk(clk, alwaysTimeout), fixedSecret(), nil, []int{443})
 	h := NewHealth()
 	h.Seed(addr("10.20.0.1"), 443)
 	h.Seed(addr("10.20.1.1"), 443)
 	st, rep := State{}, Report{}
-	r.healthTick(context.Background(), h, &st, &rep, t0())
-	if !r.healthTick(context.Background(), h, &st, &rep, t0().Add(40*time.Second)) {
+	_, _ = r.healthTick(context.Background(), h, &st, &rep, t0())
+	stop, _ := r.healthTick(context.Background(), h, &st, &rep, t0().Add(40*time.Second))
+	if !stop {
 		t.Fatalf("both of two pool addresses failed (skipped %d, pool %d) and the search goes on", len(st.SkippedBlocks), len(h.Pool()))
 	}
 }
 
 // F: restart after a break: the pool is asked on which port?
-func TestMiraPoolAfterRestart(t *testing.T) {
+func TestPoolAfterRestart(t *testing.T) {
 	addrs := addrsN(100)
 	clk := clock.NewFake(t0())
 	var ports []int
@@ -148,7 +149,7 @@ func TestMiraPoolAfterRestart(t *testing.T) {
 }
 
 // G: window closed, with candidates.
-func TestMiraSeedWhileWindowClosed(t *testing.T) {
+func TestSeedWhileWindowClosed(t *testing.T) {
 	addrs := addrsN(8)
 	clk := clock.NewFake(t0())
 	n := 0
@@ -164,7 +165,7 @@ func TestMiraSeedWhileWindowClosed(t *testing.T) {
 	}
 }
 
-func TestMiraExpiredContacts(t *testing.T) {
+func TestExpiredContacts(t *testing.T) {
 	addrs := addrsN(8)
 	clk := clock.NewFake(t0())
 	n := 0
@@ -181,7 +182,7 @@ func TestMiraExpiredContacts(t *testing.T) {
 }
 
 // H: taken-out address in the pool and in the trial.
-func TestMiraExcludedStillContacted(t *testing.T) {
+func TestExcludedStillContacted(t *testing.T) {
 	addrs := addrsN(8)
 	clk := clock.NewFake(t0())
 	hit := 0
@@ -204,12 +205,12 @@ func TestMiraExcludedStillContacted(t *testing.T) {
 }
 
 // I: stopped state.
-func TestMiraStoppedStateRuns(t *testing.T) {
+func TestStoppedStateRuns(t *testing.T) {
 	addrs := addrsN(8)
 	n := 0
 	clk := clock.NewFake(t0())
 	st := State{Ranges: []netip.Prefix{mustPrefix("10.0.0.0/8")}, Ports: []int{443}, Secret: fixedSecret(), Addresses: addrs, TrialPassed: true, Stopped: true}
-	st, err := Start(st, nil, st.Ranges, st.Ports, addrs, t0())
+	st, err := Start(st, nil, st.Ranges, st.Ports, addrs, t0(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +224,7 @@ func TestMiraStoppedStateRuns(t *testing.T) {
 }
 
 // J: end of a search, then the next.
-func TestMiraEndOfSearch(t *testing.T) {
+func TestEndOfSearch(t *testing.T) {
 	addrs := addrsN(8)
 	clk := clock.NewFake(t0())
 	rg, ports := []netip.Prefix{mustPrefix("10.0.0.0/8")}, []int{443}
@@ -235,24 +236,24 @@ func TestMiraEndOfSearch(t *testing.T) {
 	if st.Secret != [32]byte{} {
 		t.Errorf("search finished, the secret is still there")
 	}
-	next, err := Start(st, nil, rg, ports, addrs, t0().Add(7*24*time.Hour))
+	next, err := Start(st, nil, rg, ports, addrs, t0().Add(7*24*time.Hour), "")
 	if next.Step != 0 || next.TrialPassed || err != nil {
 		t.Errorf("a week later, same job: step %d of 8, trial passed %v, err %v (no new search)", next.Step, next.TrialPassed, err)
 	}
-	_, err = Start(st, nil, []netip.Prefix{mustPrefix("10.0.0.0/8"), mustPrefix("172.16.0.0/24")}, ports, addrs, t0().Add(7*24*time.Hour))
+	_, err = Start(st, nil, []netip.Prefix{mustPrefix("10.0.0.0/8"), mustPrefix("172.16.0.0/24")}, ports, addrs, t0().Add(7*24*time.Hour), "")
 	if err != nil {
 		t.Errorf("a week later, one range added: %v", err)
 	}
 	st.Secret = [32]byte{}
 	st.Baselines = map[netip.Prefix][]netip.Addr{mustPrefix("10.20.0.0/24"): addrs[:1]}
-	n2, _ := Start(st, nil, []netip.Prefix{mustPrefix("10.0.0.0/8"), mustPrefix("172.16.0.0/24")}, ports, addrs, t0().Add(7*24*time.Hour))
+	n2, _ := Start(st, nil, []netip.Prefix{mustPrefix("10.0.0.0/8"), mustPrefix("172.16.0.0/24")}, ports, addrs, t0().Add(7*24*time.Hour), "")
 	if len(n2.Baselines) == 0 || len(n2.Endpoints) == 0 {
 		t.Errorf("secret removed by hand, one range added: baselines %d, endpoints %d of 8 kept", len(n2.Baselines), len(n2.Endpoints))
 	}
 }
 
 // K: shorter blocks padded before sorting.
-func TestMiraPadding(t *testing.T) {
+func TestPadding(t *testing.T) {
 	addrs := Addresses([]netip.Prefix{mustPrefix("10.20.0.0/24"), mustPrefix("10.20.1.0/28")}, nil)
 	got := NewOrder(fixedSecret(), addrs).Addresses()
 	last := 0
@@ -267,7 +268,7 @@ func TestMiraPadding(t *testing.T) {
 }
 
 // L: errors with content.
-func TestMiraLoadErrorContent(t *testing.T) {
+func TestLoadErrorContent(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "search.json")
 	for _, c := range []string{`{"pool":["10.20.7.14x"]}`, `{"baselines":{"10.20.7.0/24":["10.20.7.14"],"10.20.8.0/24":5}}`, `{"last_start":"10.20.7.14"}`} {
 		_ = os.WriteFile(p, []byte(c), 0o600)
@@ -279,21 +280,21 @@ func TestMiraLoadErrorContent(t *testing.T) {
 }
 
 // M: own errors are not silence.
-func TestMiraOwnErrorIsSilence(t *testing.T) {
+func TestOwnErrorIsNotSilence(t *testing.T) {
 	clk := clock.NewFake(t0())
 	r := NewRunner(mk(clk, func(context.Context, netip.Addr, int) ProbeOutcome { return ProbeOutcome{OwnError: true} }), fixedSecret(), nil, []int{443})
 	h := NewHealth()
 	h.Seed(addr("10.20.0.1"), 443)
 	st, rep := State{}, Report{}
-	r.healthTick(context.Background(), h, &st, &rep, t0())
-	r.healthTick(context.Background(), h, &st, &rep, t0().Add(40*time.Second))
+	_, _ = r.healthTick(context.Background(), h, &st, &rep, t0())
+	_, _ = r.healthTick(context.Background(), h, &st, &rep, t0().Add(40*time.Second))
 	if len(st.SkippedBlocks) > 0 {
 		t.Fatalf("two errors of the collector itself failed a server: skipped %v, own errors counted %d", st.SkippedBlocks, rep.OwnErrors)
 	}
 }
 
 // N: long trial at a low rate; 20 own errors in a row inside the trial.
-func TestMiraLongTrial(t *testing.T) {
+func TestLongTrial(t *testing.T) {
 	var addrs []netip.Addr
 	for i := range 256 {
 		for j := 1; j < 255; j++ {
@@ -328,7 +329,7 @@ func TestMiraLongTrial(t *testing.T) {
 }
 
 // O: two endpoints of one device.
-func TestMiraOneDeviceTwoPorts(t *testing.T) {
+func TestOneDeviceTwoPorts(t *testing.T) {
 	clk := clock.NewFake(t0())
 	o := mk(clk, alwaysTimeout)
 	o.HealthCandidates = []Endpoint{{Addr: addr("10.0.0.1"), Port: 443}, {Addr: addr("10.0.0.1"), Port: 636}}

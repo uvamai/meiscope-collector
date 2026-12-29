@@ -125,8 +125,9 @@ func TestRunOwnErrorsStop(t *testing.T) {
 }
 
 // TestRunTrialOwnErrorsStop: twenty own-side errors in a row stop the trial.
+// The trial is large enough that the half rule does not fire first.
 func TestRunTrialOwnErrorsStop(t *testing.T) {
-	addrs := addrsN(2000) // trial = ceil(2000/100) = 20
+	addrs := addrsN(5000) // trial = ceil(5000/100) = 50
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
 	n := 0

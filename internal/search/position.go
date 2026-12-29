@@ -40,6 +40,11 @@ type State struct {
 	// start before it is at least a day old.
 	LastStart time.Time `json:"last_start"`
 
+	// OrderID is the id of the search order this search belongs to. A new
+	// order is refused only while this order is still running; when it has
+	// been replaced or expired, a new search may start after the interval.
+	OrderID string `json:"order_id,omitempty"`
+
 	// TrialPassed records that the 1 % trial passed, so a later piece does
 	// not run it again.
 	TrialPassed bool `json:"trial_passed"`
@@ -68,6 +73,10 @@ type State struct {
 	// TrialStep is how many of the trial's sample places have been probed, so
 	// a trial longer than one piece goes on where it left off.
 	TrialStep int `json:"trial_step,omitempty"`
+
+	// TrialOwnErrors counts the own-side errors of the re-contact in a row; it
+	// survives a piece boundary so twenty in a row stop the search.
+	TrialOwnErrors int `json:"trial_own_errors,omitempty"`
 
 	// HealthLastCheck is when the health check last ran; the zero value means
 	// it has not run yet, so the candidates must be asked first.
@@ -116,7 +125,7 @@ type Endpoint struct {
 	Names []string   `json:"names,omitempty"`
 }
 
-// The maximum sizes the extract fixes.
+// The maximum sizes a search is held to.
 const (
 	// MaxPool is how many addresses the health-check pool may hold.
 	MaxPool = 50
@@ -218,15 +227,16 @@ func (s State) IntervalPassed(now time.Time) bool {
 // from the saved state (or the error Load returned for it). A missing file
 // starts from the beginning with a new trial; a damaged file stays stopped
 // until a person continues it; the same job goes on at its position without a
-// new trial; a different job while a search is still active is refused (one
-// search per collector); a different job starts a new search, with a new trial,
-// at the earliest a day after the last one started.
-func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time) (State, error) {
+// new trial; a different job while the order that started it is still running
+// is refused (one search per collector); a different job after that order was
+// replaced or expired starts a new search, with a new trial, at the earliest a
+// day after the last one started.
+func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time, orderID string) (State, error) {
 	switch {
 	case errors.Is(loadErr, ErrDamaged):
 		return State{Stopped: true}, nil
 	case errors.Is(loadErr, ErrMissing):
-		return fresh(loaded, ranges, ports, addrs, now)
+		return fresh(loaded, ranges, ports, addrs, now, orderID)
 	}
 	if loaded.Stopped {
 		// The search stopped until a person continues it; it does not start
@@ -241,18 +251,27 @@ func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addr
 		if !loaded.IntervalPassed(now) {
 			return State{}, ErrIntervalNotPassed
 		}
-		return fresh(loaded, ranges, ports, addrs, now)
+		return fresh(loaded, ranges, ports, addrs, now, orderID)
 	}
 	if loaded.Continue(ranges, ports) {
 		return loaded, nil
 	}
-	return State{}, ErrSearchRunning
+	// A different job. Refuse only while the order that started this search is
+	// still running; once that order has been replaced or expired, a new search
+	// may start, at the earliest a day after the last one.
+	if loaded.OrderID == orderID {
+		return State{}, ErrSearchRunning
+	}
+	if !loaded.IntervalPassed(now) {
+		return State{}, ErrIntervalNotPassed
+	}
+	return fresh(loaded, ranges, ports, addrs, now, orderID)
 }
 
 // fresh builds the state of a brand-new search: a new secret, the original set
-// of addresses and the start time. The baselines and endpoints of the previous
-// search carry over into the next one.
-func fresh(prev State, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time) (State, error) {
+// of addresses, the order's id and the start time. The baselines and endpoints
+// of the previous search carry over into the next one.
+func fresh(prev State, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time, orderID string) (State, error) {
 	secret, err := NewSecret()
 	if err != nil {
 		return State{}, err
@@ -263,6 +282,7 @@ func fresh(prev State, ranges []netip.Prefix, ports []int, addrs []netip.Addr, n
 		Addresses: addrs,
 		Secret:    secret,
 		LastStart: now,
+		OrderID:   orderID,
 		Baselines: prev.Baselines,
 		Endpoints: prev.Endpoints,
 	}, nil
