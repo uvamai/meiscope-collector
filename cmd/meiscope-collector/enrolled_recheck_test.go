@@ -104,7 +104,7 @@ func TestSentinelRestoreInTwoSteps(t *testing.T) {
 	other := t.TempDir()
 	storeCredentials(t, other, `{"a":"b"}`)
 	cp := func(n string) {
-		b, _ := os.ReadFile(filepath.Join(other, n)) //nolint:gosec // G304: a path under a test directory
+		b, _ := os.ReadFile(filepath.Join(other, n))                            //nolint:gosec // G304: a path under a test directory
 		if err := os.WriteFile(filepath.Join(f.dir, n), b, 0o600); err != nil { //nolint:gosec // G703: a path under a test directory
 			t.Fatal(err)
 		}
