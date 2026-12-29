@@ -124,26 +124,25 @@ func TestRunOwnErrorsStop(t *testing.T) {
 	}
 }
 
-// TestRunTrialOwnErrorsHalfStop: when half or more of the trial's attempts are
-// own-side errors, the search stops.
-func TestRunTrialOwnErrorsHalfStop(t *testing.T) {
-	addrs := addrsN(200) // trial = ceil(200/100) = 2
+// TestRunTrialOwnErrorsStop: twenty own-side errors in a row stop the trial.
+func TestRunTrialOwnErrorsStop(t *testing.T) {
+	addrs := addrsN(2000) // trial = ceil(2000/100) = 20
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	first := true
+	n := 0
 	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
-		if first {
-			first = false
-			return ProbeOutcome{OwnError: true} // one of the two trial attempts fails
-		}
-		return ProbeOutcome{Outcome: submit.OutcomeRefused}
+		n++
+		return ProbeOutcome{OwnError: true}
 	}, sink), fixedSecret(), addrs, []int{443})
 	state, rep, err := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rep.Stopped || !state.Stopped {
-		t.Fatalf("a half-failed trial did not stop the search: %+v", rep)
+		t.Fatalf("twenty own-side errors in a row did not stop the trial: %+v", rep)
+	}
+	if n != OwnErrorLimit {
+		t.Fatalf("own errors %d, want %d", n, OwnErrorLimit)
 	}
 }
 

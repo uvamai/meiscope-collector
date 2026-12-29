@@ -65,6 +65,10 @@ type State struct {
 	// silence; a second silence 30 to 60 seconds later makes it silent.
 	TrialSilent map[netip.Addr]time.Time `json:"trial_silent,omitempty"`
 
+	// TrialStep is how many of the trial's sample places have been probed, so
+	// a trial longer than one piece goes on where it left off.
+	TrialStep int `json:"trial_step,omitempty"`
+
 	// HealthLastCheck is when the health check last ran; the zero value means
 	// it has not run yet, so the candidates must be asked first.
 	HealthLastCheck time.Time `json:"health_last_check,omitempty"`
@@ -89,6 +93,10 @@ type State struct {
 	// Pool is the health-check pool: at most 50 addresses that have answered
 	// in this search, spread over the blocks.
 	Pool []netip.Addr `json:"pool,omitempty"`
+
+	// PoolPorts holds, per pool address, the ports at which it answered, so a
+	// restart still asks the pool on a real port.
+	PoolPorts map[netip.Addr][]int `json:"pool_ports,omitempty"`
 
 	// Endpoints are the endpoints found earlier, with the names on their
 	// certificates. An endpoint stays until its address or port is no longer
@@ -150,7 +158,9 @@ func Load(path string) (State, error) {
 	}
 	var s State
 	if err := json.Unmarshal(b, &s); err != nil {
-		return State{}, fmt.Errorf("%w: %v", ErrDamaged, err)
+		// The parse error names the values that would not parse (an address,
+		// a time), so it is not returned: errors must never hold content.
+		return State{}, fmt.Errorf("%w: the file is not a valid search position", ErrDamaged)
 	}
 	return s, nil
 }
@@ -216,23 +226,33 @@ func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addr
 	case errors.Is(loadErr, ErrDamaged):
 		return State{Stopped: true}, nil
 	case errors.Is(loadErr, ErrMissing):
-		return fresh(ranges, ports, addrs, now)
+		return fresh(loaded, ranges, ports, addrs, now)
+	}
+	if loaded.Stopped {
+		// The search stopped until a person continues it; it does not start
+		// again by itself. A damaged file that was saved stays stopped the
+		// same way.
+		return loaded, nil
+	}
+	if loaded.Secret == [32]byte{} {
+		// The previous search finished: a new search may start, at the
+		// earliest a day after the last one, and it keeps the baselines and
+		// endpoints the previous search found.
+		if !loaded.IntervalPassed(now) {
+			return State{}, ErrIntervalNotPassed
+		}
+		return fresh(loaded, ranges, ports, addrs, now)
 	}
 	if loaded.Continue(ranges, ports) {
 		return loaded, nil
 	}
-	if loaded.Secret != [32]byte{} {
-		return State{}, ErrSearchRunning
-	}
-	if !loaded.IntervalPassed(now) {
-		return State{}, ErrIntervalNotPassed
-	}
-	return fresh(ranges, ports, addrs, now)
+	return State{}, ErrSearchRunning
 }
 
 // fresh builds the state of a brand-new search: a new secret, the original set
-// of addresses and the start time.
-func fresh(ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time) (State, error) {
+// of addresses and the start time. The baselines and endpoints of the previous
+// search carry over into the next one.
+func fresh(prev State, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time) (State, error) {
 	secret, err := NewSecret()
 	if err != nil {
 		return State{}, err
@@ -243,5 +263,7 @@ func fresh(ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time
 		Addresses: addrs,
 		Secret:    secret,
 		LastStart: now,
+		Baselines: prev.Baselines,
+		Endpoints: prev.Endpoints,
 	}, nil
 }

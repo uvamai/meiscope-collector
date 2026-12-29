@@ -53,6 +53,25 @@ func NewHealth() *Health {
 // SetPool restores the pool from the position file, keeping its order.
 func (h *Health) SetPool(pool []netip.Addr) { h.pool = slices.Clone(pool) }
 
+// SetPoolPorts restores the ports each pool address answered at.
+func (h *Health) SetPoolPorts(ports map[netip.Addr][]int) {
+	for a, ps := range ports {
+		h.ports[a] = slices.Clone(ps)
+	}
+}
+
+// PoolPorts returns, per pool address, the ports at which it answered, for the
+// position file.
+func (h *Health) PoolPorts() map[netip.Addr][]int {
+	out := make(map[netip.Addr][]int, len(h.pool))
+	for _, a := range h.pool {
+		if ps := h.ports[a]; len(ps) > 0 {
+			out[a] = slices.Clone(ps)
+		}
+	}
+	return out
+}
+
 // Pool returns the current pool, in the order the addresses joined. It is a
 // copy, so the caller may remove addresses while walking it.
 func (h *Health) Pool() []netip.Addr { return slices.Clone(h.pool) }
@@ -135,10 +154,10 @@ func (h *Health) Fail(a netip.Addr, now time.Time) {
 	delete(h.silent, a)
 }
 
-// Remove takes a failed address out of the pool.
+// Remove takes a failed address out of the pool. It keeps the failure and the
+// ask time, so the stop rule can still count them after the address left the
+// pool.
 func (h *Health) Remove(a netip.Addr) {
-	delete(h.failed, a)
-	delete(h.askedAt, a)
 	for i, p := range h.pool {
 		if p == a {
 			h.pool = append(h.pool[:i], h.pool[i+1:]...)
@@ -175,8 +194,9 @@ func (h *Health) TooManySkips(now time.Time) bool {
 }
 
 // Stopped reports whether the whole search must stop now: half or more of at
-// least four addresses failed, or all of two or three. Only addresses the
-// check asked in the last three minutes count.
+// least four addresses failed, or all of two or three. One failed address
+// never stops the search. Only addresses the check asked in the last three
+// minutes count.
 func (h *Health) Stopped(now time.Time) bool {
 	recent := 0
 	failed := 0
@@ -189,13 +209,10 @@ func (h *Health) Stopped(now time.Time) bool {
 			failed++
 		}
 	}
-	if recent == 0 {
-		return false
+	if recent >= 4 {
+		return failed*2 >= recent
 	}
-	if recent <= 3 {
-		return failed == recent
-	}
-	return failed*2 >= recent
+	return recent >= 2 && failed == recent
 }
 
 // LastCheck returns when the health check last ran (zero if never).
@@ -203,6 +220,18 @@ func (h *Health) LastCheck() time.Time { return h.lastCheck }
 
 // MarkChecked records that the health check ran now.
 func (h *Health) MarkChecked(now time.Time) { h.lastCheck = now }
+
+// Due reports whether the health check must run now: it has never run, the
+// clock was set back, or at least interval has passed since the last check.
+func (h *Health) Due(now time.Time, interval time.Duration) bool {
+	if h.lastCheck.IsZero() {
+		return true
+	}
+	if now.Before(h.lastCheck) {
+		return true // the clock was set back
+	}
+	return !now.Before(h.lastCheck.Add(interval))
+}
 
 // Continue resets the counts that "continue search" clears: the failed set,
 // the pending silences, the asked-at times and the recent skips, so the counts

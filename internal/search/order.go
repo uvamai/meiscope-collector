@@ -13,7 +13,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"maps"
-	"math/rand/v2"
 	"net/netip"
 	"slices"
 )
@@ -97,10 +96,13 @@ func NewOrder(secret [32]byte, addrs []netip.Addr) *Order {
 	o := &Order{secret: secret, longest: longest}
 	for _, p := range prefixes {
 		blockAddrs := byBlock[p]
-		sortByHMAC(secret, blockAddrs)
+		// Pad before sorting, so the empty places of a short block are spread
+		// through the order by their HMAC, not all at the end: the order must
+		// not show which block is short.
 		for len(blockAddrs) < longest {
 			blockAddrs = append(blockAddrs, netip.Addr{})
 		}
+		sortByHMAC(secret, blockAddrs)
 		o.blocks = append(o.blocks, block{prefix: p, addrs: blockAddrs})
 	}
 	for round := range longest {
@@ -128,26 +130,41 @@ func sortByHMAC(secret [32]byte, addrs []netip.Addr) {
 
 func hmacAddr(secret [32]byte, a netip.Addr) []byte {
 	h := hmac.New(sha256.New, secret[:])
-	b := a.Unmap().As4()
-	h.Write(b[:])
+	if a.IsValid() {
+		b := a.Unmap().As4()
+		h.Write(b[:])
+	} else {
+		// An empty place pads a short block to the longest one; it sorts by a
+		// fixed key, so the empty places land together.
+		h.Write([]byte{0, 0, 0, 0})
+	}
 	return h.Sum(nil)
 }
 
-// blockOrder is the block order of one round: a fresh deterministic shuffle
-// seeded by the secret and the round number, so the same secret gives the same
-// order but neighbouring blocks are not always visited in the same order.
+// blockOrder is the block order of one round: the block indices sorted by
+// HMAC-SHA256(secret, round, block), so the same secret gives the same order
+// (also after an update of Go) but neighbouring blocks are not always visited
+// in the same order.
 func (o *Order) blockOrder(round int) []int {
-	return rand.New(rand.NewChaCha8(roundSeed(o.secret, round))).Perm(len(o.blocks)) //nolint:gosec // G404: the order must be reproducible from the secret, so a seeded generator is the design
+	idx := make([]int, len(o.blocks))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int {
+		return bytes.Compare(blockKey(o.secret, round, a), blockKey(o.secret, round, b))
+	})
+	return idx
 }
 
-func roundSeed(secret [32]byte, round int) [32]byte {
+// blockKey is HMAC-SHA256(secret, round, block), the sort key of one block in
+// one round. It does not depend on Go's random package.
+func blockKey(secret [32]byte, round, block int) []byte {
 	h := hmac.New(sha256.New, secret[:])
-	var b [8]byte
-	binary.BigEndian.PutUint64(b[:], uint64(round)) //nolint:gosec // G115: round is never negative
+	var b [12]byte
+	binary.BigEndian.PutUint64(b[:8], uint64(round)) //nolint:gosec // G115: round is never negative
+	binary.BigEndian.PutUint32(b[8:], uint32(block)) //nolint:gosec // G115: block is never negative
 	h.Write(b[:])
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	return h.Sum(nil)
 }
 
 // skippedAddresses returns the first and last address of every range of /24 or

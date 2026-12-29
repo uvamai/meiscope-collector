@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -325,26 +326,38 @@ func TestWindowClosesKeepsPosition(t *testing.T) {
 	}
 }
 
-// TestThreeStartsWithoutProgressStop: three starts that make no attempt stop
-// the search until a person continues it.
+// TestThreeStartsWithoutProgressStop: three starts that make no persisted
+// progress stop the search until a person continues it. Each run's progress is
+// lost (a crash), but the pre-connection save keeps the count on disk.
 func TestThreeStartsWithoutProgressStop(t *testing.T) {
+	addrs := addrsN(8)
 	clk := clock.NewFake(t0())
-	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
-		return ProbeOutcome{Outcome: submit.OutcomeRefused}
-	}, sink), fixedSecret(), nil, []int{443})
-	st := State{Secret: fixedSecret(), Addresses: nil, TrialPassed: true}
-	st, _, _ = r.Run(context.Background(), st)
-	if st.StartsWithoutProgress != 1 {
-		t.Fatalf("first start: %d", st.StartsWithoutProgress)
+	path := filepath.Join(t.TempDir(), "search.json")
+	st := State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true}
+	for range 3 {
+		r := NewRunner(Options{
+			Clock:        clk,
+			MaxPerSecond: 10,
+			Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
+			Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+				return ProbeOutcome{Outcome: submit.OutcomeRefused}
+			},
+			Emit: (&obsSink{}).emit,
+			Save: func(s State) error { return s.Save(path) },
+		}, fixedSecret(), addrs, []int{443})
+		st, _, _ = r.Run(context.Background(), st)
+		// The process crashes here: only the pre-connection save reached disk.
+		loaded, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st = loaded
 	}
-	st, _, _ = r.Run(context.Background(), st)
-	if st.StartsWithoutProgress != 2 {
-		t.Fatalf("second start: %d", st.StartsWithoutProgress)
+	if st.StartsWithoutProgress < 3 {
+		t.Fatalf("three starts without persisted progress: count %d on disk", st.StartsWithoutProgress)
 	}
-	st, rep, _ := r.Run(context.Background(), st)
-	if !st.Stopped || !rep.Stopped {
-		t.Fatalf("three starts without progress did not stop: %+v", rep)
+	if !st.Stopped {
+		t.Fatalf("three starts without persisted progress did not stop")
 	}
 }
 
