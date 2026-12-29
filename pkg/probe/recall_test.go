@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -20,13 +21,19 @@ func cfgFor(base *pki, leaf *x509.Certificate, key crypto.Signer) *tls.Config {
 	return &tls.Config{Certificates: []tls.Certificate{tc}, NextProtos: []string{"h2"}}
 }
 
-// ipv6TLS starts a TLS server on the IPv6 loopback and returns its port. It is
-// skipped when IPv6 loopback is not available.
+// ipv6TLS starts a TLS server on the IPv6 loopback and returns its port, or 0
+// when IPv6 loopback is not available: then only the IPv6 row of the estate is
+// left out, never the whole recall (the release gate, scripts/recall.sh, sets
+// MEISCOPE_RECALL_STRICT=1 and fails instead).
 func ipv6TLS(t *testing.T, cfg *tls.Config) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
-		t.Skipf("IPv6 loopback not available: %v", err)
+		if os.Getenv("MEISCOPE_RECALL_STRICT") == "1" {
+			t.Fatalf("IPv6 loopback not available, and the release gate needs it: %v", err)
+		}
+		t.Logf("IPv6 loopback not available, its row is left out: %v", err)
+		return 0
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
@@ -75,7 +82,9 @@ func TestSeededEstateRecall(t *testing.T) {
 	seed("wildcard", probeAt("127.0.0.1", s2.port(), "www.example.test", StartTLSNone))
 	s3 := startServer(t, cfgFor(base, sanLeaf, sanKey), nil)
 	seed("SAN", probeAt("127.0.0.1", s3.port(), "alt.example.test", StartTLSNone))
-	seed("IPv6 loopback", probeAt("::1", ipv6TLS(t, tlsCfg(t, base, base.inter.Cert)), "www.example.test", StartTLSNone))
+	if p6 := ipv6TLS(t, tlsCfg(t, base, base.inter.Cert)); p6 != 0 {
+		seed("IPv6 loopback", probeAt("::1", p6, "www.example.test", StartTLSNone))
+	}
 
 	// One certificate on two ports.
 	s4a := startServer(t, tlsCfg(t, base, base.inter.Cert), nil)

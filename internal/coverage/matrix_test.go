@@ -71,11 +71,23 @@ func TestCoverageMatrix(t *testing.T) {
 			t.Errorf("protocol %q is missing from the coverage matrix", p)
 		}
 	}
-	if err := os.MkdirAll("testdata", 0o750); err != nil {
-		t.Fatal(err)
+	// The committed copy must match what the code renders, so a drift is seen
+	// in review; regenerate with MEISCOPE_WRITE_MATRIX=1.
+	path := filepath.Join("testdata", "coverage-matrix.txt")
+	if os.Getenv("MEISCOPE_WRITE_MATRIX") == "1" {
+		if err := os.MkdirAll("testdata", 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(renderMatrix()), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join("testdata", "coverage-matrix.txt"), []byte(renderMatrix()), 0o600); err != nil {
-		t.Fatal(err)
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the committed matrix cannot be read (regenerate with MEISCOPE_WRITE_MATRIX=1): %v", err)
+	}
+	if string(committed) != renderMatrix() {
+		t.Error("the committed coverage matrix differs from the code: regenerate with MEISCOPE_WRITE_MATRIX=1 and review the change")
 	}
 }
 
