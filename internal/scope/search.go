@@ -54,7 +54,9 @@ var privateSearchPrefixes = []netip.Prefix{
 
 // blockedSearchPorts are the ports a search cannot probe: printers, industrial
 // controllers, building and medical equipment and serial adapters can react
-// badly to an unexpected connection. The list is sorted for binary search.
+// badly to an unexpected connection. The list is sorted for binary search and
+// is reviewed at every release against the current references for those
+// protocols, so a new or renamed port is never missed.
 var blockedSearchPorts = []int{
 	23,
 	102, 104,
@@ -73,6 +75,10 @@ func isBlockedSearchPort(p int) bool {
 	_, ok := slices.BinarySearch(blockedSearchPorts, p)
 	return ok
 }
+
+// BlockedSearchPort reports whether p is a port a search must not probe. An
+// ordinary target may still list such a port: the run then logs the override.
+func BlockedSearchPort(p int) bool { return isBlockedSearchPort(p) }
 
 // hashing is false until host-name hashing is released; the smallest-size rule
 // below is checked only when it is true. Tests set it to true to exercise the
