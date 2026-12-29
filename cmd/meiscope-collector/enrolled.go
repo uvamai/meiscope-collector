@@ -345,11 +345,11 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		// on.
 		rt.denyErr = err
 		deny = nil
-		msg := blockedByDenyMessage
 		if ctEvery == 0 {
-			msg = blockedByDenyNoCTMessage
+			rt.log.ErrorContext(context.Background(), blockedByDenyNoCTMessage, "error", err)
+		} else {
+			rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
 		}
-		rt.log.ErrorContext(context.Background(), msg, "error", err)
 	}
 	allow, allowErr := loadInternalAllow(getenv)
 	var allowUnreadable bool
