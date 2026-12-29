@@ -27,8 +27,12 @@ type listener struct {
 }
 
 func listen(t *testing.T, handle func(net.Conn)) *listener {
+	return listenAt(t, "127.0.0.1", handle)
+}
+
+func listenAt(t *testing.T, host string, handle func(net.Conn)) *listener {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,16 +248,16 @@ func TestPauseStopsAtOnce(t *testing.T) {
 	var s sink
 	go func() { _, err := r.Run(context.Background(), sc, s.emit); done <- err }()
 	deadline := time.Now().Add(5 * time.Second)
-	for open() < 4 && time.Now().Before(deadline) {
+	for open() < maxPerHost && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if open() == 0 {
 		t.Fatal("no connection opened")
 	}
-	// Only the burst may have dialled so far: the rate holds every other
-	// target back in the pacer.
-	if got := conns(); got != 4 {
-		t.Fatalf("before pause: %d connections, want %d (the burst)", got, 4)
+	// Only the per-host cap may have dialled so far: every target is on one
+	// address, so the cap holds the rest back.
+	if got := conns(); got != maxPerHost {
+		t.Fatalf("before pause: %d connections, want %d (the per-host cap)", got, maxPerHost)
 	}
 	start := time.Now()
 	r.Pause()
@@ -277,14 +281,14 @@ func TestPauseStopsAtOnce(t *testing.T) {
 		t.Fatalf("pause took %v", took)
 	}
 	// Nothing new may have been dialled by the time the run returned.
-	if got := conns(); got != 4 {
-		t.Fatalf("at pause: %d connections, want %d", got, 4)
+	if got := conns(); got != maxPerHost {
+		t.Fatalf("at pause: %d connections, want %d", got, maxPerHost)
 	}
 	// Wait past the pacer's next dial, due 2 s after the start: a queue that
 	// goes on dialling after Pause returned would not be seen before then.
 	time.Sleep(2500 * time.Millisecond)
-	if after := conns(); after != 4 {
-		t.Fatalf("connections after pause: %d, want %d", after, 4)
+	if after := conns(); after != maxPerHost {
+		t.Fatalf("connections after pause: %d, want %d", after, maxPerHost)
 	}
 	if len(s.obs) != 0 {
 		t.Fatalf("%d observations from cancelled attempts", len(s.obs))

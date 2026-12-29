@@ -132,16 +132,16 @@ func TestRunCancelClosesConnections(t *testing.T) {
 	go func() { _, err := r.Run(ctx, sc, s.emit); done <- err }()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for open() < 4 && time.Now().Before(deadline) {
+	for open() < maxPerHost && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if open() == 0 {
 		t.Fatal("no connection opened")
 	}
-	// Only the burst may have dialled so far: the rate holds every other
-	// target back in the pacer.
-	if got := conns(); got != 4 {
-		t.Fatalf("before cancel: %d connections, want %d (the burst)", got, 4)
+	// Only the per-host cap may have dialled so far: every target is on one
+	// address, so the cap holds the rest back.
+	if got := conns(); got != maxPerHost {
+		t.Fatalf("before cancel: %d connections, want %d (the per-host cap)", got, maxPerHost)
 	}
 	cancel()
 	select {
@@ -153,8 +153,8 @@ func TestRunCancelClosesConnections(t *testing.T) {
 		t.Fatal("cancel did not end the run in 10 s")
 	}
 	// Nothing new may have been dialled by the time the run returned.
-	if got := conns(); got != 4 {
-		t.Fatalf("at cancel: %d connections, want %d", got, 4)
+	if got := conns(); got != maxPerHost {
+		t.Fatalf("at cancel: %d connections, want %d", got, maxPerHost)
 	}
 	deadline = time.Now().Add(2 * time.Second)
 	for open() != 0 && time.Now().Before(deadline) {
@@ -166,7 +166,7 @@ func TestRunCancelClosesConnections(t *testing.T) {
 	// Wait past the pacer's next dial, due 2 s after the start: a queue that
 	// goes on dialling after Run returned would not be seen before then.
 	time.Sleep(2500 * time.Millisecond)
-	if after := conns(); after != 4 {
-		t.Fatalf("connections after cancel: %d, want %d", after, 4)
+	if after := conns(); after != maxPerHost {
+		t.Fatalf("connections after cancel: %d, want %d", after, maxPerHost)
 	}
 }
