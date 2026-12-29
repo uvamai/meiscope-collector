@@ -473,6 +473,33 @@ func TestSavedRenewalWarningTextWithoutTheFileName(t *testing.T) {
 	}
 }
 
+// TestSavedRenewalStatusKeepsTheLastError: after a failure and then a success,
+// the status shows the success and still the error text of the last failure,
+// through the same error text hook.
+func TestSavedRenewalStatusKeepsTheLastError(t *testing.T) {
+	s := newSavedRun(t)
+	s.r.ErrorText = func(err error) string { return "shown: " + err.Error() }
+	var fail error
+	ran := enrol.OnFlush(
+		func(st *identity.Store) error { return errors.Join(fail, st.FlushRenewal()) },
+		func(st *identity.Store) error { return st.FlushIdentity() })
+	defer ran()
+	s.due()
+	fail = errors.New("disk error before use")
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	if st := s.r.Status(); st.Failures != 1 || st.LastError != "shown: disk error before use" {
+		t.Fatalf("after the failure: %+v", st)
+	}
+	fail = nil
+	s.clk.Advance(enrol.UseAfter)
+	s.step(enrol.UseAfter)
+	st := s.r.Status()
+	if st.Failures != 0 || st.LastRenewed.IsZero() || st.LastError != "shown: disk error before use" {
+		t.Fatalf("after the success: %+v", st)
+	}
+}
+
 // TestTimesOfASavedRenewal: other tests use the constant, so only this one
 // notices another value.
 func TestTimesOfASavedRenewal(t *testing.T) {

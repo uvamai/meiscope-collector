@@ -175,7 +175,7 @@ func (r *Renewer) use(ctx context.Context) (time.Duration, bool) {
 	now := r.Clock.Now()
 	r.saved = savedRenewal{stage: stageUsed, since: now}
 	r.mu.Lock()
-	r.failures, r.lastErr, r.lastRenewed = 0, nil, now
+	r.failures, r.lastRenewed = 0, now // the last error stays until another one comes
 	r.mu.Unlock()
 	r.log().InfoContext(ctx, "collector certificate renewed",
 		"collector_id", r.Store.CollectorID(), "not_after", r.Store.NotAfter(), "renew_at", r.Store.RenewAt())
