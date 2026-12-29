@@ -137,13 +137,13 @@ func hmacAddr(secret [32]byte, a netip.Addr) []byte {
 // seeded by the secret and the round number, so the same secret gives the same
 // order but neighbouring blocks are not always visited in the same order.
 func (o *Order) blockOrder(round int) []int {
-	return rand.New(rand.NewChaCha8(roundSeed(o.secret, round))).Perm(len(o.blocks))
+	return rand.New(rand.NewChaCha8(roundSeed(o.secret, round))).Perm(len(o.blocks)) //nolint:gosec // G404: the order must be reproducible from the secret, so a seeded generator is the design
 }
 
 func roundSeed(secret [32]byte, round int) [32]byte {
 	h := hmac.New(sha256.New, secret[:])
 	var b [8]byte
-	binary.BigEndian.PutUint64(b[:], uint64(round))
+	binary.BigEndian.PutUint64(b[:], uint64(round)) //nolint:gosec // G115: round is never negative
 	h.Write(b[:])
 	var out [32]byte
 	copy(out[:], h.Sum(nil))

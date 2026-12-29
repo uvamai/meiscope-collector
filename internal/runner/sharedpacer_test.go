@@ -44,7 +44,7 @@ func TestSharedPacerTotalRate(t *testing.T) {
 	// A high per-/24 rate so only the total rate limits.
 	pc := newPacerShared(shared, scope.ScanPolicy{RatePer24: 1000, Burst: 1000}, func() bool { return false }, totalRatePerSecond)
 	for i := range 11 {
-		a := netip.AddrFrom4([4]byte{10, byte(i), 0, 1}) // a fresh /24 each time
+		a := netip.AddrFrom4([4]byte{10, byte(i % 250), 0, 1}) // a fresh /24 each time
 		if err := pc.wait(context.Background(), a); err != nil {
 			t.Fatal(err)
 		}

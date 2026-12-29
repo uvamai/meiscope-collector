@@ -29,16 +29,6 @@ func (s *obsSink) emit(o submit.Observation) error {
 	return nil
 }
 
-func (s *obsSink) outcomes() map[string]int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := map[string]int{}
-	for _, o := range s.obs {
-		m[o.Outcome]++
-	}
-	return m
-}
-
 // addrsN returns n addresses, each in its own /24.
 func addrsN(n int) []netip.Addr {
 	out := make([]netip.Addr, n)

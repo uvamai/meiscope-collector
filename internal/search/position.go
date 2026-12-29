@@ -30,7 +30,7 @@ type State struct {
 	Addresses []netip.Addr `json:"addresses"`
 
 	// Secret is the random-order secret; it is deleted when the search ends.
-	Secret [32]byte `json:"secret"`
+	Secret [32]byte `json:"secret"` //nolint:gosec // G117: kept on purpose in the 0600 position file and deleted when the search ends
 
 	// Step is the position: the number of (port, address) attempts already
 	// made. Only attempts really made move it.
