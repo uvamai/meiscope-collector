@@ -204,10 +204,13 @@ func (h *Health) LastCheck() time.Time { return h.lastCheck }
 func (h *Health) MarkChecked(now time.Time) { h.lastCheck = now }
 
 // Continue resets the counts that "continue search" clears: the failed set,
-// the pending silences and the asked-at times. Skipped blocks stay skipped (the
-// runner keeps them in the state), and the pool keeps its addresses.
+// the pending silences, the asked-at times and the recent skips, so the counts
+// for "half of at least four" and "three blocks" start again at zero. Skipped
+// blocks stay skipped (the runner keeps them in the state), and the pool keeps
+// its addresses.
 func (h *Health) Continue() {
 	clear(h.silent)
 	clear(h.failed)
 	clear(h.askedAt)
+	clear(h.skipped)
 }

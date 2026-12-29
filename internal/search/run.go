@@ -249,7 +249,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			}
 		}
 		a := r.attemptSeq[i]
-		if r.skip(a) {
+		if r.skip(a, state.SkippedBlocks) {
 			state.Step = i + 1 // skipped at once, without waiting
 			continue
 		}
@@ -315,7 +315,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 				return nil // the window closed; the trial waits
 			}
 			a := r.attemptSeq[i]
-			if r.skip(a) {
+			if r.skip(a, state.SkippedBlocks) {
 				continue
 			}
 			out, perr := r.probe(ctx, a.addr, a.port)
@@ -598,10 +598,18 @@ func (r *Runner) noteEndpoint(state *State, a netip.Addr, port int) {
 	}
 }
 
-// skip reports whether an attempt was taken out of the order (its address or
-// port is no longer searched).
-func (r *Runner) skip(a attempt) bool {
-	return r.o.SkipAddrs[a.addr] || r.o.SkipPorts[a.port]
+// skip reports whether an attempt is out of the order: its address or port is
+// no longer searched, or its block was skipped by the health check.
+func (r *Runner) skip(a attempt, skipped []netip.Prefix) bool {
+	if r.o.SkipAddrs[a.addr] || r.o.SkipPorts[a.port] {
+		return true
+	}
+	for _, p := range skipped {
+		if p.Contains(a.addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // probe paces, books an open connection, probes and releases it. A pacing error
@@ -623,12 +631,14 @@ func (r *Runner) probe(ctx context.Context, addr netip.Addr, port int) (ProbeOut
 }
 
 // Continue lets a stopped search go on without repeating the check that
-// stopped it: it clears the stopped flag and the starts-without-progress count,
-// so the own-side error counts start again at zero on the next run. Skipped
-// blocks stay skipped until the next search.
+// stopped it: it clears the stopped flag, the starts-without-progress count and
+// the recent skips, so the own-side error counts and the "three blocks" count
+// start again at zero on the next run. Skipped blocks stay skipped until the
+// next search.
 func Continue(state *State) {
 	state.Stopped = false
 	state.StartsWithoutProgress = 0
+	state.SkippedAt = nil
 }
 
 // observation builds the observation of one search attempt. It carries only

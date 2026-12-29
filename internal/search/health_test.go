@@ -161,8 +161,8 @@ func TestHealthTooManySkips(t *testing.T) {
 	}
 }
 
-// TestHealthContinueResets: continue clears the failures and silences but keeps
-// the pool and the skipped blocks.
+// TestHealthContinueResets: continue clears the failures, the silences and the
+// recent skips, so the stop counts start again at zero, but keeps the pool.
 func TestHealthContinueResets(t *testing.T) {
 	h := NewHealth()
 	now := t0()
@@ -180,7 +180,7 @@ func TestHealthContinueResets(t *testing.T) {
 	if !slices.Equal(h.Pool(), []netip.Addr{a}) {
 		t.Fatalf("continue lost the pool: %v", h.Pool())
 	}
-	if !h.TooManySkips(now) {
-		t.Fatalf("continue cleared the skipped blocks")
+	if h.TooManySkips(now) {
+		t.Fatalf("continue kept the recent skips")
 	}
 }

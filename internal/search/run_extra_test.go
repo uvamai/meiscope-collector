@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -335,5 +336,51 @@ func TestFirstConnectionDelayed(t *testing.T) {
 	}
 	if d := firstAt.Sub(t0()); d < StartDelay {
 		t.Fatalf("first connection %v after the start, want at least %v", d, StartDelay)
+	}
+}
+
+// TestSkippedBlockNotProbed: an address in a skipped block is never probed.
+func TestSkippedBlockNotProbed(t *testing.T) {
+	addrs := addrsN(8)
+	clk := clock.NewFake(t0())
+	sink := &obsSink{}
+	var probed []netip.Addr
+	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+		probed = append(probed, a)
+		return ProbeOutcome{Outcome: submit.OutcomeRefused}
+	}, sink), fixedSecret(), addrs, []int{443})
+	st := State{
+		Secret: fixedSecret(), Addresses: addrs, TrialPassed: true,
+		SkippedBlocks: []netip.Prefix{mustPrefix("10.0.0.0/24")},
+	}
+	if _, _, err := r.Run(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(probed, addrs[0]) {
+		t.Fatalf("a skipped block was probed: %v", probed)
+	}
+	if len(probed) != 7 {
+		t.Fatalf("probed %d, want 7", len(probed))
+	}
+}
+
+// TestContinueKeepsSkippedBlocks: continue clears the stop and the recent
+// skips but keeps the skipped blocks until the next search.
+func TestContinueKeepsSkippedBlocks(t *testing.T) {
+	s := State{
+		Stopped:               true,
+		StartsWithoutProgress: 3,
+		SkippedBlocks:         []netip.Prefix{mustPrefix("10.20.0.0/24")},
+		SkippedAt:             map[netip.Prefix]time.Time{mustPrefix("10.20.0.0/24"): t0()},
+	}
+	Continue(&s)
+	if s.Stopped || s.StartsWithoutProgress != 0 {
+		t.Fatalf("continue did not clear the stop: %+v", s)
+	}
+	if len(s.SkippedAt) != 0 {
+		t.Fatalf("continue kept the recent skips: %+v", s.SkippedAt)
+	}
+	if len(s.SkippedBlocks) != 1 {
+		t.Fatalf("continue lost the skipped blocks: %+v", s.SkippedBlocks)
 	}
 }
