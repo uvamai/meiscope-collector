@@ -19,7 +19,9 @@ import (
 // credential file is moved away or repaired while the service runs. A service
 // that starts blocked must stay blocked until it is restarted.
 func TestSentinelBlockedServiceStartsToSend(t *testing.T) {
-	for name, c := range map[string]struct{ start, change func(t *testing.T, dir string) }{
+	for name, c := range map[string]struct {
+		start, change func(t *testing.T, dir string)
+	}{
 		"key without mark, file moved away": {
 			func(t *testing.T, dir string) { storeHostnameKey(t, dir, privacy.NewKey().Text()) },
 			func(t *testing.T, dir string) {

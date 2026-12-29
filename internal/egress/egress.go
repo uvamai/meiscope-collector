@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/cabundle"
@@ -95,6 +96,108 @@ func (e *proxyConnectError) NoName() string {
 	return fmt.Sprintf("the proxy answered HTTP %d", e.status)
 }
 
+// redactor removes the proxy credential, raw and base64-encoded, from error
+// text. A hostile proxy that echoes the sign-in in a malformed answer makes
+// Go's transport quote it; the redactor takes it out of every error that
+// flows through a round tripper it wraps.
+type redactor struct {
+	mu     sync.Mutex
+	values []string
+}
+
+func (r *redactor) add(v string) {
+	if v == "" {
+		return
+	}
+	enc := base64.StdEncoding.EncodeToString([]byte(v))
+	r.mu.Lock()
+	r.values = append(r.values, enc, v)
+	r.mu.Unlock()
+}
+
+// wrap returns rt with the redaction of r, or rt itself when there is nothing
+// to redact.
+func (r *redactor) wrap(rt http.RoundTripper) http.RoundTripper {
+	if r == nil || rt == nil {
+		return rt
+	}
+	return &redacting{next: rt, red: r}
+}
+
+func (r *redactor) err(err error) error {
+	if err == nil || r == nil {
+		return err
+	}
+	r.mu.Lock()
+	values := append([]string(nil), r.values...)
+	r.mu.Unlock()
+	if len(values) == 0 {
+		return err
+	}
+	text := err.Error()
+	changed := false
+	for _, v := range values {
+		if strings.Contains(text, v) {
+			text = strings.ReplaceAll(text, v, "[redacted]")
+			changed = true
+		}
+	}
+	if !changed {
+		return err
+	}
+	return &redactedError{text: text, err: err}
+}
+
+// redacting is an http.RoundTripper that redacts proxy credentials from
+// errors.
+type redacting struct {
+	next http.RoundTripper
+	red  *redactor
+}
+
+func (t *redacting) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err != nil {
+		err = t.red.err(err)
+	}
+	return resp, err
+}
+
+func (t *redacting) CloseIdleConnections() {
+	if c, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+// redactedError is an error whose text cannot carry a proxy credential.
+type redactedError struct {
+	text string
+	err  error
+}
+
+func (e *redactedError) Error() string { return e.text }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactors maps each transport built with a proxy credential to the redactor
+// that knows its value, so that Redacted can wrap the round tripper a caller
+// puts around it (identity.Store.Transport clones the transport, so the
+// wrapping has to happen above the clone).
+var redactors sync.Map // *http.Transport -> *redactor
+
+// Redacted wraps rt with the redaction of the proxy credential that t carries,
+// or returns rt when t has none. Callers that layer their own round tripper
+// over the transport returned by Transport wrap it this way, so that a broken
+// proxy cannot leak the sign-in in an error.
+func Redacted(t *http.Transport, rt http.RoundTripper) http.RoundTripper {
+	if t == nil {
+		return rt
+	}
+	if r, ok := redactors.Load(t); ok {
+		return r.(*redactor).wrap(rt)
+	}
+	return rt
+}
+
 // Transport returns an http.Transport for cfg. creds may be nil when no
 // proxy credential is configured.
 func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transport, error) {
@@ -150,6 +253,8 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 		if creds == nil {
 			return nil, errors.New("MEISCOPE_PROXY_CREDENTIAL is set but there is no credential source")
 		}
+		red := new(redactor)
+		redactors.Store(t, red)
 		ref := cfg.CredentialRef
 		t.GetProxyConnectHeader = func(ctx context.Context, proxyURL *url.URL, _ string) (http.Header, error) {
 			s, err := credential.For(creds, credential.UserProxy).Get(ctx, ref)
@@ -157,6 +262,7 @@ func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transpo
 				return nil, fmt.Errorf("proxy %s: credential %s: %w", proxyURL.Host, ref, err)
 			}
 			v := s.Reveal()
+			red.add(v)
 			if !strings.Contains(v, ":") {
 				return nil, fmt.Errorf("proxy %s: credential %s must be user:password", proxyURL.Host, ref)
 			}

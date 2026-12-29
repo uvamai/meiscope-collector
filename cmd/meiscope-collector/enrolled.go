@@ -132,7 +132,7 @@ func enrolledCoreClient(held bool, getenv func(string) string, coreURL string, b
 			return nil, nil, err
 		}
 	}
-	return egress.Client(store.Transport(base), timeout), store, nil
+	return egress.Client(egress.Redacted(base, store.Transport(base)), timeout), store, nil
 }
 
 // renewedSince answers the core's 401 in adapter run --every and ct-poll
@@ -218,10 +218,10 @@ type enrolledRuntime struct {
 
 	readMode func(context.Context) (privacy.Policy, error) // see loadMode
 
-	mu           sync.Mutex
-	mode         *statedir.Lock // nothing is scanned or polled without it (waitForMode)
-	policy       privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
-	policyErr    error          // why there is none
+	mu        sync.Mutex
+	mode      *statedir.Lock // nothing is scanned or polled without it (waitForMode)
+	policy    privacy.Policy // the zero one, with which nothing is scanned or polled, until loadMode
+	policyErr error          // why there is none
 	// The mode that loadMode accepted at the start, and why it did not. The
 	// one-minute re-check of the credential file (checkCredentialFile) may take
 	// the mode away and may give back only this one; a service that started
@@ -230,10 +230,10 @@ type enrolledRuntime struct {
 	startErr    error
 	// rechecking is set while the re-check has blocked the service, so that it
 	// looks again every minute until both files are right again.
-	rechecking bool
-	denyErr      error          // why the internal deny line cannot be read: every scan is refused
-	allowErr     error          // why the internal allow line cannot be read: no private address is scanned
-	allowMissing bool           // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
+	rechecking   bool
+	denyErr      error // why the internal deny line cannot be read: every scan is refused
+	allowErr     error // why the internal allow line cannot be read: no private address is scanned
+	allowMissing bool  // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
 	expired      bool
 	// The core answered 401 to an mTLS call: refusedAt is when it first did
 	// with the certificate generation refusedGen, and refused is set once
@@ -294,9 +294,9 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	// answer on it (scope fetch, submission, owned domains, renewal) is
 	// watched for a core that refuses this collector (noteCoreAnswer).
 	var rt *enrolledRuntime // set below, before the first request
-	hc := egress.Client(&answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
+	hc := egress.Client(egress.Redacted(base, &answerWatch{next: store.Transport(base), gen: store.Generation, note: func(ctx context.Context, gen uint64, status int) {
 		rt.noteCoreAnswer(ctx, gen, status)
-	}}, time.Minute)
+	}}), time.Minute)
 	// Until the mode is read nothing is sent; renewal, scopes and owned domains
 	// do not pass the gate.
 	mode := modeSource(func() privacy.Policy { return rt.currentMode() })
