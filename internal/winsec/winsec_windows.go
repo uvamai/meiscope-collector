@@ -539,3 +539,112 @@ func openAt(dir *os.File, name string, access, disposition, kind uint32, sd *win
 	}
 	return os.NewFile(uintptr(h), full), nil
 }
+
+// shapeOf reads what f is open on: whether it is a disk file, a link and a
+// directory, without owner and rights.
+func shapeOf(f *os.File) (object, error) {
+	var o object
+	err := control(f, func(h windows.Handle) error {
+		var err error
+		o, err = shape(h)
+		return err
+	})
+	return o, err
+}
+
+// RemoveRoot removes name in root and everything it holds, by handle and never
+// by path. A link of any kind is removed as a link and never entered; a
+// directory is emptied through its own handle. What cannot be removed is given
+// to report, and the removal goes on.
+func RemoveRoot(root *os.Root, name string, report func(error)) {
+	dir, err := root.Open(".")
+	if err != nil {
+		report(fmt.Errorf("%s: %w", filepath.Join(root.Name(), name), err))
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	RemoveTree(treeRemover{dir: dir}, name, report)
+}
+
+// treeRemover is a Remover over one open directory handle.
+type treeRemover struct{ dir *os.File }
+
+func (t treeRemover) Entries() ([]string, error) {
+	entries, err := t.dir.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", t.dir.Name(), err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names, nil
+}
+
+func (t treeRemover) Open(name string) (EntryKind, Remover, error) {
+	f, err := openAt(t.dir, name, windows.FILE_GENERIC_READ|windows.DELETE, windows.FILE_OPEN, windows.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	o, err := shapeOf(f)
+	if err != nil {
+		_ = f.Close()
+		return 0, nil, err
+	}
+	switch {
+	case o.reparse:
+		_ = f.Close()
+		return EntryLink, nil, nil
+	case o.dir:
+		return EntryDir, treeRemover{dir: f}, nil
+	default:
+		_ = f.Close()
+		return EntryFile, nil, nil
+	}
+}
+
+func (t treeRemover) Remove(name string) error {
+	f, err := openAt(t.dir, name, windows.DELETE, windows.FILE_OPEN, windows.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	if err != nil {
+		return err
+	}
+	return errors.Join(remove(f), f.Close())
+}
+
+func (t treeRemover) Close() error { return t.dir.Close() }
+
+// RemoveRootSelf removes the directory root itself, but only when it is then
+// empty. It opens the directory above root without following a link and removes
+// the last part of root by handle; a root that holds something is left as it
+// is, with its contents. What cannot be removed is given to report.
+func RemoveRootSelf(root *os.Root, report func(error)) {
+	path := root.Name()
+	above, name, err := openAbove(path)
+	if err != nil {
+		report(err)
+		return
+	}
+	defer func() { _ = above.Close() }()
+	f, err := openAt(above, name, windows.FILE_GENERIC_READ|windows.DELETE, windows.FILE_OPEN, windows.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	if err != nil {
+		report(fmt.Errorf("%s: %w", path, err))
+		return
+	}
+	defer func() { _ = f.Close() }()
+	o, err := shapeOf(f)
+	if err != nil || o.reparse || !o.dir {
+		report(fmt.Errorf("%s: it is not our folder any more (%v)", path, err))
+		return
+	}
+	entries, err := f.ReadDir(1)
+	if err != nil {
+		report(fmt.Errorf("%s: %w", path, err))
+		return
+	}
+	if len(entries) > 0 {
+		return // it holds something that is not ours: leave it and its contents
+	}
+	if err := remove(f); err != nil {
+		report(fmt.Errorf("%s: %w", path, err))
+	}
+}

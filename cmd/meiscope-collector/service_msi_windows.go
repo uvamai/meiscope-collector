@@ -31,6 +31,7 @@ import (
 const serviceUsage = `
   service prepare      make the folders of the installed collector and restrict its Windows service; safe to repeat
   service run          for Windows only: the service itself
+  service remove-state remove the state, logs and settings of a removed collector; the installer calls it
 `
 
 // Files in the folder of the logs. Only the service writes there: it could leave a
@@ -50,6 +51,8 @@ func serviceCmd(args []string, stdout, stderr io.Writer, process func(string) st
 		err = winservice.Run(func(ctx context.Context) (winservice.Job, error) { return startService(ctx, process) })
 	case "prepare":
 		err = prepareService(stdout)
+	case "remove-state":
+		err = removeStateCmd(stderr, process)
 	default:
 		fmt.Fprint(stderr, usage+serviceUsage)
 		return 2
@@ -263,4 +266,48 @@ func notOurs(err error) error {
 		return fmt.Errorf("%w. It is not as the installer makes it, so somebody else may have made it: it was not changed. Look at what is in it, move it away as an administrator, and run this again", err)
 	}
 	return err
+}
+
+// removeStateCmd removes the state, logs and settings of a collector that the
+// installer has removed. It runs only when the service is gone. The state goes
+// only with DELETESTATE=1, and never when Windows rollback is switched off.
+// What cannot be removed is named and the removal goes on.
+func removeStateCmd(stderr io.Writer, getenv func(string) string) error {
+	deleteState := strings.TrimSpace(getenv("DELETESTATE")) == "1"
+	rollbackOff := strings.TrimSpace(getenv("DISABLEROLLBACK")) == "1"
+	if err := removeStateDecide(serviceGone, deleteState, rollbackOff); err != nil {
+		return err
+	}
+	root, err := winsec.OpenRoot(installDir(), winsec.ServiceReads)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	report := func(err error) { fmt.Fprintln(stderr, err) }
+	winsec.RemoveRoot(root, logDir, report)
+	winsec.RemoveRoot(root, settings.File, report)
+	if deleteState {
+		winsec.RemoveRoot(root, filepath.Base(identity.DefaultDir()), report)
+	}
+	winsec.RemoveRootSelf(root, report)
+	return nil
+}
+
+// serviceGone returns nil when the service of the collector is not there, or
+// why the state must stay.
+func serviceGone() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("the service manager of Windows: %w", err)
+	}
+	defer func() { _ = m.Disconnect() }()
+	s, err := m.OpenService(winservice.Name)
+	switch {
+	case err == nil:
+		_ = s.Close()
+		return errors.New("the service is still there: the state was not removed")
+	case !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
+		return fmt.Errorf("the service %s: %w", winservice.Name, err)
+	}
+	return nil
 }
