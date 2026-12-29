@@ -229,6 +229,12 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err != nil {
 		return fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
 	}
+	// The identity lock is given back before the finish, so that the finish can
+	// restart the service without a lock the service also takes standing in the
+	// way. Release may be called again (the deferred call below is a no-op then).
+	if err := held.Release(); err != nil {
+		return fmt.Errorf("the identity was saved, but the lock of the state directory could not be given back: %w", err)
+	}
 	if tf != nil {
 		if werr := tf.wipe(); werr != nil {
 			fmt.Fprintf(stderr, "warning: could not wipe the token file %s (%v); the code is used, but delete the file\n", tf.path, werr)
