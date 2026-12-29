@@ -241,29 +241,32 @@ func (s *SharedPacer) Wait(ctx context.Context, policy scope.ScanPolicy, totalRa
 	return newPacerShared(s, policy, paused, totalRate).wait(ctx, a)
 }
 
-// Acquire books an open connection to a, blocking until the collector-wide and
-// per-host limits allow it, or until ctx ends.
+// Acquire books an open connection to a, blocking until the per-host and the
+// collector-wide limits allow it, or until ctx ends. The per-host slot is taken
+// first, so two open connections to one address do not hold every collector
+// slot away from the other addresses.
 func (s *SharedPacer) Acquire(ctx context.Context, a netip.Addr) error {
-	select {
-	case s.open <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 	h := s.hostSem(a)
 	select {
 	case h.ch <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case s.open <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		<-s.open
+		<-h.ch
 		return ctx.Err()
 	}
 }
 
-// Release gives back an open connection booked with Acquire.
+// Release gives back an open connection booked with Acquire, in the reverse
+// order of Acquire: the collector-wide slot first, then the per-host slot.
 func (s *SharedPacer) Release(a netip.Addr) {
 	h := s.hostSem(a)
-	<-h.ch
 	<-s.open
+	<-h.ch
 }
 
 func (s *SharedPacer) hostSem(a netip.Addr) *hostSem {

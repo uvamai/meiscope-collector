@@ -306,6 +306,13 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 				if err := r.pace.Acquire(ctx, a); err != nil {
 					return err
 				}
+				// The window may have closed, or the run may have been
+				// paused, while this target waited for a slot: check again
+				// and give the slot back rather than dial late.
+				if err := pc.check(); err != nil {
+					r.pace.Release(a)
+					return err
+				}
 				dialled = a
 				return nil
 			},
