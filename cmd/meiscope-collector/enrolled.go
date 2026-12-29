@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -233,6 +235,10 @@ type enrolledRuntime struct {
 	ctStop     context.CancelFunc // cancels the CT poll in progress; nil when none
 	ctLast     time.Time
 	ctErr      error
+
+	credPaths   []credential.FileSource
+	credStates  []credFileState
+	credChecked time.Time
 }
 
 // newEnrolledRuntime loads the identity in the state directory and checks
@@ -392,6 +398,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 			return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, "", io.Discard, log)
 		}
 	}
+	rt.watchCredentialFile(getenv)
 	return rt, nil
 }
 
@@ -572,8 +579,90 @@ func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 	return err
 }
 
+// credentialCheckEvery is how often the service looks whether the credential
+// file changed or became unreadable.
+const credentialCheckEvery = time.Minute
+
+// credentialChangedMessage is logged once for a change of the credential file.
+// It holds no path and no content.
+const credentialChangedMessage = "the credential file changed or cannot be read; the privacy mode and its key are checked again"
+
+// credFileState is what the service remembers of one credential file: its
+// bytes when it can be read, that it is not there, or that it cannot be read.
+type credFileState struct {
+	kind byte // 0 absent, 1 readable, 2 unreadable
+	sum  [sha256.Size]byte
+}
+
+func readCredFileState(src credential.FileSource) credFileState {
+	b, err := src.Raw()
+	switch {
+	case err == nil:
+		return credFileState{kind: 1, sum: sha256.Sum256(b)}
+	case errors.Is(err, fs.ErrNotExist):
+		return credFileState{}
+	default:
+		return credFileState{kind: 2}
+	}
+}
+
+// watchCredentialFile reads the credential files at the start: the one the
+// settings name, and the one in the state directory when the settings name
+// another.
+func (rt *enrolledRuntime) watchCredentialFile(getenv func(string) string) {
+	src, elsewhere, err := credentialFiles(getenv)
+	if err != nil {
+		return
+	}
+	places := []credential.FileSource{src}
+	if elsewhere {
+		places = append(places, defaultFiles(getenv))
+	}
+	rt.credPaths = places
+	rt.credStates = make([]credFileState, len(places))
+	for i, place := range places {
+		rt.credStates[i] = readCredFileState(place)
+	}
+	rt.credChecked = rt.clk.Now()
+}
+
+// checkCredentialFile re-reads the credential files once a minute. On a
+// change of the bytes or when a file becomes unreadable it logs one line and
+// runs the key checks again, which decide whether the service may go on.
+func (rt *enrolledRuntime) checkCredentialFile() {
+	if len(rt.credPaths) == 0 {
+		return
+	}
+	now := rt.clk.Now()
+	if now.Before(rt.credChecked.Add(credentialCheckEvery)) {
+		return
+	}
+	rt.credChecked = now
+	changed := false
+	for i, place := range rt.credPaths {
+		st := readCredFileState(place)
+		if st != rt.credStates[i] {
+			rt.credStates[i] = st
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	rt.log.Warn(credentialChangedMessage)
+	if rt.readMode == nil {
+		return
+	}
+	p, err := rt.readMode(context.Background())
+	rt.shown.set(p)
+	rt.mu.Lock()
+	rt.policy, rt.policyErr = p, err
+	rt.mu.Unlock()
+}
+
 // idle is called every idle interval by serve.
 func (rt *enrolledRuntime) idle() {
+	rt.checkCredentialFile()
 	if rt.isExpired() {
 		rt.log.Error("the collector certificate has expired: the collector no longer calls the core", "action", enrol.ErrExpired)
 	}
