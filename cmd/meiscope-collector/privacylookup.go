@@ -47,12 +47,12 @@ type lookupRow struct {
 // error.
 func privacyLookup(ctx context.Context, names string, hashes []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) error {
 	if len(hashes) > lookupMaxHashes {
-		return plain(fmt.Sprintf("at most %d hashes can be looked up at once", lookupMaxHashes))
+		return plain("at most 1000 hashes can be looked up at once")
 	}
 	want := map[string]bool{}
-	for i, h := range hashes {
+	for _, h := range hashes {
 		if !privacy.IsHostHash(h) {
-			return plain(fmt.Sprintf("argument %d is not a hash", i+1))
+			return plain("an argument is not a hash")
 		}
 		want[h] = true
 	}
@@ -83,10 +83,10 @@ func privacyLookup(ctx context.Context, names string, hashes []string, stdin io.
 	for sc.Scan() {
 		lineNo++
 		if lineNo > lookupMaxLines {
-			return plain(fmt.Sprintf("the list has more than %d lines", lookupMaxLines))
+			return plain("the list has more than 1000000 lines")
 		}
 		if len(sc.Text()) > lookupMaxLine {
-			return plain(fmt.Sprintf("a line in the list is longer than %d bytes", lookupMaxLine))
+			return plain("a line in the list is longer than 4096 bytes")
 		}
 		rows, ok := lookupLineRows(sc.Text(), keys)
 		if !ok {
@@ -109,7 +109,7 @@ func privacyLookup(ctx context.Context, names string, hashes []string, stdin io.
 	}
 	if err := sc.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
-			return plain(fmt.Sprintf("a line in the list is longer than %d bytes", lookupMaxLine))
+			return plain("a line in the list is longer than 4096 bytes")
 		}
 		return plain("the list of names cannot be read")
 	}

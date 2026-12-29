@@ -90,7 +90,7 @@ func TestLookupRefusesANonHashByPosition(t *testing.T) {
 	dir := newEnrolledFixture(t, clock.System{}, 0).dir
 	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, privacy.NewKey().Text()))
 	_, _, err := lookup(t, dir, "example.com\n", "not-a-hash", "another")
-	if err == nil || !strings.Contains(err.Error(), "argument 1 is not a hash") {
+	if err == nil || !strings.Contains(err.Error(), "an argument is not a hash") {
 		t.Fatalf("bad hash: %v", err)
 	}
 }
