@@ -45,7 +45,8 @@ This file is renamed to the version at its release.
 - The service looks at least once an hour whether its certificate must be renewed.
   A corrected clock or a host that stood still no longer makes a renewal late. A
   clock that is past the end of the certificate for less than an hour, while the
-  service is running, no longer stops the collector.
+  service is running, no longer stops the collector. A service that starts with
+  such a clock calls nothing and goes on by itself when the clock is corrected.
 - `enrol` has the new option `--core-url`, which can take the place of the setting
   `MEISCOPE_CORE_URL`. When both name different cores, `enrol` stops before the
   code is used.
@@ -148,3 +149,8 @@ This file is renamed to the version at its release.
   public targets still run, and `GET /status` shows
   `"internal_allow": "unreadable"` without `blocked`. When a run refuses
   private addresses the log offers a corrected line to paste (docs/install.md).
+- A signed order that asks for a search of address ranges (instead of an
+  explicit target list) is checked and still refused: no search runs in this
+  version. The collector checks its ranges, sizes and ports, and any violation
+  refuses the order before anything is scanned; the refusal names the rule and
+  the place, never an address, a host name or a port.

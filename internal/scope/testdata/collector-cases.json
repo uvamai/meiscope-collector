@@ -1,0 +1,1837 @@
+{
+ "about": "Cases for collector.yaml 0.11.0 that the core and the collector must both pass. search_limits: ScopeSearch rules 1 to 5; valid false means the whole scope is refused, for the reason given. two_searches: rule 6. state_number_collector: GET /scan-state, what a collector does with one answer (known null means no stored number; the same cases hold for search_continue, where stopped is a search that stopped itself). state_number_core: what the core answers and stores.",
+ "search_limits": [
+  {
+   "name": "one /24, one port",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 256,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 254
+  },
+  {
+   "name": "a /16 with 4 ports is exactly the limit",
+   "ranges": [
+    "10.1.0.0/16"
+   ],
+   "ports": [
+    443,
+    636,
+    8443,
+    9443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 65536,
+   "attempts": 262144,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 262136
+  },
+  {
+   "name": "a /16 with 5 ports",
+   "ranges": [
+    "10.1.0.0/16"
+   ],
+   "ports": [
+    443,
+    636,
+    8443,
+    9443,
+    993
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "too_many_attempts"
+  },
+  {
+   "name": "a /16 with 5 ports, half of it excluded: exclusions do not lower the count",
+   "ranges": [
+    "10.1.0.0/16"
+   ],
+   "ports": [
+    443,
+    636,
+    8443,
+    9443,
+    993
+   ],
+   "deny": [
+    "10.1.128.0/17"
+   ],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "too_many_attempts"
+  },
+  {
+   "name": "a /17 with 5 ports",
+   "ranges": [
+    "10.1.0.0/17"
+   ],
+   "ports": [
+    443,
+    636,
+    8443,
+    9443,
+    993
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 32768,
+   "attempts": 163840,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 163830
+  },
+  {
+   "name": "a /16 and one address more",
+   "ranges": [
+    "10.1.0.0/16",
+    "10.2.0.0/32"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "too_many_addresses"
+  },
+  {
+   "name": "two /17 with 4 ports",
+   "ranges": [
+    "10.1.0.0/17",
+    "10.2.0.0/17"
+   ],
+   "ports": [
+    443,
+    636,
+    8443,
+    9443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 65536,
+   "attempts": 262144,
+   "skipped": 4,
+   "excluded": 0,
+   "planned": 262128
+  },
+  {
+   "name": "a /28: every address is tried",
+   "ranges": [
+    "192.168.7.16/28"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 16,
+   "attempts": 16,
+   "skipped": 0,
+   "excluded": 0,
+   "planned": 16
+  },
+  {
+   "name": "a /25: every address is tried, the first too",
+   "ranges": [
+    "10.0.0.0/25"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 128,
+   "attempts": 128,
+   "skipped": 0,
+   "excluded": 0,
+   "planned": 128
+  },
+  {
+   "name": "a /32",
+   "ranges": [
+    "192.168.255.255/32"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 1,
+   "attempts": 1,
+   "skipped": 0,
+   "excluded": 0,
+   "planned": 1
+  },
+  {
+   "name": "a /24 with exclusions: a skipped address is not counted as excluded",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    8443
+   ],
+   "deny": [
+    "10.0.0.0",
+    "10.0.0.7",
+    "10.0.0.255"
+   ],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 512,
+   "skipped": 2,
+   "excluded": 1,
+   "planned": 506
+  },
+  {
+   "name": "a /24 with half excluded",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.128/25"
+   ],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 256,
+   "skipped": 2,
+   "excluded": 127,
+   "planned": 127
+  },
+  {
+   "name": "an exclusion outside the ranges",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.9.0.0/16",
+    "192.168.1.1"
+   ],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 256,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 254
+  },
+  {
+   "name": "32 ranges",
+   "ranges": [
+    "10.0.0.0/32",
+    "10.0.1.0/32",
+    "10.0.2.0/32",
+    "10.0.3.0/32",
+    "10.0.4.0/32",
+    "10.0.5.0/32",
+    "10.0.6.0/32",
+    "10.0.7.0/32",
+    "10.0.8.0/32",
+    "10.0.9.0/32",
+    "10.0.10.0/32",
+    "10.0.11.0/32",
+    "10.0.12.0/32",
+    "10.0.13.0/32",
+    "10.0.14.0/32",
+    "10.0.15.0/32",
+    "10.0.16.0/32",
+    "10.0.17.0/32",
+    "10.0.18.0/32",
+    "10.0.19.0/32",
+    "10.0.20.0/32",
+    "10.0.21.0/32",
+    "10.0.22.0/32",
+    "10.0.23.0/32",
+    "10.0.24.0/32",
+    "10.0.25.0/32",
+    "10.0.26.0/32",
+    "10.0.27.0/32",
+    "10.0.28.0/32",
+    "10.0.29.0/32",
+    "10.0.30.0/32",
+    "10.0.31.0/32"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 32,
+   "attempts": 32,
+   "skipped": 0,
+   "excluded": 0,
+   "planned": 32
+  },
+  {
+   "name": "33 ranges",
+   "ranges": [
+    "10.0.0.0/32",
+    "10.0.1.0/32",
+    "10.0.2.0/32",
+    "10.0.3.0/32",
+    "10.0.4.0/32",
+    "10.0.5.0/32",
+    "10.0.6.0/32",
+    "10.0.7.0/32",
+    "10.0.8.0/32",
+    "10.0.9.0/32",
+    "10.0.10.0/32",
+    "10.0.11.0/32",
+    "10.0.12.0/32",
+    "10.0.13.0/32",
+    "10.0.14.0/32",
+    "10.0.15.0/32",
+    "10.0.16.0/32",
+    "10.0.17.0/32",
+    "10.0.18.0/32",
+    "10.0.19.0/32",
+    "10.0.20.0/32",
+    "10.0.21.0/32",
+    "10.0.22.0/32",
+    "10.0.23.0/32",
+    "10.0.24.0/32",
+    "10.0.25.0/32",
+    "10.0.26.0/32",
+    "10.0.27.0/32",
+    "10.0.28.0/32",
+    "10.0.29.0/32",
+    "10.0.30.0/32",
+    "10.0.31.0/32",
+    "10.0.32.0/32"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ranges_count"
+  },
+  {
+   "name": "no range",
+   "ranges": [],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ranges_count"
+  },
+  {
+   "name": "172.31 is private",
+   "ranges": [
+    "172.31.0.0/16"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 65536,
+   "attempts": 65536,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 65534
+  },
+  {
+   "name": "172.15 fits the pattern and is not private",
+   "ranges": [
+    "172.15.0.0/16"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_private"
+  },
+  {
+   "name": "172.32 is not private",
+   "ranges": [
+    "172.32.0.0/16"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_private"
+  },
+  {
+   "name": "192.169 is not private",
+   "ranges": [
+    "192.169.0.0/16"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_private"
+  },
+  {
+   "name": "carrier-grade NAT is not private",
+   "ranges": [
+    "100.64.0.0/16"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_private"
+  },
+  {
+   "name": "a public network",
+   "ranges": [
+    "8.8.8.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_private"
+  },
+  {
+   "name": "10.999 fits the pattern and is no address",
+   "ranges": [
+    "10.999.0.0/16"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_valid"
+  },
+  {
+   "name": "not the first address",
+   "ranges": [
+    "10.0.0.1/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_valid"
+  },
+  {
+   "name": "a /15",
+   "ranges": [
+    "10.2.0.0/15"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_valid"
+  },
+  {
+   "name": "IPv6",
+   "ranges": [
+    "fd00::/120"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_valid"
+  },
+  {
+   "name": "an address without a length",
+   "ranges": [
+    "10.0.0.1"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "range_not_valid"
+  },
+  {
+   "name": "a range inside another",
+   "ranges": [
+    "10.0.0.0/16",
+    "10.0.5.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ranges_overlap"
+  },
+  {
+   "name": "a range twice",
+   "ranges": [
+    "10.0.0.0/24",
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ranges_overlap"
+  },
+  {
+   "name": "16 ports",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    8000,
+    8001,
+    8002,
+    8003,
+    8004,
+    8005,
+    8006,
+    8007,
+    8008,
+    8009,
+    8010,
+    8011,
+    8012,
+    8013,
+    8014,
+    8015
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 4096,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 4064
+  },
+  {
+   "name": "17 ports",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    8000,
+    8001,
+    8002,
+    8003,
+    8004,
+    8005,
+    8006,
+    8007,
+    8008,
+    8009,
+    8010,
+    8011,
+    8012,
+    8013,
+    8014,
+    8015,
+    8016
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ports_not_valid"
+  },
+  {
+   "name": "no port",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ports_not_valid"
+  },
+  {
+   "name": "port 0",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    0
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ports_not_valid"
+  },
+  {
+   "name": "port 65536",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    65536
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ports_not_valid"
+  },
+  {
+   "name": "a port twice",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    443
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "ports_not_valid"
+  },
+  {
+   "name": "the ports beside the blocked ones",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    22,
+    24,
+    4000,
+    4011,
+    9099,
+    9108,
+    19997,
+    20001
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 2048,
+   "skipped": 2,
+   "excluded": 0,
+   "planned": 2032
+  },
+  {
+   "name": "blocked port 23",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    23
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 102",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    102
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 104",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    104
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 502",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    502
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 515",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    515
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 631",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    631
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 789",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    789
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 1911",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    1911
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 1962",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    1962
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 2222",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    2222
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 2404",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    2404
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 2455",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    2455
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 2575",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    2575
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 2761",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    2761
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 2762",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    2762
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 3671",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    3671
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 4001",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    4001
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 4005",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    4005
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 4010",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    4010
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 4840",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    4840
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 4843",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    4843
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 4911",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    4911
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 5006",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    5006
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 5007",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    5007
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 5094",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    5094
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 9100",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    9100
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 9103",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    9103
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 9107",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    9107
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 9600",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    9600
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 10001",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    10001
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 11112",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    11112
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 11740",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    11740
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 18245",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    18245
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 18246",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    18246
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 19998",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    19998
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 19999",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    19999
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 20000",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    20000
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 20547",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    20547
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 44818",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    44818
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "blocked port 47808",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443,
+    47808
+   ],
+   "deny": [],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "port_blocked"
+  },
+  {
+   "name": "a name in the exclusions",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "printer.example.test"
+   ],
+   "metadata_only": false,
+   "valid": false,
+   "reason": "deny_not_an_address"
+  },
+  {
+   "name": "hashing: a /28",
+   "ranges": [
+    "10.0.0.16/28"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": true,
+   "valid": true,
+   "addresses": 16,
+   "attempts": 16,
+   "skipped": 0,
+   "excluded": 0,
+   "planned": 16
+  },
+  {
+   "name": "hashing: a /28 with 2 excluded leaves 14",
+   "ranges": [
+    "10.0.0.16/28"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.16",
+    "10.0.0.17"
+   ],
+   "metadata_only": true,
+   "valid": true,
+   "addresses": 16,
+   "attempts": 16,
+   "skipped": 0,
+   "excluded": 2,
+   "planned": 14
+  },
+  {
+   "name": "hashing: a /28 with 3 excluded leaves 13",
+   "ranges": [
+    "10.0.0.16/28"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.16",
+    "10.0.0.17",
+    "10.0.0.18"
+   ],
+   "metadata_only": true,
+   "valid": false,
+   "reason": "block_too_small"
+  },
+  {
+   "name": "no hashing: the same /28 with 3 excluded",
+   "ranges": [
+    "10.0.0.16/28"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.16",
+    "10.0.0.17",
+    "10.0.0.18"
+   ],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 16,
+   "attempts": 16,
+   "skipped": 0,
+   "excluded": 3,
+   "planned": 13
+  },
+  {
+   "name": "hashing: a /29",
+   "ranges": [
+    "10.0.0.8/29"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": true,
+   "valid": false,
+   "reason": "block_too_small"
+  },
+  {
+   "name": "hashing: two /29 in one /24 count together",
+   "ranges": [
+    "10.0.0.8/29",
+    "10.0.0.16/29"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": true,
+   "valid": true,
+   "addresses": 16,
+   "attempts": 16,
+   "skipped": 0,
+   "excluded": 0,
+   "planned": 16
+  },
+  {
+   "name": "hashing: two /29 in two /24",
+   "ranges": [
+    "10.0.0.8/29",
+    "10.0.1.8/29"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [],
+   "metadata_only": true,
+   "valid": false,
+   "reason": "block_too_small"
+  },
+  {
+   "name": "hashing: a /24 with 15 left",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.0/25",
+    "10.0.0.128/26",
+    "10.0.0.192/27",
+    "10.0.0.224/28"
+   ],
+   "metadata_only": true,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 256,
+   "skipped": 2,
+   "excluded": 239,
+   "planned": 15
+  },
+  {
+   "name": "hashing: a /24 with 13 left",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.0/25",
+    "10.0.0.128/26",
+    "10.0.0.192/27",
+    "10.0.0.224/28",
+    "10.0.0.240",
+    "10.0.0.241"
+   ],
+   "metadata_only": true,
+   "valid": false,
+   "reason": "block_too_small"
+  },
+  {
+   "name": "no hashing: the same /24 with 13 left",
+   "ranges": [
+    "10.0.0.0/24"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.0.0/25",
+    "10.0.0.128/26",
+    "10.0.0.192/27",
+    "10.0.0.224/28",
+    "10.0.0.240",
+    "10.0.0.241"
+   ],
+   "metadata_only": false,
+   "valid": true,
+   "addresses": 256,
+   "attempts": 256,
+   "skipped": 2,
+   "excluded": 241,
+   "planned": 13
+  },
+  {
+   "name": "hashing: a /23 with one /24 wholly excluded: nothing is left there to hide",
+   "ranges": [
+    "10.0.0.0/23"
+   ],
+   "ports": [
+    443
+   ],
+   "deny": [
+    "10.0.1.0/24"
+   ],
+   "metadata_only": true,
+   "valid": true,
+   "addresses": 512,
+   "attempts": 512,
+   "skipped": 2,
+   "excluded": 255,
+   "planned": 255
+  }
+ ],
+ "two_searches": [
+  {
+   "name": "the one it already searches for stays",
+   "running": "b",
+   "scopes": [
+    {
+     "id": "a",
+     "not_before": "2026-12-01T00:00:00Z"
+    },
+    {
+     "id": "b",
+     "not_before": "2026-12-20T00:00:00Z"
+    }
+   ],
+   "keep": "b"
+  },
+  {
+   "name": "it searches for neither: the earlier one",
+   "running": "",
+   "scopes": [
+    {
+     "id": "b",
+     "not_before": "2026-12-01T00:00:00Z"
+    },
+    {
+     "id": "a",
+     "not_before": "2026-12-20T00:00:00Z"
+    }
+   ],
+   "keep": "b"
+  },
+  {
+   "name": "it searches for another: the earlier one",
+   "running": "z",
+   "scopes": [
+    {
+     "id": "b",
+     "not_before": "2026-12-20T00:00:00Z"
+    },
+    {
+     "id": "a",
+     "not_before": "2026-12-01T00:00:00Z"
+    }
+   ],
+   "keep": "a"
+  },
+  {
+   "name": "times are compared as times, not as text",
+   "running": "",
+   "scopes": [
+    {
+     "id": "a",
+     "not_before": "2026-12-19T23:00:00Z"
+    },
+    {
+     "id": "b",
+     "not_before": "2026-12-20T00:00:00+02:00"
+    }
+   ],
+   "keep": "b"
+  },
+  {
+   "name": "the same time: the id that sorts first",
+   "running": "",
+   "scopes": [
+    {
+     "id": "22222222-2222-4222-8222-222222222222",
+     "not_before": "2026-12-20T00:00:00Z"
+    },
+    {
+     "id": "11111111-1111-4111-8111-111111111111",
+     "not_before": "2026-12-20T00:00:00Z"
+    }
+   ],
+   "keep": "11111111-1111-4111-8111-111111111111"
+  }
+ ],
+ "state_number_collector": [
+  {
+   "name": "a stop with a number far above is obeyed and not stored",
+   "known": 5,
+   "stopped": false,
+   "paused": true,
+   "number": 9000,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "a stop with the largest number is obeyed and not stored",
+   "known": 5,
+   "stopped": false,
+   "paused": true,
+   "number": 9007199254740991,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "after it, the next number still resumes",
+   "known": 5,
+   "stopped": true,
+   "paused": false,
+   "number": 6,
+   "known_after": 6,
+   "stopped_after": false
+  },
+  {
+   "name": "a stop with the next number is stored",
+   "known": 5,
+   "stopped": false,
+   "paused": true,
+   "number": 6,
+   "known_after": 6,
+   "stopped_after": true
+  },
+  {
+   "name": "a stop with a lower number is obeyed",
+   "known": 5,
+   "stopped": false,
+   "paused": true,
+   "number": 4,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "a stop with the same number is obeyed",
+   "known": 5,
+   "stopped": false,
+   "paused": true,
+   "number": 5,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "resume 1000 above",
+   "known": 5,
+   "stopped": true,
+   "paused": false,
+   "number": 1005,
+   "known_after": 1005,
+   "stopped_after": false
+  },
+  {
+   "name": "resume 1001 above is refused",
+   "known": 5,
+   "stopped": true,
+   "paused": false,
+   "number": 1006,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "resume with the largest number is refused",
+   "known": 5,
+   "stopped": true,
+   "paused": false,
+   "number": 9007199254740991,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "resume with the same number is refused",
+   "known": 5,
+   "stopped": true,
+   "paused": false,
+   "number": 5,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "resume with a lower number is refused",
+   "known": 5,
+   "stopped": true,
+   "paused": false,
+   "number": 4,
+   "known_after": 5,
+   "stopped_after": true
+  },
+  {
+   "name": "running, the same number: goes on",
+   "known": 5,
+   "stopped": false,
+   "paused": false,
+   "number": 5,
+   "known_after": 5,
+   "stopped_after": false
+  },
+  {
+   "name": "running, a number far above: goes on, not stored",
+   "known": 5,
+   "stopped": false,
+   "paused": false,
+   "number": 1006,
+   "known_after": 5,
+   "stopped_after": false
+  },
+  {
+   "name": "running, a higher number: goes on, stored",
+   "known": 5,
+   "stopped": false,
+   "paused": false,
+   "number": 7,
+   "known_after": 7,
+   "stopped_after": false
+  },
+  {
+   "name": "first answer, the core never had a stop",
+   "known": null,
+   "stopped": true,
+   "paused": false,
+   "number": 0,
+   "known_after": 0,
+   "stopped_after": false
+  },
+  {
+   "name": "first answer, stopped at 0",
+   "known": null,
+   "stopped": true,
+   "paused": true,
+   "number": 0,
+   "known_after": 0,
+   "stopped_after": true
+  },
+  {
+   "name": "first answer, a number above 1000, not stopped",
+   "known": null,
+   "stopped": true,
+   "paused": false,
+   "number": 5000,
+   "known_after": 5000,
+   "stopped_after": false
+  },
+  {
+   "name": "first answer, a number above 1000, stopped",
+   "known": null,
+   "stopped": true,
+   "paused": true,
+   "number": 5000,
+   "known_after": 5000,
+   "stopped_after": true
+  },
+  {
+   "name": "first answer with the largest number, stopped: obeyed, nothing stored",
+   "known": null,
+   "stopped": true,
+   "paused": true,
+   "number": 9007199254740991,
+   "known_after": null,
+   "stopped_after": true
+  },
+  {
+   "name": "first answer with the largest number, not stopped: taken, nothing stored",
+   "known": null,
+   "stopped": true,
+   "paused": false,
+   "number": 9007199254740991,
+   "known_after": null,
+   "stopped_after": false
+  },
+  {
+   "name": "first answer one below the largest is stored",
+   "known": null,
+   "stopped": true,
+   "paused": false,
+   "number": 9007199254740990,
+   "known_after": 9007199254740990,
+   "stopped_after": false
+  },
+  {
+   "name": "stored 0, resume with 0 is refused",
+   "known": 0,
+   "stopped": true,
+   "paused": false,
+   "number": 0,
+   "known_after": 0,
+   "stopped_after": true
+  },
+  {
+   "name": "stored 0, resume with 1",
+   "known": 0,
+   "stopped": true,
+   "paused": false,
+   "number": 1,
+   "known_after": 1,
+   "stopped_after": false
+  },
+  {
+   "name": "stored 0, resume with 1000",
+   "known": 0,
+   "stopped": true,
+   "paused": false,
+   "number": 1000,
+   "known_after": 1000,
+   "stopped_after": false
+  },
+  {
+   "name": "stored 0, resume with 1001 is refused",
+   "known": 0,
+   "stopped": true,
+   "paused": false,
+   "number": 1001,
+   "known_after": 0,
+   "stopped_after": true
+  },
+  {
+   "name": "the last number there is can still resume",
+   "known": 9007199254740990,
+   "stopped": true,
+   "paused": false,
+   "number": 9007199254740991,
+   "known_after": 9007199254740991,
+   "stopped_after": false
+  }
+ ],
+ "state_number_core": [
+  {
+   "name": "a new collector, a core without a stop",
+   "own": 0,
+   "paused": false,
+   "known": 0,
+   "answer_number": 0,
+   "answer_paused": false,
+   "own_after": 0
+  },
+  {
+   "name": "a new collector, a core at 7",
+   "own": 7,
+   "paused": false,
+   "known": 0,
+   "answer_number": 7,
+   "answer_paused": false,
+   "own_after": 7
+  },
+  {
+   "name": "a collector that lost its state, a core above 1000",
+   "own": 5000,
+   "paused": true,
+   "known": 0,
+   "answer_number": 5000,
+   "answer_paused": true,
+   "own_after": 5000
+  },
+  {
+   "name": "the same number",
+   "own": 7,
+   "paused": true,
+   "known": 7,
+   "answer_number": 7,
+   "answer_paused": true,
+   "own_after": 7
+  },
+  {
+   "name": "the collector is behind",
+   "own": 7,
+   "paused": false,
+   "known": 3,
+   "answer_number": 7,
+   "answer_paused": false,
+   "own_after": 7
+  },
+  {
+   "name": "the core lost its number: one above",
+   "own": 7,
+   "paused": false,
+   "known": 8,
+   "answer_number": 8,
+   "answer_paused": true,
+   "own_after": 8
+  },
+  {
+   "name": "the core lost its number: 1000 above",
+   "own": 7,
+   "paused": false,
+   "known": 1007,
+   "answer_number": 1007,
+   "answer_paused": true,
+   "own_after": 1007
+  },
+  {
+   "name": "1001 above: nothing stored, stopped",
+   "own": 7,
+   "paused": false,
+   "known": 1008,
+   "answer_number": 1008,
+   "answer_paused": true,
+   "own_after": 7
+  },
+  {
+   "name": "the largest number: nothing stored, stopped",
+   "own": 0,
+   "paused": false,
+   "known": 9007199254740991,
+   "answer_number": 9007199254740991,
+   "answer_paused": true,
+   "own_after": 0
+  }
+ ]
+}

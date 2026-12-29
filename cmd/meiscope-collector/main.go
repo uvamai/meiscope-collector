@@ -30,6 +30,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
 
 const usage = `Usage: meiscope-collector <command> [flags]
@@ -69,8 +70,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprintf(stderr, "meiscope-collector: after a crash the system may write the memory of this process, with its keys, to a file (%v)\n", err)
 	}
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usage+serviceUsage)
 		return 2
+	}
+	if installed && args[0] == "service" {
+		return serviceCmd(args[1:], stdout, stderr, getenv)
 	}
 	if args[0] != "version" && args[0] != "help" && args[0] != "-h" && args[0] != "--help" {
 		// What Go itself reads is in the process, wherever the settings are.
@@ -92,6 +96,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	case "version":
 		fmt.Fprintf(stdout, "meiscope-collector %s (commit %s)\n", platform.Version, platform.Commit)
 	case "run":
+		if installed {
+			err = errors.New("the installed collector runs as the Windows service " + winservice.Name + ", and only so")
+			break
+		}
 		err = runCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "enrol":
 		err = enrolCmd(ctx, args[1:], stdout, stderr, getenv, defaultEnrolDeps())
@@ -108,9 +116,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	case "adapter":
 		err = adapterCmd(ctx, args[1:], stdout, stderr, getenv, defaultAdapterDeps())
 	case "help", "-h", "--help":
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(stdout, usage+serviceUsage)
 	default:
-		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
+		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage+serviceUsage)
 		return 2
 	}
 	if err != nil {
@@ -129,15 +137,17 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	shown := newLogMode(getenv)
+	defer func() { shown.lastError(&err) }()
 	cfg, err := platform.LoadConfig(getenv)
 	if err != nil {
-		return err
+		return badSetting(err)
 	}
-	log, shown, err := newLog(stderr, cfg, getenv)
+	log, m, err := newLog(stderr, cfg, getenv)
 	if err != nil {
 		return err
 	}
-	defer func() { shown.lastError(&err) }()
+	shown = m
 	dir := stateDir(getenv)
 	// Waits for an enrol that is under way.
 	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)
@@ -172,6 +182,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	submits := false
 	switch {
 	case getenv(envScopeFile) == "":
+		winservice.Report(ctx, winservice.NotEnrolled)
 		log.Warn("this collector is not enrolled (no identity in the state directory): nothing is collected or sent; run \"meiscope-collector enrol\" (docs/install.md)", "state_directory", dir)
 	case cfg.CoreURL == "":
 	case !unenrolledSubmitAllowed:

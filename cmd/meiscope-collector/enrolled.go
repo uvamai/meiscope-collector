@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +27,10 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/scopesync"
+	"github.com/uvamai/meiscope-collector/internal/settings"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
 
 // Settings of an enrolled collector's run (docs/install.md).
@@ -62,6 +65,41 @@ func durationSetting(getenv func(string) string, name string, def, lo, hi time.D
 		return 0, fmt.Errorf("%s: must be between %s and %s, got %s", name, lo, hi, v)
 	}
 	return d, nil
+}
+
+// checkSettings returns why "run" would end with these settings, or nil. In a log
+// that must hold no name the error only names the setting. Nothing is called and no
+// file is read. A line of addresses that cannot be read is no reason: the
+// certificate is still renewed then.
+func checkSettings(getenv func(string) string) error {
+	_, err := platform.LoadConfig(getenv)
+	if err == nil {
+		_, err = durationSetting(getenv, envScopeRefresh, scopesync.DefaultRefresh, scopesync.MinRefresh, scopesync.MaxRefresh, false)
+	}
+	var ctEvery time.Duration
+	if err == nil {
+		ctEvery, err = durationSetting(getenv, envCTInterval, defaultCTInterval, minCTInterval, maxCTInterval, true)
+	}
+	if err == nil && ctEvery > 0 {
+		_, err = ct.LoadConfig(getenv)
+	}
+	if err == nil {
+		_, err = egress.Transport(egress.Config{ProxyURL: egress.LoadConfig(getenv).ProxyURL}, nil, egress.Options{})
+	}
+	return badSetting(err)
+}
+
+// badSetting is err, which begins with the name of a setting and can hold its
+// value, with a text that holds the name only.
+func badSetting(err error) error {
+	if err == nil {
+		return nil
+	}
+	name, _, _ := strings.Cut(err.Error(), ":")
+	if !slices.Contains(settings.Names(), name) {
+		return err
+	}
+	return &toldError{text: err.Error(), noName: name + ": this value cannot be used", err: err}
 }
 
 // sameURL compares two core URLs, ignoring a trailing slash.
@@ -402,7 +440,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	return rt, nil
 }
 
-// run calls the core until ctx ends or the certificate expires: renewal,
+// run calls the core until ctx ends or the certificate expires while it runs: renewal,
 // scope refresh and CT polling, each in its own goroutine. It returns when
 // all of them have stopped. Without the lock of the state directory only the
 // renewal runs, and without a mode only that and the scope refresh. After an expiry nothing calls the core again.
@@ -415,9 +453,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 		"certificate_not_after", rt.store.NotAfter(), "renew_at", rt.store.RenewAt(),
 		"scope_refresh", rt.refresh.String(), "ct_interval", ctInterval)
 	rt.renewer.Settle(ctx) // before anything calls the core
-	if !rt.clk.Now().Before(rt.store.NotAfter()) {
-		_, _ = rt.renewer.Step(ctx) // logs and records the expiry; calls nothing
-		rt.expire()
+	if !rt.outlastWrongClock(ctx) {
 		return
 	}
 	coreCtx, stop := context.WithCancel(ctx)
@@ -425,6 +461,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := rt.renewer.Run(coreCtx); errors.Is(err, enrol.ErrExpired) {
+			winservice.Report(ctx, winservice.CertificateExpired)
 			rt.expire()
 			stop()
 		}
@@ -441,13 +478,48 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	wg.Wait()
 }
 
+// certificateExpired is why nothing runs, in the log and in GET /status.
+const certificateExpired = "the collector certificate expired"
+
+// expiredLook is how often a collector looks at the clock again whose certificate
+// has ended at the start.
+const expiredLook = time.Minute
+
+// outlastWrongClock returns when the certificate has not ended by the clock, or
+// false when ctx ends first. A host can start with a wrong clock and get the right
+// one from its time server later. Until then nothing calls the core. A certificate
+// that has really ended is waited for until somebody stops the collector.
+func (rt *enrolledRuntime) outlastWrongClock(ctx context.Context) bool {
+	valid := func() bool { return rt.clk.Now().Before(rt.store.NotAfter()) }
+	if valid() {
+		return true
+	}
+	winservice.Report(ctx, winservice.CertificateExpired)
+	_, _ = rt.renewer.Step(ctx) // logs and records the expiry; calls nothing
+	rt.setExpired(true)
+	for !valid() {
+		if rt.clk.Sleep(ctx, expiredLook) != nil {
+			return false
+		}
+		rt.renewer.Settle(ctx) // a saved renewal that could not be read before
+	}
+	rt.setExpired(false)
+	winservice.Report(ctx, winservice.CertificateValid)
+	rt.log.InfoContext(ctx, "by the clock of this host the collector certificate has not ended any more: going on", "certificate_not_after", rt.store.NotAfter())
+	return true
+}
+
+func (rt *enrolledRuntime) setExpired(yes bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.expired = yes
+}
+
 // expire stops everything that would call the core with a dead certificate.
 func (rt *enrolledRuntime) expire() {
-	rt.mu.Lock()
-	rt.expired = true
-	rt.mu.Unlock()
-	rt.scopes.Stop("the collector certificate expired")
-	rt.sched.stopAll("the collector certificate expired")
+	rt.setExpired(true)
+	rt.scopes.Stop(certificateExpired)
+	rt.sched.stopAll(certificateExpired)
 }
 
 func (rt *enrolledRuntime) isExpired() bool {
@@ -538,6 +610,7 @@ func (rt *enrolledRuntime) noteCoreAnswer(ctx context.Context, gen uint64, statu
 	rt.mu.Unlock()
 	switch {
 	case entered:
+		winservice.Report(ctx, winservice.CertificateRefused)
 		rt.log.ErrorContext(ctx, refusedMessage, "collector_id", rt.store.CollectorID(), "refused_since", since)
 		rt.scopes.Drop(ctx, "the core refused this collector's certificate")
 	case recovered:
@@ -786,6 +859,12 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.expired { // also while the clock is looked at again (outlastWrongClock)
+		st.Scopes.Stopped = certificateExpired
+		if st.Probing.State == "active" {
+			st.Probing.State = "stopped"
+		}
+	}
 	if state == "refused" {
 		st.Certificate.RefusedSince = refusedSince
 		if st.Probing.State == "active" {

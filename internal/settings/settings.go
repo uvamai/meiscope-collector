@@ -19,6 +19,16 @@ import (
 // File is the name of the settings file.
 const File = "collector.env"
 
+// Template is the settings file of a new installation. It sets nothing.
+const Template = "# Settings of the Meiscope collector, one in a line: NAME=value\r\n" +
+	"# A path goes between two ' characters.\r\n" +
+	"# Only administrators may be able to change this file. After a change, restart\r\n" +
+	"# the service MeiscopeCollector.\r\n" +
+	"#\r\n" +
+	"#MEISCOPE_PROXY_URL=http://proxy.example:3128\r\n" +
+	"#MEISCOPE_INTERNAL_ALLOW=\r\n" +
+	"#MEISCOPE_INTERNAL_DENY=\r\n"
+
 // What a setting may do. A text that is not one of these says why the setting is
 // refused.
 const (

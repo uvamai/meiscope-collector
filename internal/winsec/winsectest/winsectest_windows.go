@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
 
 // ServiceName is the name of the collector's service. Its account, and so what
@@ -195,8 +197,8 @@ func Main(m *testing.M, funcs Funcs) {
 	os.Exit(m.Run())
 }
 
-// AsService makes the calls as the collector's service and returns when it has
-// ended.
+// AsService makes the calls as the collector's service, with its type and its one
+// privilege, and returns when it has ended.
 func AsService(t *testing.T, dir string, calls ...Call) []Result {
 	t.Helper()
 	return Start(t, dir, calls...)()
@@ -231,6 +233,9 @@ func Start(t *testing.T, dir string, calls ...Call) (wait func() []Result) {
 		if !taken || time.Now().After(end) {
 			t.Fatal(err)
 		}
+	}
+	if err := winservice.Restrict(s); err != nil {
+		t.Fatal(errors.Join(err, s.Delete()))
 	}
 	remove := func() { check(t, errors.Join(s.Delete(), s.Close(), m.Disconnect())) }
 	if err := s.Start(); err != nil {

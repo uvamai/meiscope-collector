@@ -117,6 +117,9 @@ func (r *Renewer) Step(ctx context.Context) (time.Duration, error) {
 			"collector_id", r.Store.CollectorID(), "not_after", notAfter, "action", ErrExpired)
 		return 0, ErrExpired
 	}
+	r.mu.Lock()
+	r.expired = false // the clock was wrong before
+	r.mu.Unlock()
 	if at := r.Store.RenewAt(); now.Before(at) {
 		return r.untilReserve(at.Sub(now)), nil
 	}
