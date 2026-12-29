@@ -53,8 +53,9 @@ func NewHealth() *Health {
 // SetPool restores the pool from the position file, keeping its order.
 func (h *Health) SetPool(pool []netip.Addr) { h.pool = slices.Clone(pool) }
 
-// Pool returns the current pool, in the order the addresses joined.
-func (h *Health) Pool() []netip.Addr { return h.pool }
+// Pool returns the current pool, in the order the addresses joined. It is a
+// copy, so the caller may remove addresses while walking it.
+func (h *Health) Pool() []netip.Addr { return slices.Clone(h.pool) }
 
 // Seed records that a known server (a candidate) answered at port during the
 // seeding. It becomes preferred: new finds never push it out.

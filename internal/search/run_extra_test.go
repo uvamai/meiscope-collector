@@ -269,6 +269,33 @@ func TestReaskPoolAfterBreak(t *testing.T) {
 	}
 }
 
+// TestReaskPoolLeavesSilentAddresses: after a break, silent addresses leave
+// the pool and are not a failure; two of three silent do not stop the search.
+func TestReaskPoolLeavesSilentAddresses(t *testing.T) {
+	clk := clock.NewFake(t0())
+	r := NewRunner(Options{
+		Clock: clk,
+		Probe: func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+			if a == addr("10.20.0.1") {
+				return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
+			}
+			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
+		},
+	}, fixedSecret(), nil, []int{443})
+	h := NewHealth()
+	h.Seed(addr("10.20.0.1"), 443)
+	h.Seed(addr("10.20.1.1"), 443)
+	h.Seed(addr("10.20.2.1"), 443)
+	st := State{}
+	rep := Report{}
+	if r.reaskPool(context.Background(), h, &st, &rep, t0()) {
+		t.Fatal("two of three silent stopped the search")
+	}
+	if len(h.Pool()) != 1 || h.Pool()[0] != addr("10.20.0.1") {
+		t.Fatalf("the answering address did not stay in the pool: %v", h.Pool())
+	}
+}
+
 // TestWindowClosesKeepsPosition: when the window is closed the search stops
 // before the first attempt and keeps its position.
 func TestWindowClosesKeepsPosition(t *testing.T) {
