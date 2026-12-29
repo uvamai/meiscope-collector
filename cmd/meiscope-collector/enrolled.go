@@ -596,6 +596,11 @@ func (rt *enrolledRuntime) pollCT(ctx context.Context) error {
 // file changed or became unreadable.
 const credentialCheckEvery = time.Minute
 
+// credentialCheckSlack is the room the service gives the serve tick before it
+// skips a check. The serve tick and credentialCheckEvery are both a minute; a
+// tick that comes a little early must not push the check to the next minute.
+const credentialCheckSlack = time.Second
+
 // credentialChangedMessage is logged once for a change of the credential file.
 // It holds no path and no content.
 const credentialChangedMessage = "the credential file changed or cannot be read; the privacy mode and its key are checked again"
@@ -650,7 +655,7 @@ func (rt *enrolledRuntime) checkCredentialFile() {
 		return
 	}
 	now := rt.clk.Now()
-	if now.Before(rt.credChecked.Add(credentialCheckEvery)) {
+	if now.Add(credentialCheckSlack).Before(rt.credChecked.Add(credentialCheckEvery)) {
 		return
 	}
 	rt.credChecked = now
@@ -692,7 +697,6 @@ var errModeChanged = plain("the privacy mode changed since the service started; 
 // start, never another.
 func (rt *enrolledRuntime) recheckMode() {
 	p, err := rt.readMode(context.Background())
-	rt.shown.set(p)
 	rt.mu.Lock()
 	startPolicy := rt.startPolicy
 	wasBlocked := rt.policyErr != nil
@@ -705,8 +709,12 @@ func (rt *enrolledRuntime) recheckMode() {
 		rt.policy, rt.policyErr = p, nil
 	}
 	rt.rechecking = rt.policyErr != nil
-	policyErr := rt.policyErr
+	result, policyErr := rt.policy, rt.policyErr
 	rt.mu.Unlock()
+
+	// The mode of the log follows the mode in effect: nothing is shown by name
+	// while the service is blocked.
+	rt.shown.set(result)
 
 	// The stop is named with its reason, the resume without a path or a key.
 	switch {

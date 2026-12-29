@@ -116,3 +116,89 @@ func TestSentinelRestoreInTwoSteps(t *testing.T) {
 		t.Error("blocked for good although both files are right; the log has no reason")
 	}
 }
+
+// TestCredentialFileRemovedIsAChange: a credential file that is gone counts as
+// a change, so the service looks again. In full mode it goes on: a missing
+// file is no key, and no mark or setting is there.
+func TestCredentialFileRemovedIsAChange(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	storeCredentials(t, f.dir, `{"api_token":"one"}`)
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.loadMode(context.Background()) {
+		t.Fatalf("the mode was not loaded: %v", rt.policyErr)
+	}
+	if err := os.Remove(filepath.Join(f.dir, credential.DefaultFile)); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	rt.idle()
+	if n := log.count(t, "WARN", credentialChangedMessage); n != 1 {
+		t.Fatalf("the removed file was reported %d times, want once", n)
+	}
+	if !rt.mayCollect() {
+		t.Fatalf("a removed file in full mode blocks the service: %v", rt.policyErr)
+	}
+}
+
+// TestTheSecondCredentialPlaceIsWatched: when the settings name a credential
+// file elsewhere, the one in the state directory is watched too; a key that
+// appears there blocks the service as the named one would.
+func TestTheSecondCredentialPlaceIsWatched(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	other := t.TempDir()
+	storeCredentials(t, other, `{"api_token":"one"}`)
+	storeCredentials(t, f.dir, `{"api_token":"one"}`)
+	f.env[envCredentialFile] = filepath.Join(other, credential.DefaultFile)
+	f.env[envCredentialKey] = filepath.Join(other, credential.DefaultKeyFile)
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.loadMode(context.Background()) {
+		t.Fatalf("the mode was not loaded: %v", rt.policyErr)
+	}
+	storeHostnameKey(t, f.dir, privacy.NewKey().Text()) // in the second place only
+	clk.Advance(time.Minute)
+	rt.idle()
+	if n := log.count(t, "WARN", credentialChangedMessage); n != 1 {
+		t.Fatalf("the second place was not watched: %d change lines", n)
+	}
+	if rt.mayCollect() {
+		t.Fatal("a key in the second place did not block the service")
+	}
+}
+
+// TestRecheckSetsTheLogMode: when the re-check blocks the service, the log
+// follows it and shows no name any more.
+func TestRecheckSetsTheLogMode(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	storeCredentials(t, f.dir, `{"api_token":"one"}`)
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.shown = &logMode{}
+	if !rt.loadMode(context.Background()) {
+		t.Fatalf("the mode was not loaded: %v", rt.policyErr)
+	}
+	if !rt.shown.current().Valid() {
+		t.Fatal("the log mode is not the full mode before the re-check")
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, credential.DefaultFile), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	rt.idle()
+	if rt.shown.current().Valid() {
+		t.Fatalf("the log mode is still valid after the re-check blocked the service: %q", rt.shown.current().Epoch())
+	}
+}
