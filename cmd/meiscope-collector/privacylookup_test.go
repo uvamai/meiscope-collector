@@ -2,10 +2,13 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/credential"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 )
 
@@ -90,8 +93,62 @@ func TestLookupRefusesANonHashByPosition(t *testing.T) {
 	dir := newEnrolledFixture(t, clock.System{}, 0).dir
 	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, privacy.NewKey().Text()))
 	_, _, err := lookup(t, dir, "example.com\n", "not-a-hash", "another")
-	if err == nil || !strings.Contains(err.Error(), "an argument is not a hash") {
+	if err == nil || !strings.Contains(err.Error(), "argument 1 is not a hash") {
 		t.Fatalf("bad hash: %v", err)
+	}
+}
+
+func TestLookupUnreadableCredentialFile(t *testing.T) {
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, privacy.NewKey().Text()))
+	// Corrupt the encrypted file: it is there, but cannot be read. That is not
+	// "no hostname key".
+	if err := os.WriteFile(filepath.Join(dir, credential.DefaultFile), []byte("not an encrypted file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := lookup(t, dir, "example.com\n")
+	if err == nil || !strings.Contains(err.Error(), "a credential file could not be read") {
+		t.Fatalf("unreadable: %v", err)
+	}
+}
+
+func TestLookupUnreadableCredentialFileIsANote(t *testing.T) {
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	key := privacy.NewKey()
+	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, key.Text()))
+	// A settings-named credential file that cannot be read, while the state
+	// directory has the key.
+	garbage := t.TempDir()
+	garbageFile := filepath.Join(garbage, "credentials.age")
+	garbageKey := filepath.Join(garbage, "credentials-key.txt")
+	if err := os.WriteFile(garbageFile, []byte("not an encrypted file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(garbageKey, []byte("not a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := privacyRunBoth(t, map[string]string{
+		envStateDir: dir, envCredentialFile: garbageFile, envCredentialKey: garbageKey,
+	}, strings.NewReader("example.com\n"), "lookup", "--names", "-")
+	if err != nil {
+		t.Fatalf("lookup: %v\n%s", err, stderr)
+	}
+	probe, _ := key.HashHost("example.com")
+	if !strings.Contains(stdout, probe+"\texample.com\tprobe\tcurrent\n") {
+		t.Errorf("the key from the state directory was not used:\n%q", stdout)
+	}
+	if !strings.Contains(stderr, "a credential file could not be read") {
+		t.Errorf("no unreadable note:\n%s", stderr)
+	}
+}
+
+func TestLookupLineCountLimit(t *testing.T) {
+	dir := newEnrolledFixture(t, clock.System{}, 0).dir
+	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, privacy.NewKey().Text()))
+	list := strings.Repeat("a\n", 1_000_001)
+	_, _, err := lookup(t, dir, list)
+	if err == nil || !strings.Contains(err.Error(), "more than 1000000 lines") {
+		t.Errorf("line limit: %v", err)
 	}
 }
 

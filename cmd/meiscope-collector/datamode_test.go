@@ -91,6 +91,15 @@ func TestDataModeGatesSending(t *testing.T) {
 	}
 }
 
+// TestHeaderIsEmptyBeforeTheModeIsKnown: no Meiscope-Data-Mode header is sent
+// until the collector's own mode is known.
+func TestHeaderIsEmptyBeforeTheModeIsKnown(t *testing.T) {
+	d := dmFor(privacy.Policy{}, &bytes.Buffer{})
+	if h := d.header(); h != "" {
+		t.Fatalf("header %q before the mode is known", h)
+	}
+}
+
 // TestDataModeCollectingStopsAndResumes: a clear collector that saw
 // metadata_only stops collecting and only full starts it again, also through an
 // unknown answer in between.

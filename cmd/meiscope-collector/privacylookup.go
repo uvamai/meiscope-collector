@@ -50,18 +50,24 @@ func privacyLookup(ctx context.Context, names string, hashes []string, stdin io.
 		return plain("at most 1000 hashes can be looked up at once")
 	}
 	want := map[string]bool{}
-	for _, h := range hashes {
+	for i, h := range hashes {
 		if !privacy.IsHostHash(h) {
-			return plain("an argument is not a hash")
+			return fmt.Errorf("argument %d is not a hash", i+1)
 		}
 		want[h] = true
 	}
-	keys, err := lookupKeys(ctx, getenv)
+	keys, unreadable, err := lookupKeys(ctx, getenv)
 	if err != nil {
 		return err
 	}
 	if len(keys) == 0 {
+		if unreadable {
+			return plain("a credential file could not be read")
+		}
 		return plain("no hostname key was found here")
+	}
+	if unreadable {
+		fmt.Fprintln(stderr, "a credential file could not be read")
 	}
 	in := io.Reader(stdin)
 	var file *os.File
@@ -137,15 +143,16 @@ func privacyLookup(ctx context.Context, names string, hashes []string, stdin io.
 // lookupKeys copies the hostname keys, the one in use and the previous one,
 // from every place a credential file can be, each key once. The lock under
 // which they cannot change is given back before it returns, so a long list does
-// not hold up the commands that change the setup.
-func lookupKeys(ctx context.Context, getenv func(string) string) ([]lookupKey, error) {
+// not hold up the commands that change the setup. unreadable reports a
+// credential file that is there but cannot be read: it is not "no key".
+func lookupKeys(ctx context.Context, getenv func(string) string) (keys []lookupKey, unreadable bool, err error) {
 	src, elsewhere, err := enrolledFiles(getenv)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	lock, err := lockToRead(ctx, stateDir(getenv))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer giveBack(lock)
 	places := []credential.FileSource{src}
@@ -153,11 +160,11 @@ func lookupKeys(ctx context.Context, getenv func(string) string) ([]lookupKey, e
 		places = append(places, defaultFiles(getenv))
 	}
 	seen := map[string]bool{}
-	var keys []lookupKey
 	for _, f := range places {
 		p, err := placeOf(f)
 		if err != nil && !errors.Is(err, credential.ErrVaultNames) {
-			continue // a file that cannot be read contributes no key
+			unreadable = true // a file that cannot be read contributes no key
+			continue
 		}
 		for _, k := range []lookupKey{{p.key, "current"}, {p.previous, "previous"}} {
 			if k.key.Valid() && !seen[k.key.ID()] {
@@ -166,7 +173,7 @@ func lookupKeys(ctx context.Context, getenv func(string) string) ([]lookupKey, e
 			}
 		}
 	}
-	return keys, nil
+	return keys, unreadable, nil
 }
 
 // lookupLineRows returns the hashes of one line of the list. A line is one host
