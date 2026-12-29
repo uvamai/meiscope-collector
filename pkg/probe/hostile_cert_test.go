@@ -33,11 +33,11 @@ func handshakeMsg(typ byte, body []byte) []byte {
 // serverHello is a TLS 1.2 ServerHello selecting an RSA key exchange cipher,
 // so no ServerKeyExchange follows and the client stops at the certificate.
 func serverHello() []byte {
-	b := []byte{0x03, 0x03}                  // TLS 1.2
-	b = append(b, make([]byte, 32)...)       // random
-	b = append(b, 0x00)                      // empty session id
-	b = append(b, 0x00, 0x2f)                // TLS_RSA_WITH_AES_128_CBC_SHA
-	b = append(b, 0x00)                      // no compression
+	b := []byte{0x03, 0x03}            // TLS 1.2
+	b = append(b, make([]byte, 32)...) // random
+	b = append(b, 0x00)                // empty session id
+	b = append(b, 0x00, 0x2f)          // TLS_RSA_WITH_AES_128_CBC_SHA
+	b = append(b, 0x00)                // no compression
 	return b
 }
 
@@ -161,9 +161,9 @@ func TestHostileCertificates(t *testing.T) {
 	wrong[6] = 0x7f // certificate_list length no longer matches its bytes
 
 	tests := []struct {
-		name     string
-		msg      []byte
-		hostile  bool
+		name    string
+		msg     []byte
+		hostile bool
 	}{
 		{"valid stops at certificate", valid, false},
 		{"oversized", oversized, true},

@@ -26,8 +26,8 @@ func lineReader(s string) *bufio.Reader {
 // IMAP and POP3): a line of exactly the limit, including its newline, is
 // accepted; one byte longer is refused.
 func TestReadLineLimit(t *testing.T) {
-	atLimit := strings.Repeat("x", 2047) + "\n"    // 2048 bytes with the newline
-	overLimit := strings.Repeat("x", 2048) + "\n"  // 2049 bytes with the newline
+	atLimit := strings.Repeat("x", 2047) + "\n"   // 2048 bytes with the newline
+	overLimit := strings.Repeat("x", 2048) + "\n" // 2049 bytes with the newline
 	got, err := readLine(lineReader(atLimit))
 	if err != nil || got != strings.Repeat("x", 2047) {
 		t.Fatalf("line at the limit: %d bytes, err %v", len(got), err)
@@ -41,8 +41,8 @@ func TestReadLineLimit(t *testing.T) {
 // exactly the limit (with the last line ending the reply) is accepted; one
 // line more is refused.
 func TestReadSMTPReplyLineCount(t *testing.T) {
-	atLimit := strings.Repeat("220-x\r\n", 99) + "220 done\r\n"      // 100 lines
-	overLimit := strings.Repeat("220-x\r\n", 100) + "220 done\r\n"   // 101 lines
+	atLimit := strings.Repeat("220-x\r\n", 99) + "220 done\r\n"    // 100 lines
+	overLimit := strings.Repeat("220-x\r\n", 100) + "220 done\r\n" // 101 lines
 	code, _, err := readSMTPReply(lineReader(atLimit))
 	if err != nil || code != 220 {
 		t.Fatalf("reply at the line limit: code %d, err %v", code, err)

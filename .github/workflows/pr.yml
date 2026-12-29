@@ -153,6 +153,18 @@ jobs:
           path: ${{ runner.temp }}/zoo.pcap
           retention-days: 14
 
+  recall:
+    name: seeded-estate recall
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # The probe must find every server and certificate of the closed estate;
+      # the test prints the fraction and fails below 1.0.
+      - run: sh scripts/recall.sh
+
   policy:
     # PENDING: the pacer property tests wait for a human engineer (issue #13).
     # Until they exist the job is skipped, so the check reads "skipped", not
