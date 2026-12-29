@@ -52,4 +52,4 @@ internal/statedir file_unix_test.go # POSIX owners, links and change times; Wind
 internal/statedir race_unix_test.go # POSIX users and change times; Windows: TestTheServicePutsThingsInTheWay
 internal/statedir unix_test.go # POSIX owners, modes and links; Windows: windows_test.go
 internal/vault source_unix_test.go # named pipes, POSIX modes and owners; Windows: source_windows_test.go
-pkg/probe barrier_test.go # the canary runs only under scripts/no-route.sh (MEISCOPE_NO_ROUTE=1)
+pkg/probe TestNoRouteBarrier # runs only under scripts/no-route.sh (MEISCOPE_NO_ROUTE=1)
