@@ -582,8 +582,9 @@ func (rt *enrolledRuntime) idle() {
 // enrolledStatus is the GET /status answer: enrolment state, never secrets.
 type enrolledStatus struct {
 	Enrolled bool `json:"enrolled"`
-	// Blocked is why nothing is scanned or polled: blockedByLock,
-	// blockedByMode, blockedByDeny, or empty.
+	// Blocked is why nothing is probed: blockedByLock and blockedByMode stop
+	// probing, CT polling and sending; blockedByDeny stops only probing (the
+	// certificate is renewed, scopes are fetched and CT is polled); or empty.
 	Blocked string `json:"blocked,omitempty"`
 	// InternalAllow is the state of the internal allow line: internalAllowOK,
 	// internalAllowMissing when the setting is not there, or
@@ -630,8 +631,9 @@ func statusOf(p privacy.Policy) privacyStatus {
 const blockedByDeny = "deny_line"
 
 // blockedByDenyMessage is logged when the internal deny line cannot be read:
-// the service keeps running, but every scan is refused until the line is fixed.
-const blockedByDenyMessage = "nothing is scanned: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
+// probing stops until the line is fixed; the certificate is still renewed,
+// scopes are still fetched and CT is still polled.
+const blockedByDenyMessage = "nothing is probed: the internal deny line is not valid; the certificate is still renewed, scopes are still fetched and CT is still polled; fix the line and restart the service"
 
 // allowUnreadableMessage is logged when the internal allow line cannot be read:
 // the service keeps running, but no private address is scanned until the line
