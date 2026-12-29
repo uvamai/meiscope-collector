@@ -149,4 +149,4 @@ This file is renamed to the version at its release.
   explicit target list) is checked and still refused: no search runs in this
   version. The collector checks its ranges, sizes and ports, and any violation
   refuses the order before anything is scanned; the refusal names the rule and
-  the place, never an address or port.
+  the place, never an address, a host name or a port.

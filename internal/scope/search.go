@@ -303,13 +303,14 @@ func addrOrPrefix(s string) netip.Prefix {
 }
 
 // CheckSearchLines judges a search against the collector's local lines. Every
-// range must be a private IPv4 block and lie inside the allow list (a range
-// split over two allow blocks is still allowed). A range that the deny list
-// covers entirely is left out and counted, not refused: the runtime leaves it
-// out and counts it in blocks_left_out. An unreadable, empty or non-private
-// range is refused, because it says nothing reliable about which addresses to
-// leave out. The deny and allow lists are the parsed collector settings, each
-// as the blocks they hold.
+// range must be a private IPv4 block written with its first address, /16 or
+// narrower, and lie inside the allow list (a range split over two allow
+// blocks is still allowed). A range that the deny list covers entirely is
+// left out and counted, not refused: the runtime leaves it out and counts it
+// in blocks_left_out. An unreadable, empty or non-private range is refused,
+// because it says nothing reliable about which addresses to leave out. The
+// deny and allow lists are the parsed collector settings, each as the blocks
+// they hold.
 func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) (blocksLeftOut int, err error) {
 	if sc.Search == nil {
 		return 0, nil
@@ -322,8 +323,14 @@ func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) (blocksLeftOut int,
 		if perr != nil || p.String() != r || !p.IsValid() {
 			return blocksLeftOut, bad("search range %d cannot be read", i)
 		}
+		if p != p.Masked() {
+			return blocksLeftOut, bad("search range %d is not written with its first address", i)
+		}
 		if !inPrivateSearchPrefix(p) {
 			return blocksLeftOut, bad("search range %d is not a private IPv4 range", i)
+		}
+		if p.Bits() < 16 {
+			return blocksLeftOut, bad("search range %d is wider than /16", i)
 		}
 		if !coveredByAny(p, allow) {
 			return blocksLeftOut, bad("search range %d is not on the collector's allow list", i)

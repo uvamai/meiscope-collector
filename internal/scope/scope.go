@@ -206,14 +206,19 @@ func bad(format string, a ...any) error {
 
 // decodeError is a decode failure without the value it failed on, so a
 // malformed order never puts an address, a port or a name into a log. A type
-// error names only the field and the type it expected; a time that cannot be
+// error names only the field and the type it expected, never a names_by_ip
+// key below it (which may be an address or a name); a time that cannot be
 // parsed and an unknown field name no content at all, so an unknown field
 // whose name is an address does not put the address into the log.
 func decodeError(err error) error {
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
 		if te.Struct != "" || te.Field != "" {
-			return fmt.Errorf("field %s.%s is not a %s", te.Struct, te.Field, te.Type)
+			field := te.Field
+			if field == "names_by_ip" || strings.HasPrefix(field, "names_by_ip.") {
+				field = "names_by_ip"
+			}
+			return fmt.Errorf("field %s.%s is not a %s", te.Struct, field, te.Type)
 		}
 		return fmt.Errorf("a value is not a %s", te.Type)
 	}
