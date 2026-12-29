@@ -86,6 +86,12 @@ func TestSearchRefuses(t *testing.T) {
 		"search with reserved cidrs": {func(s *Scope) { s.ReservedCIDRs = json.RawMessage(`["10.0.0.0/8"]`) }, "cidrs, hosts and ports are not supported"},
 		"search with reserved hosts": {func(s *Scope) { s.ReservedHosts = json.RawMessage(`["mail.example.test"]`) }, "cidrs, hosts and ports are not supported"},
 		"search with reserved ports": {func(s *Scope) { s.ReservedPorts = json.RawMessage(`[443]`) }, "cidrs, hosts and ports are not supported"},
+		"interval one below":         {func(s *Scope) { s.RescanIntervalSeconds = MinSearchInterval - 1 }, "rescan_interval_seconds must be at least 86400 for a search"},
+		"burst zero":                 {func(s *Scope) { s.Policy.Burst = 0 }, "burst must be 1..1"},
+		"burst negative":             {func(s *Scope) { s.Policy.Burst = -1 }, "burst must be 1..1"},
+		"negative canary":            {func(s *Scope) { s.Policy.CanaryPercent = -1 }, "canary_percent must be 0..1"},
+		"negative timeout":           {func(s *Scope) { s.Policy.ConnectTimeoutSeconds = -1 }, "connect_timeout_seconds must be 1..5"},
+		"bad window end":             {func(s *Scope) { s.Policy.Windows = []Window{{Start: "01:00", End: "25:00"}} }, "window 0: end is not HH:MM"},
 	} {
 		err := mutate(tc.change)
 		if !errors.Is(err, ErrInvalid) {
@@ -150,12 +156,12 @@ func TestSearchJSONErrorHidesContent(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	m["search"].(map[string]any)["ports"] = []string{"443"}
+	m["search"].(map[string]any)["ports"] = []any{9443.5}
 	_, err = Verify(sign(t, priv, m), pub, now)
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid", err)
 	}
-	if strings.Contains(err.Error(), "443") {
+	if strings.Contains(err.Error(), "9443.5") {
 		t.Fatalf("JSON error leaks content: %q", err.Error())
 	}
 }
@@ -421,6 +427,158 @@ func TestSearchUnmapsExclusions(t *testing.T) {
 	defer func() { hashing = old }()
 	if err := sc.validate(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
 		t.Fatalf("mapped exclusion had no effect: %v", err)
+	}
+}
+
+// TestSearchRefusesWhitespace: a range or exclusion with white space around it
+// is refused, not trimmed, so an order must name the exact block or address.
+func TestSearchRefusesWhitespace(t *testing.T) {
+	for _, r := range []string{
+		" 10.0.0.0/24", "10.0.0.0/24 ", "\t10.0.0.0/24", "10.0.0.0/24\t",
+		"10.0.0.0/24\n", "\n10.0.0.0/24", "\u00a010.0.0.0/24", "10.0.0.0/24\u00a0",
+	} {
+		if _, _, err := searchRanges([]string{r}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("range %q: got %v, want refused", r, err)
+		}
+	}
+	pub, priv := keys(t)
+	for _, e := range []string{" 10.0.0.5", "10.0.0.5 ", "\t10.0.0.5", "10.0.0.5\n", "\u00a010.0.0.5"} {
+		s := validSearchScope()
+		s.Policy.Deny = []string{e}
+		if _, err := Verify(sign(t, priv, s), pub, now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("exclusion %q: got %v, want refused", e, err)
+		}
+	}
+}
+
+// TestSearchOverlapAnyRange: two ranges that overlap each other are refused
+// even when neither overlaps the first, so the overlap check is not against
+// the first range only.
+func TestSearchOverlapAnyRange(t *testing.T) {
+	if _, _, err := searchRanges([]string{"10.20.0.0/22", "10.30.0.0/24", "10.30.0.0/24"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("overlap in the 2nd and 3rd range: got %v, want refused", err)
+	}
+}
+
+// TestSearchLinesEveryRange: a range that is not on the allow list is refused
+// also when it is not the first range, so the local lines are checked for
+// every range.
+func TestSearchLinesEveryRange(t *testing.T) {
+	s := validSearchScope()
+	s.Search.Ranges = []string{"10.20.0.0/24", "10.30.0.0/24"}
+	allow := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
+	if _, err := s.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a second range outside the allow list: got %v, want refused", err)
+	}
+}
+
+// TestSearchHashedRemainderNotFirstBlock: a too-small remainder in the second
+// /24 (not the first) is refused, so the hashing rule checks every /24 block.
+func TestSearchHashedRemainderNotFirstBlock(t *testing.T) {
+	ranges := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24"), netip.MustParsePrefix("10.20.1.0/29")}
+	if !checkHashedRemainder(ranges, nil, true) {
+		t.Fatalf("a /29 in the second /24: not refused")
+	}
+}
+
+// TestSearchHashingOffInShippedCode: a block that hashing would refuse is
+// still accepted, because the shipped code passes hashing (false), not true,
+// to the check.
+func TestSearchHashingOffInShippedCode(t *testing.T) {
+	old := hashing
+	hashing = false
+	defer func() { hashing = old }()
+	sc := validSearchScope()
+	sc.Search.Ranges = []string{"10.20.0.0/29"}
+	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+		t.Fatalf("a /29 refused with hashing off: %v", err)
+	}
+}
+
+// TestSearchUnmapsSingleMappedAddress: a single IPv4-mapped address exclusion
+// is unmapped to the IPv4 address it carries, like a mapped block.
+func TestSearchUnmapsSingleMappedAddress(t *testing.T) {
+	sc := validSearchScope()
+	sc.Search.Ranges = []string{"10.20.0.0/28"}
+	sc.Policy.Deny = []string{"::ffff:10.20.0.5", "::ffff:10.20.0.6", "::ffff:10.20.0.7"}
+	old := hashing
+	hashing = true
+	defer func() { hashing = old }()
+	if err := sc.validate(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
+		t.Fatalf("mapped single-address exclusions had no effect: %v", err)
+	}
+}
+
+// TestSearchDecodeHidesContent: a search order that fails to decode must not
+// put an address-shaped value (an unknown field name, a bad time) into the
+// error text.
+func TestSearchDecodeHidesContent(t *testing.T) {
+	pub, priv := keys(t)
+	b, err := json.Marshal(validSearchScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unknown := map[string]any{}
+	if err := json.Unmarshal(b, &unknown); err != nil {
+		t.Fatal(err)
+	}
+	unknown["10.7.7.7"] = true
+	if _, err := Verify(sign(t, priv, unknown), pub, now); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "10.7.7.7") {
+		t.Fatalf("unknown field leaks its name: %v", err)
+	}
+
+	badTime := map[string]any{}
+	if err := json.Unmarshal(b, &badTime); err != nil {
+		t.Fatal(err)
+	}
+	badTime["not_before"] = "10.7.7.7"
+	if _, err := Verify(sign(t, priv, badTime), pub, now); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "10.7.7.7") {
+		t.Fatalf("bad time leaks its value: %v", err)
+	}
+}
+
+// TestSearchIntervalBoundary: exactly MinSearchInterval seconds is accepted
+// (one below is refused in TestSearchRefuses).
+func TestSearchIntervalBoundary(t *testing.T) {
+	sc := validSearchScope()
+	sc.RescanIntervalSeconds = MinSearchInterval
+	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+		t.Fatalf("interval exactly %d: %v", MinSearchInterval, err)
+	}
+	sc = validSearchScope()
+	sc.Policy.Windows = []Window{{Start: "09:00", End: "17:00"}}
+	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+		t.Fatalf("a valid window: %v", err)
+	}
+}
+
+// TestSearchFirstAddressRefusalHidesContent: the "not written with its first
+// address" refusal names the position, not the address.
+func TestSearchFirstAddressRefusalHidesContent(t *testing.T) {
+	pub, priv := keys(t)
+	s := validSearchScope()
+	s.Search.Ranges = []string{"10.20.0.7/22"}
+	_, err := Verify(sign(t, priv, s), pub, now)
+	if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "10.20.0.7") {
+		t.Fatalf("first-address refusal leaks content: %v", err)
+	}
+}
+
+// TestSearchLinesFailsClosed: CheckSearchLines refuses an IPv6 range (which
+// the covered-by walk would otherwise call covered) and an empty range list.
+func TestSearchLinesFailsClosed(t *testing.T) {
+	s := validSearchScope()
+	allow := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, r := range []string{"fd00::/64", "::/0"} {
+		s.Search.Ranges = []string{r}
+		if _, err := s.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
+			t.Errorf("range %s: got %v, want refused", r, err)
+		}
+	}
+	s.Search.Ranges = nil
+	if _, err := s.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
+		t.Errorf("empty range list: got %v, want refused", err)
 	}
 }
 
