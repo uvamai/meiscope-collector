@@ -25,7 +25,7 @@ func (c offClock) Sleep(ctx context.Context, d time.Duration) error {
 // for a free connection slot; no connection starts after it closed.
 func TestWindowClosesWhileWaitingForSlot(t *testing.T) {
 	end := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
-	c := offClock{off: end.Add(-3 * time.Second).Sub(time.Now())}
+	c := offClock{off: time.Until(end.Add(-3 * time.Second))}
 	var mu sync.Mutex
 	late, all := 0, 0
 	var last time.Duration

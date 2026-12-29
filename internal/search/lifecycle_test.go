@@ -194,7 +194,7 @@ func TestCrashInTrialIsCounted(t *testing.T) {
 // search starts at the earliest a day after the last start.
 func TestAddedRangeAfterUnfinishedSearch(t *testing.T) {
 	old := []netip.Prefix{mustPrefix("10.0.0.0/24")}
-	nw := append(old[:1:1], mustPrefix("10.0.1.0/24"))
+	nw := []netip.Prefix{old[0], mustPrefix("10.0.1.0/24")}
 	st := State{Ranges: old, Ports: []int{443}, Secret: fixedSecret(), Addresses: addrsN(8), Step: 3, LastStart: t0(), OrderID: "old-order"}
 	// A new order 30 days later starts a new search (the old order is gone).
 	next, err := Start(st, nil, nw, []int{443}, addrsN(9), t0().Add(30*24*time.Hour), "new-order")
