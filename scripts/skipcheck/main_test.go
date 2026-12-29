@@ -75,6 +75,33 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// TestMissing: a test that has another name now, was skipped or has only a part that
+// passed is told.
+func TestMissing(t *testing.T) {
+	res, err := read(strings.NewReader(events+failure), &strings.Builder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := res.missing([]string{"TestGood"}); err != nil {
+		t.Error(err)
+	}
+	for _, name := range []string{"TestGoo", "TestLeft", "TestLeft/out", "TestBad", ""} {
+		if err := res.missing([]string{"TestGood", name}); err == nil || !strings.HasSuffix(err.Error(), ": "+name) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+func TestRunNamed(t *testing.T) {
+	const pkg = module + "scripts/skipcheck"
+	if err := runNamed([]string{"TestReadList", "TestMissing"}, []string{pkg}, &strings.Builder{}); err != nil {
+		t.Error(err)
+	}
+	if err := runNamed([]string{"TestReadList", "TestMissin"}, []string{pkg}, &strings.Builder{}); err == nil || !strings.Contains(err.Error(), "TestMissin") {
+		t.Errorf("a test that is not there: %v", err)
+	}
+}
+
 func TestReadStopsAtOtherText(t *testing.T) {
 	if _, err := read(strings.NewReader(events+"panic\n"), &strings.Builder{}); err == nil {
 		t.Error("no error")

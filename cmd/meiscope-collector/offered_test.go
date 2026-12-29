@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/token"
 	"io"
 	"log"
@@ -52,7 +53,7 @@ func TestTheModeIsNotOffered(t *testing.T) {
 	if metadataOnlyOffered {
 		t.Error("the switch is on")
 	}
-	c := readProgram(t)
+	c := readProgram(t, build.Default)
 	uses := 0
 	for _, f := range c.files[thisCommand] {
 		ast.Inspect(f, func(n ast.Node) bool {

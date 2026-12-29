@@ -390,7 +390,7 @@ func TestEnrolledRefusalOfASupersededCertificateIsNotConfirmed(t *testing.T) {
 // version may hold a core URL with a user name and password. The start log
 // line and GET /status show it without them (P38-1).
 func TestEnrolledRunNeverShowsCoreURLCredentials(t *testing.T) {
-	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	clk := clock.NewManual(time.Now().Truncate(time.Second))
 	f := newEnrolledFixture(t, clk, time.Hour)
 	meta := filepath.Join(f.dir, "identity.json")
 	b, err := os.ReadFile(filepath.Clean(meta))
@@ -413,8 +413,13 @@ func TestEnrolledRunNeverShowsCoreURLCredentials(t *testing.T) {
 	if rt.store.CoreURL() != withCreds {
 		t.Fatalf("stored core URL %q", rt.store.CoreURL())
 	}
-	clk.Advance(2 * time.Hour) // expired: run logs its start line and returns
-	rt.run(context.Background())
+	clk.Advance(2 * time.Hour) // expired: run logs its start line and calls nothing
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); rt.run(ctx) }()
+	waitSleepers(t, clk, 1)
+	cancel()
+	<-done
 	rec := httptest.NewRecorder()
 	rt.handler(platform.HealthHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
 	redacted := strings.Replace(f.core.URL, "https://", "https://REDACTED@", 1) + "/"

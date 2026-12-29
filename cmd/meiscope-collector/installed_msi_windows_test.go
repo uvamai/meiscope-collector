@@ -15,8 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
+
+	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/settings"
+	"github.com/uvamai/meiscope-collector/internal/testpki"
 	"github.com/uvamai/meiscope-collector/internal/winsec"
 	"github.com/uvamai/meiscope-collector/internal/winsec/winsectest"
 )
@@ -159,5 +163,29 @@ func TestInstalledProgram(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"version"}, &out, &errb, process); code != 0 {
 		t.Errorf("version: exit %d: %s", code, errb.String())
+	}
+}
+
+// TestInstalledProgramBundle: what a person owns could be the file of the service
+// when the service reads it, and enrol accepts nothing else than the service.
+func TestInstalledProgramBundle(t *testing.T) {
+	who, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem := testpki.PEM(testpki.NewRoot(t, "bundle CA", time.Now()).Cert)
+	dir := winsectest.Dir(t)
+	const rights = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;WD)"
+	for owner, ok := range map[string]bool{"BA": true, who.User.Sid.String(): false} {
+		path := filepath.Join(dir, "bundle-"+owner+".pem")
+		winsectest.File(t, path, "O:"+owner+rights, pem)
+		_, err := egress.Transport(egress.LoadConfig(envOf(map[string]string{"MEISCOPE_CA_BUNDLE": path})), nil, egress.Options{PinnedOnly: true})
+		if (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "/setowner") {
+			t.Errorf("owner %s: %v", owner, err)
+		}
+	}
+	// The command that sets the owner is not for a file of another machine.
+	if _, err := egress.Transport(egress.LoadConfig(envOf(map[string]string{"MEISCOPE_CA_BUNDLE": `\\server.invalid\share\ca.pem`})), nil, egress.Options{PinnedOnly: true}); err == nil || strings.Contains(err.Error(), "icacls") {
+		t.Errorf("a share: %v", err)
 	}
 }

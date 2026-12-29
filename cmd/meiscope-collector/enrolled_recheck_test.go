@@ -143,7 +143,7 @@ func TestCredentialFileRemovedIsAChange(t *testing.T) {
 	}
 	clk.Advance(time.Minute)
 	rt.idle()
-	if n := log.count(t, "WARN", credentialChangedMessage); n != 1 {
+	if n := log.count(t, "WARN", fileChangedMessage); n != 1 {
 		t.Fatalf("the removed file was reported %d times, want once", n)
 	}
 	if !rt.mayCollect() {
@@ -173,7 +173,7 @@ func TestTheSecondCredentialPlaceIsWatched(t *testing.T) {
 	storeHostnameKey(t, f.dir, privacy.NewKey().Text()) // in the second place only
 	clk.Advance(time.Minute)
 	rt.idle()
-	if n := log.count(t, "WARN", credentialChangedMessage); n != 1 {
+	if n := log.count(t, "WARN", fileChangedMessage); n != 1 {
 		t.Fatalf("the second place was not watched: %d change lines", n)
 	}
 	if rt.mayCollect() {

@@ -2,8 +2,15 @@
 
 package main
 
+import "io"
+
 // installed: see settings_msi_windows.go.
 const installed = false
+
+// serviceUsage and serviceCmd: see service_msi_windows.go.
+const serviceUsage = ""
+
+func serviceCmd([]string, io.Writer, io.Writer, func(string) string) int { return 2 }
 
 // packaged is how this program calls its package at the core. Only the build for
 // the installer is an msi: another one has not its protections.

@@ -157,7 +157,12 @@ func exportedText(keyID string, file bool) string {
 	if !file {
 		give, from, powerShell, last = "with the key from your vault on standard input", "", "", "Delete every file with the key that was made on the way.\n"
 	}
-	return "The hostname key was written.\n" +
+	head, seen := "The hostname key was written.\n", ""
+	if !file {
+		head = "The hostname key was sent to standard output.\n"
+		seen = "Look at what is at the end of the pipe: this command cannot see if the command behind the pipe made a file or refused to, for example because the file exists already.\n\n"
+	}
+	return head + seen +
 		"Key id: " + keyID + " (the same on every collector that has the same key)\n\n" +
 		"Whoever has the key can find out host names from their hashes.\n" +
 		"1. Move it through your vault to the other collectors.\n" +
