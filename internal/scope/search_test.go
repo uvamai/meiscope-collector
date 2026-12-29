@@ -56,7 +56,7 @@ func TestSearchRefuses(t *testing.T) {
 		"max per second negative":    {func(s *Scope) { s.Search.MaxPerSecond = -1 }, "max_per_second must be 1..10"},
 		"max per second eleven":      {func(s *Scope) { s.Search.MaxPerSecond = 11 }, "max_per_second must be 1..10"},
 		"interval too short":         {func(s *Scope) { s.RescanIntervalSeconds = 60 }, "rescan_interval_seconds must be at least 86400 for a search"},
-		"zero rate":                  {func(s *Scope) { s.Policy.RatePer24 = 0 }, "rate_per_24 must be in (0, 10]"},
+		"zero rate":                  {func(s *Scope) { s.Policy.RatePer24 = 0 }, "rate_per_24 must be in (0, 1]"},
 		"bad window":                 {func(s *Scope) { s.Policy.Windows = []Window{{Start: "25:00", End: "01:00"}} }, "window 0: start is not HH:MM"},
 		"no ranges":                  {func(s *Scope) { s.Search.Ranges = nil }, "a search has no ranges"},
 		"no ports":                   {func(s *Scope) { s.Search.Ports = nil }, "a search has no ports"},
@@ -178,40 +178,33 @@ func TestSearchLimitsPinned(t *testing.T) {
 }
 
 // TestSearchLowersFixedLimits: a search that asks for a rate, burst, timeout
-// or canary above the fixed limit is lowered to that limit and keeps the
-// lowered value, rather than being refused.
+// or canary at the ordinary scan limits is lowered to the search's own fixed
+// limits (1 per /24 per second, burst 1, 5 s timeout, 1 % canary) and keeps
+// the lowered value, rather than being refused; a gentler value stays.
 func TestSearchLowersFixedLimits(t *testing.T) {
 	sc := validSearchScope()
-	sc.Policy.RatePer24 = 20
-	sc.Policy.Burst = 20
-	sc.Policy.ConnectTimeoutSeconds = 99
-	sc.Policy.CanaryPercent = 200
+	sc.Policy.RatePer24 = 10
+	sc.Policy.Burst = 10
+	sc.Policy.ConnectTimeoutSeconds = 15
+	sc.Policy.CanaryPercent = 100
 	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
-		t.Fatalf("a search above the fixed limits: %v", err)
+		t.Fatalf("a search at the scan limits: %v", err)
 	}
-	if sc.Policy.RatePer24 != MaxRatePer24 {
-		t.Errorf("rate: got %v, want %v", sc.Policy.RatePer24, MaxRatePer24)
+	if sc.Policy.RatePer24 != 1 || sc.Policy.Burst != 1 || sc.Policy.ConnectTimeoutSeconds != 5 || sc.Policy.CanaryPercent != 1 {
+		t.Fatalf("scan limits not lowered to 1/1/5/1: %+v", sc.Policy)
 	}
-	if sc.Policy.Burst != MaxBurst {
-		t.Errorf("burst: got %d, want %d", sc.Policy.Burst, MaxBurst)
-	}
-	if sc.Policy.ConnectTimeoutSeconds != MaxConnectTimeout {
-		t.Errorf("timeout: got %d, want %d", sc.Policy.ConnectTimeoutSeconds, MaxConnectTimeout)
-	}
-	if sc.Policy.CanaryPercent != 100 {
-		t.Errorf("canary: got %v, want 100", sc.Policy.CanaryPercent)
-	}
-	// Values at or below the limit are kept.
+
+	// A gentler rate stays; the others stay too when below the fixed limits.
 	sc = validSearchScope()
-	sc.Policy.RatePer24 = 2
-	sc.Policy.Burst = 3
-	sc.Policy.ConnectTimeoutSeconds = 4
-	sc.Policy.CanaryPercent = 5
+	sc.Policy.RatePer24 = 0.5
+	sc.Policy.Burst = 1
+	sc.Policy.ConnectTimeoutSeconds = 3
+	sc.Policy.CanaryPercent = 0.5
 	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
-		t.Fatalf("a search within the fixed limits: %v", err)
+		t.Fatalf("a search below the fixed limits: %v", err)
 	}
-	if sc.Policy.RatePer24 != 2 || sc.Policy.Burst != 3 || sc.Policy.ConnectTimeoutSeconds != 4 || sc.Policy.CanaryPercent != 5 {
-		t.Fatalf("values within the limits changed: %+v", sc.Policy)
+	if sc.Policy.RatePer24 != 0.5 || sc.Policy.Burst != 1 || sc.Policy.ConnectTimeoutSeconds != 3 || sc.Policy.CanaryPercent != 0.5 {
+		t.Fatalf("values below the limits changed: %+v", sc.Policy)
 	}
 }
 

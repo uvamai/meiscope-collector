@@ -5,10 +5,14 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
-	"strings"
 
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
+
+// NOT BUILT HERE (later work): rule 6 (two_searches) keeps one of two
+// searches by what it searches for; a test that the running collector calls
+// CheckSearchLines against its own allow and deny lines; and the version of a
+// refused search. None of these is built in this step.
 
 // Search is the address-range form of a scope: private IPv4 ranges and a port
 // list, in place of the explicit target list. A scope carries either Targets
@@ -125,37 +129,49 @@ func validateSearch(sc *Scope) error {
 	return ErrSearchNotSupported
 }
 
-// validateSearchPolicy holds a search to the same rate, burst, timeout and
-// canary limits as any scan, but lowers what is above them instead of refusing
-// it: a search is paced by max_per_second, so an order that asks for more is
-// simply run at the limit. A value that cannot be lowered (a non-positive
-// rate, a zero burst, a timeout below 1 second, a negative canary) and a
-// window that cannot be read still refuse the whole search. The lowered
-// values are kept on the scope, so the run uses them.
+// The limits a search is held to, whatever a scope asks for. A search is
+// paced by max_per_second, so a value that asks for more is lowered to these
+// rather than refused, and a gentler value stays. These are the search's own
+// limits, not the ordinary scan limits (10 per /24 per second, burst 10, 15 s
+// timeout, 100 % canary): a search covers whole blocks at once and must stay
+// gentler.
+const (
+	searchRatePer24      = 1.0
+	searchBurst          = 1
+	searchConnectTimeout = 5
+	searchCanaryPercent  = 1.0
+)
+
+// validateSearchPolicy holds a search to the fixed search limits above. A
+// value above one of them is lowered to it, because a search is paced by
+// max_per_second and is simply run at the limit; a value that cannot be
+// lowered (a non-positive rate, a zero burst, a timeout below 1 second, a
+// negative canary) and a window that cannot be read still refuse the whole
+// search. The lowered values are kept on the scope, so the run uses them.
 func (sc *Scope) validateSearchPolicy() error {
 	p := &sc.Policy
 	if p.RatePer24 <= 0 {
-		return bad("rate_per_24 must be in (0, %v]", MaxRatePer24)
+		return bad("rate_per_24 must be in (0, %v]", searchRatePer24)
 	}
-	p.RatePer24 = min(p.RatePer24, MaxRatePer24)
+	p.RatePer24 = min(p.RatePer24, searchRatePer24)
 	if p.Burst < 1 {
-		return bad("burst must be 1..%d", MaxBurst)
+		return bad("burst must be 1..%d", searchBurst)
 	}
-	p.Burst = min(p.Burst, MaxBurst)
+	p.Burst = min(p.Burst, searchBurst)
 	switch {
 	case p.ConnectTimeoutSeconds == 0:
-		p.ConnectTimeoutSeconds = DefaultConnectTimeout
+		p.ConnectTimeoutSeconds = searchConnectTimeout
 	case p.ConnectTimeoutSeconds < 1:
-		return bad("connect_timeout_seconds must be 1..%d", MaxConnectTimeout)
+		return bad("connect_timeout_seconds must be 1..%d", searchConnectTimeout)
 	}
-	p.ConnectTimeoutSeconds = min(p.ConnectTimeoutSeconds, MaxConnectTimeout)
+	p.ConnectTimeoutSeconds = min(p.ConnectTimeoutSeconds, searchConnectTimeout)
 	if p.CanaryPercent == 0 {
-		p.CanaryPercent = DefaultCanaryPercent
+		p.CanaryPercent = searchCanaryPercent
 	}
 	if p.CanaryPercent < 0 {
-		return bad("canary_percent must be 0..100")
+		return bad("canary_percent must be 0..%v", searchCanaryPercent)
 	}
-	p.CanaryPercent = min(p.CanaryPercent, 100)
+	p.CanaryPercent = min(p.CanaryPercent, searchCanaryPercent)
 	for i, w := range p.Windows {
 		if _, err := parseHHMM(w.Start); err != nil {
 			return bad("window %d: start is not HH:MM", i)
@@ -181,8 +197,8 @@ func searchRanges(ranges []string) ([]netip.Prefix, uint64, error) {
 	prefixes := make([]netip.Prefix, 0, len(ranges))
 	var total uint64
 	for i, r := range ranges {
-		p, err := netip.ParsePrefix(strings.TrimSpace(r))
-		if err != nil {
+		p, err := netip.ParsePrefix(r)
+		if err != nil || p.String() != r {
 			return nil, 0, bad("search range %d is not a CIDR block", i)
 		}
 		if p.Addr().Is6() {
@@ -265,12 +281,11 @@ func (sc *Scope) searchExclusions() ([]netip.Prefix, error) {
 // isAddrOrBlock reports whether s is a single address or a CIDR block, the
 // only exclusions a search accepts.
 func isAddrOrBlock(s string) bool {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
+	if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" && a.String() == s {
 		return true
 	}
-	_, err := netip.ParsePrefix(s)
-	return err == nil
+	p, err := netip.ParsePrefix(s)
+	return err == nil && p.String() == s
 }
 
 // addrOrPrefix turns an address or block the search already accepted into a
@@ -279,7 +294,6 @@ func isAddrOrBlock(s string) bool {
 // exclusion written as ::ffff:10.20.0.0/125 names the IPv4 block it carries
 // and cannot be slipped past.
 func addrOrPrefix(s string) netip.Prefix {
-	s = strings.ToLower(strings.TrimSpace(s))
 	if a, err := netip.ParseAddr(s); err == nil {
 		a = a.Unmap()
 		return netip.PrefixFrom(a, a.BitLen())
@@ -289,20 +303,27 @@ func addrOrPrefix(s string) netip.Prefix {
 }
 
 // CheckSearchLines judges a search against the collector's local lines. Every
-// range must lie inside the allow list (a range split over two allow blocks is
-// still allowed). A range that the deny list covers entirely is left out and
-// counted, not refused: the runtime leaves it out and counts it in
-// blocks_left_out. An unreadable or empty range is refused, because it says
-// nothing reliable about which addresses to leave out. The deny and allow
-// lists are the parsed collector settings, each as the blocks they hold.
+// range must be a private IPv4 block and lie inside the allow list (a range
+// split over two allow blocks is still allowed). A range that the deny list
+// covers entirely is left out and counted, not refused: the runtime leaves it
+// out and counts it in blocks_left_out. An unreadable, empty or non-private
+// range is refused, because it says nothing reliable about which addresses to
+// leave out. The deny and allow lists are the parsed collector settings, each
+// as the blocks they hold.
 func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) (blocksLeftOut int, err error) {
 	if sc.Search == nil {
 		return 0, nil
 	}
+	if len(sc.Search.Ranges) == 0 {
+		return 0, bad("a search has no ranges")
+	}
 	for i, r := range sc.Search.Ranges {
-		p, perr := netip.ParsePrefix(strings.TrimSpace(r))
-		if perr != nil || !p.IsValid() {
+		p, perr := netip.ParsePrefix(r)
+		if perr != nil || p.String() != r || !p.IsValid() {
 			return blocksLeftOut, bad("search range %d cannot be read", i)
+		}
+		if !inPrivateSearchPrefix(p) {
+			return blocksLeftOut, bad("search range %d is not a private IPv4 range", i)
 		}
 		if !coveredByAny(p, allow) {
 			return blocksLeftOut, bad("search range %d is not on the collector's allow list", i)

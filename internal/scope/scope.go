@@ -205,9 +205,10 @@ func bad(format string, a ...any) error {
 }
 
 // decodeError is a decode failure without the value it failed on, so a
-// malformed order never puts an address or a port into a log. A type error
-// names only the field and the type it expected; any other decode error (bad
-// JSON, an unknown field) is already content-free and is passed on.
+// malformed order never puts an address, a port or a name into a log. A type
+// error names only the field and the type it expected; a time that cannot be
+// parsed and an unknown field name no content at all, so an unknown field
+// whose name is an address does not put the address into the log.
 func decodeError(err error) error {
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
@@ -215,6 +216,13 @@ func decodeError(err error) error {
 			return fmt.Errorf("field %s.%s is not a %s", te.Struct, te.Field, te.Type)
 		}
 		return fmt.Errorf("a value is not a %s", te.Type)
+	}
+	var pe *time.ParseError
+	if errors.As(err, &pe) {
+		return errors.New("a time is not in RFC 3339 form")
+	}
+	if strings.HasPrefix(err.Error(), "json: unknown field ") {
+		return errors.New("unknown field")
 	}
 	return err
 }
@@ -302,11 +310,11 @@ func (sc *Scope) validate() error {
 		names := sc.NamesByIP[ip]
 		a, err := netip.ParseAddr(ip)
 		if err != nil {
-			return bad("names_by_ip key %d in sorted order: %q is not an IP address", i, ip)
+			return bad("names_by_ip key %d in sorted order is not an IP address", i)
 		}
 		target, ok := ipTargets[a.Unmap()]
 		if !ok {
-			return bad("names_by_ip key %d in sorted order: address %s is not a listed target", i, a)
+			return bad("names_by_ip key %d in sorted order is not a listed target", i)
 		}
 		if len(names) == 0 || len(names) > MaxNamesPerIP {
 			return bad("names_by_ip of target %d (%s): 1..%d names", target, a, MaxNamesPerIP)
