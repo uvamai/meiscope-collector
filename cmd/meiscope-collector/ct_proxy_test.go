@@ -327,3 +327,27 @@ func TestCTProxyEchoIsNotShown(t *testing.T) {
 		})
 	}
 }
+
+// TestEveryClientIsRedacted pins the five places in this package where an
+// outbound client wraps its transport in egress.Redacted, so that a proxy that
+// echoes the sign-in can never leak it. Removing one of these wraps lets a
+// proxy credential into a log or error.
+func TestEveryClientIsRedacted(t *testing.T) {
+	for _, c := range []struct {
+		file string
+		n    int
+	}{
+		{"adapter.go", 1},  // adapter run
+		{"ct.go", 1},       // CT transport (ct-poll, ct-baseline, the service's CT)
+		{"enrolled.go", 2}, // the core client of a standalone command and of the service
+		{"enrol.go", 1},    // enrolment
+	} {
+		b, err := os.ReadFile(c.file) //nolint:gosec // a file of this package
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bytes.Count(b, []byte("egress.Redacted(")); got != c.n {
+			t.Errorf("%s has %d egress.Redacted( calls, want %d", c.file, got, c.n)
+		}
+	}
+}

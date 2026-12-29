@@ -338,7 +338,7 @@ func TestKeyPlaceThatIsNotThereIsNoKey(t *testing.T) {
 	}
 	const (
 		noKey   = "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: credential not found. Put the credential file and its key file back from your backup"
-		refused = "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: refused: owner or rights. Put the credential file and its key file back from your backup"
+		refused = "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: not a regular file, or its owner or rights. Put the credential file and its key file back from your backup"
 	)
 	storeCredentials(t, other, `{"api_token":"one"}`) // there, but without a key
 	if err := get(); err == nil || !strings.Contains(err.Error(), noKey) {
@@ -394,7 +394,7 @@ func TestKeyPlaceThatIsNotThereIsNoKeyUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(src.Path, 0o600) })
-	want := "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: refused: owner or rights. Put the credential file and its key file back from your backup"
+	want := "this collector is set up for metadata-only mode, but its key (credential hostname_key) cannot be read: not a regular file, or its owner or rights. Put the credential file and its key file back from your backup"
 	if err := get(); err == nil || strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want refused text without a path", err)
 	}
