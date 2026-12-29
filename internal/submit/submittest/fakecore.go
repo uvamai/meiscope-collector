@@ -56,6 +56,11 @@ type Core struct {
 	*httptest.Server
 	spec *Spec
 
+	// DataMode is the value of the Meiscope-Data-Mode header on the core's
+	// answers (default "full"); "" answers without the header, as a core older
+	// than the header does.
+	DataMode string
+
 	mu       sync.Mutex
 	batches  []json.RawMessage
 	errors   []string
@@ -68,6 +73,13 @@ type Core struct {
 	stored        map[string]bool
 	accepted      []json.RawMessage
 	duplicates    int
+}
+
+// dataModeHeader sets the Meiscope-Data-Mode header of an answer.
+func (c *Core) dataModeHeader(w http.ResponseWriter) {
+	if c.DataMode != "" {
+		w.Header().Set("Meiscope-Data-Mode", c.DataMode)
+	}
 }
 
 // Rejection is an observation the fake core refused (schema Rejection).
@@ -100,7 +112,7 @@ func NewCoreWithSpec(path string) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Core{spec: spec, stored: map[string]bool{}}
+	c := &Core{spec: spec, stored: map[string]bool{}, DataMode: "full"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /collector/v1/observations", c.handle)
 	mux.HandleFunc("GET /collector/v1/owned-domains", c.handleDomains)
@@ -141,6 +153,7 @@ func (c *Core) SetDomains(domains ...string) {
 }
 
 func (c *Core) handleDomains(w http.ResponseWriter, _ *http.Request) {
+	c.dataModeHeader(w)
 	c.mu.Lock()
 	if len(c.forced) > 0 {
 		st := c.forced[0]
@@ -170,6 +183,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (c *Core) handle(w http.ResponseWriter, r *http.Request) {
+	c.dataModeHeader(w)
 	c.mu.Lock()
 	if len(c.forced) > 0 {
 		st := c.forced[0]

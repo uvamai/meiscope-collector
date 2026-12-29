@@ -83,6 +83,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		return err
 	}
 	mode := inMode(policy)
+	var sm submitMode = mode
 	var sub *submit.Client
 	var store *identity.Store // the identity the core client presents; nil: none
 	if cfg.CoreURL != "" {
@@ -99,7 +100,11 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 			coreHC = deps.core
 			log.Warn(unenrolledWarning, "state_directory", stateDir(getenv), "trusts", "the system roots")
 		}
-		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log))
+		dm := newDataMode(mode, deps.clk, log, true, stopFilePath(getenv))
+		dm.loadStop()
+		sm = dm
+		sub, err = submit.New(cfg.CoreURL, coreHC, dm, submit.WithClock(deps.clk), submit.WithUserAgent(ctCfg.UserAgent()), submit.WithLogger(log),
+			submit.WithDataMode(dm.header), submit.WithDataModeAnswer(dm.note))
 		if err != nil {
 			return err
 		}
@@ -110,7 +115,7 @@ func ctPollCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written out, not submitted, and CT progress is not saved")
 	}
 	poll := func(ctx context.Context) error {
-		return pollOnce(ctx, poller, st, ctCfg.StateFile, mode, sub, *out, stdout, log)
+		return pollOnce(ctx, poller, st, ctCfg.StateFile, sm, sub, *out, stdout, log)
 	}
 	for {
 		reloadExpired(store, deps.clk, log)
@@ -190,8 +195,8 @@ const (
 	ctGapMessage     = "the CT logs in MEISCOPE_CT_LOGS are not read again: a certificate that was found only there before the change is not sent under its new name"
 )
 
-func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, mode modeSource, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
-	policy := mode()
+func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string, mode submitMode, sub *submit.Client, out string, stdout io.Writer, log *slog.Logger) error {
+	policy := mode.policy()
 	if !policy.Valid() {
 		return privacy.ErrNoPolicy
 	}
@@ -227,11 +232,13 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 	if err != nil {
 		return err
 	}
+	obs = append(mode.held(), obs...)
 	if len(obs) > 0 {
 		res, err := sub.Submit(ctx, obs)
 		if err != nil {
 			return fmt.Errorf("submit %d CT observations: %w", len(obs), err)
 		}
+		mode.noteResult(obs, res)
 		log.Info("CT observations submitted", "observations", len(obs), "accepted", res.Accepted, "duplicates", res.Duplicates, "rejected", len(res.Rejected))
 		for _, r := range res.Rejected {
 			// An unknown code is logged once by the submitter, not per observation.
@@ -257,7 +264,7 @@ func pollOnce(ctx context.Context, p *ct.Poller, st *ct.State, stateFile string,
 // out is empty (ct-poll without a core). The checks run before
 // the file is created, so a refused batch leaves no file and does not
 // truncate an earlier one.
-func ctDryRun(ctx context.Context, mode modeSource, obs []submit.Observation, out string, stdout io.Writer, log *slog.Logger) error {
+func ctDryRun(ctx context.Context, mode submitMode, obs []submit.Observation, out string, stdout io.Writer, log *slog.Logger) error {
 	if out == "" {
 		return writeDryRun(ctx, stdout, mode, obs, "  ", log)
 	}

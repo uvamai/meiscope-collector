@@ -71,6 +71,10 @@ type Core struct {
 	// OnRequest, when set before the first request, is called with the path
 	// of each request before it is answered.
 	OnRequest func(path string)
+	// DataMode is the value of the Meiscope-Data-Mode header on the core's
+	// answers (default "full"); "" answers without the header, as a core older
+	// than the header does.
+	DataMode string
 
 	srv *httptest.Server
 	t   testing.TB
@@ -107,7 +111,7 @@ func NewCore(t testing.TB) *Core {
 	c := &Core{
 		CA: ca, ScopeKey: sk, KeyID: "scope-test-1", Lifetime: 30 * 24 * time.Hour,
 		t: t, redeemed: map[string]bool{}, Bodies: map[string][][]byte{},
-		scopes: []byte(`{"scopes":[]}`), now: time.Now,
+		scopes: []byte(`{"scopes":[]}`), now: time.Now, DataMode: "full",
 		failNext: map[string][]int{}, failing: map[string]int{}, serials: map[string][]string{},
 		before: map[string]string{}, ended: map[string]bool{},
 	}
@@ -313,6 +317,25 @@ func (c *Core) Requests(path string) int {
 	return len(c.Bodies[path])
 }
 
+// SetDataMode sets the data mode the core answers with, on every route it
+// serves (also the ones it delegates to its submit core).
+func (c *Core) SetDataMode(m string) {
+	c.mu.Lock()
+	c.DataMode = m
+	c.mu.Unlock()
+	c.Submit.DataMode = m
+}
+
+// dataModeHeader sets the Meiscope-Data-Mode header of an answer.
+func (c *Core) dataModeHeader(w http.ResponseWriter) {
+	c.mu.Lock()
+	m := c.DataMode
+	c.mu.Unlock()
+	if m != "" {
+		w.Header().Set("Meiscope-Data-Mode", m)
+	}
+}
+
 func problem(w http.ResponseWriter, status int, title string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
@@ -320,6 +343,7 @@ func problem(w http.ResponseWriter, status int, title string) {
 }
 
 func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
+	c.dataModeHeader(w)
 	if c.OnRequest != nil {
 		c.OnRequest(r.URL.Path)
 	}
@@ -433,6 +457,12 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		c.Submit.Config.Handler.ServeHTTP(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/collector/v1/health":
+		if !authed {
+			problem(w, http.StatusUnauthorized, "not authenticated")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		problem(w, http.StatusNotFound, "not found")
 	}

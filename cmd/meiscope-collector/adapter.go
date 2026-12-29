@@ -241,7 +241,7 @@ func (c *coreSwitch) set(off bool) {
 
 // directSink submits straight to the core (no buffer configured).
 type directSink struct {
-	mode modeSource
+	mode submitMode
 	sub  *submit.Client
 	sw   *coreSwitch
 	log  *slog.Logger
@@ -256,6 +256,7 @@ func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error
 	if err != nil {
 		return err
 	}
+	obs = append(d.mode.held(), obs...)
 	first, rest := obs, []submit.Observation(nil)
 	if local, others := submit.SplitLocalStore(obs); d.sw.off && len(local) > 0 {
 		others = append(others, local[0])
@@ -269,6 +270,7 @@ func (d directSink) Enqueue(ctx context.Context, obs []submit.Observation) error
 		if err != nil {
 			return err
 		}
+		d.mode.noteResult(part, res)
 		withheld := res.Withheld()
 		d.log.Info("adapter observations submitted", "observations", len(part), "accepted", res.Accepted, "duplicates", res.Duplicates,
 			"rejected", len(res.Rejected)-withheld, "withheld", withheld, "rejected_reasons", res.Reasons)
@@ -351,6 +353,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	env := adapter.Env{HTTP: hc, Creds: creds, Clock: deps.clk, Log: log, Features: feats}
 
 	mode := inMode(policy)
+	var sm submitMode = mode
 	var sub *submit.Client
 	var buf *buffer.Buffer
 	var store *identity.Store // the identity the core client presents; nil: none
@@ -370,10 +373,17 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 			coreHC = hc
 			log.Warn(unenrolledWarning, "state_directory", stateDir(getenv), "trusts", "the system roots and MEISCOPE_CA_BUNDLE")
 		}
-		sub, err = submit.New(cfg.CoreURL, coreHC, mode, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log))
+		dm := newDataMode(mode, deps.clk, log, true, stopFilePath(getenv))
+		dm.loadStop()
+		sm = dm
+		sub, err = submit.New(cfg.CoreURL, coreHC, dm, submit.WithClock(deps.clk), submit.WithUserAgent("meiscope-collector/"+platform.Version), submit.WithLogger(log),
+			submit.WithDataMode(dm.header), submit.WithDataModeAnswer(dm.note))
 		if err != nil {
 			return err
 		}
+		// Ask the core for its mode before the first submission, as the
+		// owned-domains request does; the answer is read through the gate.
+		_, _ = sub.OwnedDomains(ctx)
 	} else {
 		log.Warn("MEISCOPE_CORE_URL is not set: observations are written to stdout and adapter cursors are not saved")
 		stateFile = ""
@@ -414,7 +424,7 @@ func adapterRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer,
 	sw := &coreSwitch{off: buf != nil && buf.Held() > 0, log: log}
 	for {
 		reloadExpired(store, deps.clk, log)
-		err := adapterCycle(ctx, env, instances, cursors, mode, sub, buf, sw, stdout, log)
+		err := adapterCycle(ctx, env, instances, cursors, sm, sub, buf, sw, stdout, log)
 		if refusedByCore(err) {
 			if *every != 0 && renewedSince(store, log) {
 				continue // the same cycle again, with the renewed certificate
@@ -513,7 +523,7 @@ func openBuffer(ctx context.Context, getenv func(string) string, creds credentia
 // instance failing does not stop the others. Observations the core had
 // switched off are offered to it first, so that the instances can go on in the
 // same cycle once it takes them.
-func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, mode modeSource, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
+func adapterCycle(ctx context.Context, env adapter.Env, instances []adapter.Config, cursors *adapter.CursorStore, mode submitMode, sub *submit.Client, buf *buffer.Buffer, sw *coreSwitch, stdout io.Writer, log *slog.Logger) error {
 	var sink adapter.Sink
 	dry := &stdoutSink{}
 	switch {

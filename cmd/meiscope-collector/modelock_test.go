@@ -458,7 +458,7 @@ func TestTheServiceWithoutTheLock(t *testing.T) {
 
 	release()
 	clk.Advance(modeRetry)
-	waitSleepers(t, clk, 3) // the renewer, the scopes and CT
+	waitSleepers(t, clk, 4) // the renewer, the scopes, CT and the health report
 	if f.core.Requests(submit.ScopesPath) != 1 || f.core.Requests(submit.OwnedDomainsPath) != 1 {
 		t.Error("the work did not start with the lock")
 	}
@@ -494,7 +494,7 @@ func TestTheLockDuringARenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Advance(time.Second)
-	waitSleepers(t, clk, 3)
+	waitSleepers(t, clk, 4)
 	if !rt.hasMode() || f.core.Requests(submit.ScopesPath) != 1 {
 		t.Error("not tried again after a second")
 	}

@@ -165,6 +165,12 @@ var RejectionCodes = []string{
 // its switch for local-store observations off (contract 0.9.0, info).
 const LocalStoreDisabled = "local_store_disabled"
 
+// HostNotMasked starts, followed by a colon, the message of a rejection (code
+// invalid_target) that says the core refused an observation whose host or SNI
+// is not in the hashed form. In metadata-only mode that is a fault of the core;
+// in full mode it means the tenant is in metadata-only mode on the core.
+const HostNotMasked = "host_not_masked"
+
 // ErrWithheld is returned by a sink that did not take some observations
 // because the core has them switched off. They are not lost as long as the
 // caller keeps its cursor and offers them again.
@@ -201,6 +207,12 @@ func SplitLocalStore(obs []Observation) (local, others []Observation) {
 
 // Known reports whether the rejection code is one this collector knows.
 func (r Rejection) Known() bool { return slices.Contains(RejectionCodes, r.Code) }
+
+// HostNotMasked reports whether the core refused r only because its host or SNI
+// is not in the hashed form (message starting "host_not_masked:").
+func (r Rejection) HostNotMasked() bool {
+	return r.Code == "invalid_target" && strings.HasPrefix(r.Message, HostNotMasked+":")
+}
 
 // RejectionReason is the reason a rejection with this code is counted under.
 func RejectionReason(code string) string {

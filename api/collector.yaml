@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.10.1
+  version: 0.11.0
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -10,6 +10,10 @@ info:
     which identifies its tenant and collector record; no request body names a
     tenant. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.11.0 (host-name hashing, additive): POST /health, the collector's
+    periodic health report, and the Meiscope-Data-Mode header on every
+    authenticated answer, with which the core tells the collector its own data
+    mode.
     0.10.0 (V1-30, ONB-V1 design.md r5 §5.4; Board item B1, breaking): the
     enrolment request carries the collector's configured name and its
     platform (os, arch, package, version), both required. A code is bound to
@@ -274,6 +278,43 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+  /health:
+    post:
+      operationId: postCollectorHealth
+      summary: The collector's periodic health report
+      description: |
+        The collector's state, posted every 15 minutes with up to 10 % jitter,
+        in every state in which the core still accepts the collector. The body
+        is at most 16 KiB and has no free-text field: names, hosts, paths and
+        error texts are never in it. The body of the core's answer is not read.
+      tags: [health]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HealthReport"
+      responses:
+        "204":
+          description: The report was accepted.
+        "401":
+          description: The collector is not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: The certificate is valid, but the collector may not call from this source address (code source_ip_not_allowed). Ask Meiscope to update the collector's allowed addresses.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The body exceeds 16 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /observations:
     post:
       operationId: postObservations
@@ -370,6 +411,31 @@ components:
           type: string
           enum: [ok]
           description: Always "ok" when the process can answer.
+    HealthReport:
+      type: object
+      additionalProperties: false
+      required: [version, mode]
+      description: |
+        The collector's state (POST /health). No field is free text: version is
+        a build constant and the rest are fixed lists, so no name, host, path or
+        error text can appear.
+      properties:
+        version:
+          type: string
+          maxLength: 40
+          description: The collector's semantic version.
+        mode:
+          type: string
+          enum: [full, metadata_only, unknown]
+          description: The collector's own data mode.
+        blocked:
+          type: string
+          enum: [state_directory_locked, privacy_mode, deny_line]
+          description: Why nothing is collected or sent; absent when nothing blocks.
+        core_mode:
+          type: string
+          enum: [full, metadata_only, unknown, server_too_old]
+          description: The data mode the core reported with its answer header; absent until it has answered.
     ObservationBatch:
       type: object
       additionalProperties: false
