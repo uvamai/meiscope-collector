@@ -36,6 +36,26 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// TestTemplate: a new installation has no settings, and each one that the file
+// shows can be used as it stands there.
+func TestTemplate(t *testing.T) {
+	examples := 0
+	for line := range strings.Lines(settings.Template) {
+		if !strings.HasPrefix(line, "#") || !strings.HasSuffix(line, "\r\n") {
+			t.Errorf("%q is not a comment", line)
+		}
+		if name, ok := strings.CutPrefix(line, "#MEISCOPE_"); ok {
+			examples++
+			if _, err := parse(t, "MEISCOPE_"+name); err != nil {
+				t.Errorf("%q: %v", line, err)
+			}
+		}
+	}
+	if _, err := parse(t, settings.Template); err != nil || examples == 0 {
+		t.Errorf("%v, %d examples", err, examples)
+	}
+}
+
 // Each of these names moves something out of the fixed folders, or gives the
 // collector a file that nobody checks. The usual place is refused too.
 func TestRefusedSettings(t *testing.T) {

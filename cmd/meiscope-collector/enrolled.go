@@ -26,6 +26,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/scopesync"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
 
 // Settings of an enrolled collector's run (docs/install.md).
@@ -416,6 +417,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := rt.renewer.Run(coreCtx); errors.Is(err, enrol.ErrExpired) {
+			winservice.Report(ctx, winservice.CertificateExpired)
 			rt.expire()
 			stop()
 		}
@@ -448,6 +450,7 @@ func (rt *enrolledRuntime) outlastWrongClock(ctx context.Context) bool {
 	if valid() {
 		return true
 	}
+	winservice.Report(ctx, winservice.CertificateExpired)
 	_, _ = rt.renewer.Step(ctx) // logs and records the expiry; calls nothing
 	rt.setExpired(true)
 	for !valid() {
@@ -562,6 +565,7 @@ func (rt *enrolledRuntime) noteCoreAnswer(ctx context.Context, gen uint64, statu
 	rt.mu.Unlock()
 	switch {
 	case entered:
+		winservice.Report(ctx, winservice.CertificateRefused)
 		rt.log.ErrorContext(ctx, refusedMessage, "collector_id", rt.store.CollectorID(), "refused_since", since)
 		rt.scopes.Drop(ctx, "the core refused this collector's certificate")
 	case recovered:

@@ -409,7 +409,7 @@ func TestLogTextsAreConstant(t *testing.T) {
 func TestKnownErrorsAreComplete(t *testing.T) {
 	without := []string{
 		"internal/hostmask",         // package privacy turns them into reasons
-		"internal/logfile",          // not used by the program yet
+		"internal/logfile",          // the log itself: its errors cannot be in it
 		"internal/winsec",           // statedir turns them into its own
 		"internal/fsutil/powerloss", // tests
 	}

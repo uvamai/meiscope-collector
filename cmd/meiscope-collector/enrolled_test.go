@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/internal/winservice"
 )
 
 // enrolledFixture is a collector enrolled with a fake core whose clock is
@@ -292,14 +295,54 @@ func TestEnrolledRunRenewsAndUsesTheNewCertificate(t *testing.T) {
 	}
 }
 
+// eventList is the event log of Windows in a test.
+type eventList struct {
+	mu  sync.Mutex
+	got []winservice.Event
+}
+
+func (l *eventList) with(ctx context.Context) context.Context {
+	return winservice.With(ctx, winservice.NewReporter(clock.System{}, func(e winservice.Event) error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.got = append(l.got, e)
+		return nil
+	}))
+}
+
+func (l *eventList) want(t *testing.T, want ...winservice.Event) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !slices.Equal(l.got, want) {
+		t.Errorf("events %+v, want %+v", l.got, want)
+	}
+}
+
+// TestEnrolledRefusalIsAnEvent: the first 401 is none, the confirmed one is.
+func TestEnrolledRefusalIsAnEvent(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	rt := f.runtime(t, platform.Config{})
+	var events eventList
+	ctx := events.with(context.Background())
+	rt.noteCoreAnswer(ctx, rt.store.Generation(), http.StatusUnauthorized)
+	events.want(t)
+	clk.Advance(rt.refresh)
+	rt.noteCoreAnswer(ctx, rt.store.Generation(), http.StatusUnauthorized)
+	rt.noteCoreAnswer(ctx, rt.store.Generation(), http.StatusUnauthorized)
+	events.want(t, winservice.CertificateRefused)
+}
+
 func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 	clk := clock.NewManual(time.Now().Truncate(time.Second))
 	f := newEnrolledFixture(t, clk, 3*time.Hour)
 	f.core.SetScopes(corePayload(t, "scope-a", 1, clk.Now()))
 	f.core.Fail(enrol.CertificatePath, http.StatusServiceUnavailable)
 	rt := f.runtime(t, platform.Config{})
+	var events eventList
 	done := make(chan struct{})
-	go func() { defer close(done); rt.run(context.Background()) }()
+	go func() { defer close(done); rt.run(events.with(context.Background())) }()
 
 	waitSleepers(t, clk, 2)
 	clk.Advance(rt.store.RenewAt().Sub(clk.Now()))
@@ -313,6 +356,7 @@ func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 	if st := rt.status().Certificate; rt.isExpired() || st.State != "expired" || !rt.sched.deadline().Equal(rt.store.NotAfter()) {
 		t.Fatalf("after the jump: %+v", st)
 	}
+	events.want(t) // it is not believed yet
 	clk.Advance(time.Hour)
 	select {
 	case <-done:
@@ -322,6 +366,7 @@ func TestEnrolledExpiryStopsCallingTheCore(t *testing.T) {
 	if st := rt.status(); st.Certificate.State != "expired" || st.Scopes.Count != 0 || st.Scopes.Stopped == "" {
 		t.Fatalf("status %+v", st)
 	}
+	events.want(t, winservice.CertificateExpired)
 	if len(rt.scopes.Signed()) != 0 {
 		t.Fatal("scopes still offered after expiry")
 	}
@@ -346,7 +391,7 @@ func (c *wrongClock) Now() time.Time { return c.Manual.Now().Add(time.Duration(c
 
 // expiredAtStart starts a runtime whose certificate has ended by the clock. It
 // returns when the runtime waits for its next look.
-func expiredAtStart(t *testing.T) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, end func()) {
+func expiredAtStart(t *testing.T, events *eventList) (f *enrolledFixture, clk *wrongClock, rt *enrolledRuntime, end func()) {
 	t.Helper()
 	clk = &wrongClock{Manual: clock.NewManual(time.Now().Truncate(time.Second))}
 	f = newEnrolledFixture(t, clk, 30*24*time.Hour)
@@ -356,7 +401,7 @@ func expiredAtStart(t *testing.T) (f *enrolledFixture, clk *wrongClock, rt *enro
 	clk.ahead.Store(int64(365 * 24 * time.Hour))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); rt.run(ctx) }()
+	go func() { defer close(done); rt.run(events.with(ctx)) }()
 	waitSleepers(t, clk.Manual, 1)
 	return f, clk, rt, func() {
 		t.Helper()
@@ -370,7 +415,8 @@ func expiredAtStart(t *testing.T) (f *enrolledFixture, clk *wrongClock, rt *enro
 }
 
 func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
-	f, clk, rt, end := expiredAtStart(t)
+	var events eventList
+	f, clk, rt, end := expiredAtStart(t, &events)
 	defer end()
 	before := f.core.TotalRequests()
 	for range 5 {
@@ -384,6 +430,7 @@ func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 	if st.Scopes.Stopped == "" || st.Probing.State != "stopped" {
 		t.Errorf("scopes %+v, probing %+v", st.Scopes, st.Probing)
 	}
+	events.want(t, winservice.CertificateExpired)
 	if st.Blocked != "" {
 		t.Errorf("blocked %q: the certificate is the reason, not a lock", st.Blocked)
 	}
@@ -392,7 +439,8 @@ func TestEnrolledExpiredAtStartCallsNothing(t *testing.T) {
 // A machine can start with a wrong clock and get the right one from its time
 // server a moment later. The collector then goes on by itself.
 func TestEnrolledOutlastsAWrongClockAtTheStart(t *testing.T) {
-	f, clk, rt, end := expiredAtStart(t)
+	var events eventList
+	f, clk, rt, end := expiredAtStart(t, &events)
 	defer end()
 	before := f.core.TotalRequests()
 	clk.ahead.Store(0)
