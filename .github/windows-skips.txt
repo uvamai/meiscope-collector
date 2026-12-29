@@ -5,6 +5,8 @@
 # adding a line.
 
 # They look at POSIX modes and owners, which Windows does not have.
+cmd/meiscope-collector TestCredentialFileCheckedEveryMinuteUnreadable # sets POSIX modes
+cmd/meiscope-collector TestKeyPlaceThatIsNotThereIsNoKeyUnreadable # sets POSIX modes
 cmd/meiscope-collector TestEnrolTokenFileMode # sets POSIX modes
 internal/credential TestFileSourceRejectsOpenIdentity # sets POSIX modes
 internal/identity TestLoadRefusesIdentityReadableByOthers # sets POSIX modes
