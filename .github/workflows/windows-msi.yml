@@ -53,7 +53,7 @@ jobs:
       - name: read the MSI back
         run: go test -count=1 -run 'TestMSI' ./packaging/windows/
       - name: keep the MSI
-        uses: actions/upload-artifact@4f8f1a7f7c34a4e7a2e7c3f2a1b0c9d8e7f6a5b4 # v4.7.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: meiscope-collector-msi
           path: dist/*.msi
