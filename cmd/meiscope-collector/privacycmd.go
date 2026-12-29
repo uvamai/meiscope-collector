@@ -21,6 +21,7 @@ const privacyUsage = `Usage: meiscope-collector privacy init [--key-file -]
        meiscope-collector privacy export --out FILE|-
        meiscope-collector privacy status
        meiscope-collector privacy disable --confirm-clear-names [--key-lost] [--delete-key]
+       meiscope-collector privacy lookup --names FILE|- [h1:...]
 
 Shows or changes how this collector is set up for metadata-only mode. Before init,
 rotate and disable stop the service and every other command of the collector. The
@@ -73,7 +74,7 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	flags := flag.NewFlagSet("privacy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // it repeats what was typed
-	var keyFile, out string
+	var keyFile, out, names string
 	var confirmed, keyLost, deleteKey bool
 	var usage error
 	switch command {
@@ -95,8 +96,11 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		flags.StringVar(&out, "out", "", "")
 	case "status":
 		usage = plain("usage: privacy status")
+	case "lookup":
+		usage = plain("usage: privacy lookup --names FILE|- [h1:...]; nothing was written")
+		flags.StringVar(&names, "names", "", "")
 	default:
-		return plain("usage: privacy init, privacy rotate, privacy export, privacy status or privacy disable; --help after one of them says more")
+		return plain("usage: privacy init, privacy rotate, privacy export, privacy status, privacy disable or privacy lookup; --help after one of them says more")
 	}
 	err := flags.Parse(args)
 	readKey := false
@@ -105,7 +109,7 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stderr, privacyUsage)
 		return err
-	case err != nil || flags.NArg() != 0 || command == "export" && out == "":
+	case err != nil || command != "lookup" && flags.NArg() != 0 || command == "export" && out == "" || command == "lookup" && names == "":
 		return usage
 	case readKey && keyFile != "-": // also when it is empty, as an unset variable of a shell
 		return plain("--key-file can only be -: the key is read from standard input; nothing was changed")
@@ -119,6 +123,8 @@ func privacyCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		return privacyShow(ctx, stdout, getenv)
 	case "disable":
 		return privacyDisable(ctx, confirmed, keyLost, deleteKey, stdout, stderr, getenv)
+	case "lookup":
+		return privacyLookup(ctx, names, flags.Args(), stdin, stdout, stderr, getenv)
 	}
 	return privacyInit(ctx, readKey, stdin, stdout, stderr, getenv)
 }

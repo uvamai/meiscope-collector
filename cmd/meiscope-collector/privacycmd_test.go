@@ -399,7 +399,7 @@ func TestPrivacyInitRefuses(t *testing.T) {
 	for _, args := range [][]string{nil, {typed}, {"zz-marker"}} {
 		err := privacyCmd(context.Background(), args, mustNotRead{t}, io.Discard, io.Discard, envOf(env))
 		noSecret(t, dir, "", err)
-		if err == nil || !strings.Contains(err.Error(), "usage: privacy init, privacy rotate, privacy export, privacy status or privacy disable") {
+		if err == nil || !strings.Contains(err.Error(), "usage: privacy init, privacy rotate, privacy export, privacy status, privacy disable or privacy lookup") {
 			t.Errorf("%v", err)
 		}
 	}
