@@ -75,9 +75,17 @@ type Order struct {
 
 type block struct {
 	prefix netip.Prefix // the /24
-	// addrs holds the HMAC-sorted addresses first, then empty places up to
-	// the longest block; an invalid address is an empty place.
+	// addrs holds the addresses and empty places of the block, sorted together
+	// by their keys, up to the longest block; an invalid address is an empty
+	// place.
 	addrs []netip.Addr
+}
+
+// keyed is one element of a block while it is sorted: its sort key and, for a
+// real address, the address itself.
+type keyed struct {
+	key []byte
+	a   netip.Addr
 }
 
 // NewOrder builds the random order over addrs. Every port uses the same order.
@@ -96,14 +104,23 @@ func NewOrder(secret [32]byte, addrs []netip.Addr) *Order {
 	o := &Order{secret: secret, longest: longest}
 	for _, p := range prefixes {
 		blockAddrs := byBlock[p]
-		// Pad before sorting, so the empty places of a short block are spread
-		// through the order by their HMAC, not all at the end: the order must
-		// not show which block is short.
-		for len(blockAddrs) < longest {
-			blockAddrs = append(blockAddrs, netip.Addr{})
+		// Pad and sort together: every empty place of a short block gets its
+		// own key, HMAC(secret, block, number of the empty place), so the
+		// empty places are spread through the order and the order must not
+		// show which block is short.
+		ks := make([]keyed, 0, longest)
+		for _, a := range blockAddrs {
+			ks = append(ks, keyed{key: hmacAddr(secret, a), a: a})
 		}
-		sortByHMAC(secret, blockAddrs)
-		o.blocks = append(o.blocks, block{prefix: p, addrs: blockAddrs})
+		for j := len(blockAddrs); j < longest; j++ {
+			ks = append(ks, keyed{key: hmacEmpty(secret, p, j-len(blockAddrs))})
+		}
+		slices.SortFunc(ks, func(x, y keyed) int { return bytes.Compare(x.key, y.key) })
+		sorted := make([]netip.Addr, 0, longest)
+		for _, k := range ks {
+			sorted = append(sorted, k.a)
+		}
+		o.blocks = append(o.blocks, block{prefix: p, addrs: sorted})
 	}
 	for round := range longest {
 		for _, i := range o.blockOrder(round) {
@@ -119,25 +136,28 @@ func NewOrder(secret [32]byte, addrs []netip.Addr) *Order {
 // contact with a device therefore normally comes a whole pass later.
 func (o *Order) Addresses() []netip.Addr { return o.addrs }
 
-// sortByHMAC sorts addrs in place by HMAC-SHA256(secret, address). The
-// address enters the HMAC as its four bytes, so the order cannot depend on how
-// an address is written.
-func sortByHMAC(secret [32]byte, addrs []netip.Addr) {
-	slices.SortFunc(addrs, func(x, y netip.Addr) int {
-		return bytes.Compare(hmacAddr(secret, x), hmacAddr(secret, y))
-	})
-}
-
+// hmacAddr is HMAC-SHA256(secret, tag, address). The tag keeps the key of an
+// address apart from the key of an empty place. The address enters as its four
+// bytes, so the order cannot depend on how an address is written.
 func hmacAddr(secret [32]byte, a netip.Addr) []byte {
 	h := hmac.New(sha256.New, secret[:])
-	if a.IsValid() {
-		b := a.Unmap().As4()
-		h.Write(b[:])
-	} else {
-		// An empty place pads a short block to the longest one; it sorts by a
-		// fixed key, so the empty places land together.
-		h.Write([]byte{0, 0, 0, 0})
-	}
+	h.Write([]byte{0x01})
+	b := a.Unmap().As4()
+	h.Write(b[:])
+	return h.Sum(nil)
+}
+
+// hmacEmpty is the key of the j-th empty place of a block: HMAC-SHA256(secret,
+// tag, block, number of the place). Its own number spreads the empty places;
+// the tag keeps it apart from an address key.
+func hmacEmpty(secret [32]byte, p netip.Prefix, j int) []byte {
+	h := hmac.New(sha256.New, secret[:])
+	h.Write([]byte{0x00})
+	b := p.Addr().Unmap().As4()
+	h.Write(b[:])
+	var num [4]byte
+	binary.BigEndian.PutUint32(num[:], uint32(j)) //nolint:gosec // G115: j is never negative and below 65536
+	h.Write(num[:])
 	return h.Sum(nil)
 }
 

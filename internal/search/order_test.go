@@ -84,22 +84,22 @@ func TestOrderPinned(t *testing.T) {
 	addrs := Addresses([]netip.Prefix{mustPrefix("10.20.0.0/29"), mustPrefix("10.20.1.0/29")}, nil)
 	got := NewOrder(fixedSecret(), addrs).Addresses()
 	want := []netip.Addr{
-		netip.MustParseAddr("10.20.0.6"),
-		netip.MustParseAddr("10.20.1.0"),
+		netip.MustParseAddr("10.20.0.0"),
+		netip.MustParseAddr("10.20.1.5"),
 		netip.MustParseAddr("10.20.1.2"),
 		netip.MustParseAddr("10.20.0.4"),
-		netip.MustParseAddr("10.20.0.3"),
-		netip.MustParseAddr("10.20.1.3"),
-		netip.MustParseAddr("10.20.0.0"),
-		netip.MustParseAddr("10.20.1.7"),
-		netip.MustParseAddr("10.20.1.4"),
-		netip.MustParseAddr("10.20.0.7"),
-		netip.MustParseAddr("10.20.1.6"),
-		netip.MustParseAddr("10.20.0.2"),
-		netip.MustParseAddr("10.20.0.1"),
-		netip.MustParseAddr("10.20.1.5"),
-		netip.MustParseAddr("10.20.1.1"),
 		netip.MustParseAddr("10.20.0.5"),
+		netip.MustParseAddr("10.20.1.6"),
+		netip.MustParseAddr("10.20.0.3"),
+		netip.MustParseAddr("10.20.1.1"),
+		netip.MustParseAddr("10.20.1.4"),
+		netip.MustParseAddr("10.20.0.2"),
+		netip.MustParseAddr("10.20.1.3"),
+		netip.MustParseAddr("10.20.0.6"),
+		netip.MustParseAddr("10.20.0.1"),
+		netip.MustParseAddr("10.20.1.7"),
+		netip.MustParseAddr("10.20.1.0"),
+		netip.MustParseAddr("10.20.0.7"),
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("pinned order changed:\n got %v\nwant %v", got, want)
