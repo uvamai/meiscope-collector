@@ -178,7 +178,7 @@ func (d *dataMode) note(a submit.DataModeAnswer) {
 	changed := state != d.state
 	d.state = state
 	if !hashing {
-		switch state {
+		switch state { //nolint:exhaustive // only these two states change collecting
 		case coreModeMetadataOnly:
 			d.collectStopped = true
 		case coreModeFull:
@@ -193,7 +193,7 @@ func (d *dataMode) note(a submit.DataModeAnswer) {
 
 // logState logs the message of a state that changed behaviour.
 func (d *dataMode) logState(s coreModeState, hashing bool) {
-	switch s {
+	switch s { //nolint:exhaustive // only some states have a message
 	case coreModeMetadataOnly:
 		if !hashing {
 			d.log.Warn(modeMetadataOnlyMessage)

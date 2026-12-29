@@ -45,7 +45,7 @@ func dmFor(p privacy.Policy, buf *bytes.Buffer) *dataMode {
 
 // noteState moves a dataMode to state, as the core's answer would.
 func noteState(d *dataMode, state coreModeState) {
-	switch state {
+	switch state { //nolint:exhaustive // the test sets the states it needs
 	case coreModeFull:
 		d.note(submit.DataModeAnswer{Status: 200, Value: "full", Present: true})
 	case coreModeMetadataOnly:

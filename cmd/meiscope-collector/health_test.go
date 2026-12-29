@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,13 +30,13 @@ func TestHealthReportHasNoFreeText(t *testing.T) {
 	if err := json.Unmarshal(body, &rep); err != nil {
 		t.Fatal(err)
 	}
-	if rep.Version == "" || !strings.Contains("full,metadata_only,unknown", rep.Mode) {
+	if rep.Version == "" || !slices.Contains([]string{"full", "metadata_only", "unknown"}, rep.Mode) {
 		t.Fatalf("report %+v", rep)
 	}
-	if rep.Blocked != "" && !strings.Contains("state_directory_locked,privacy_mode,deny_line", rep.Blocked) {
+	if rep.Blocked != "" && !slices.Contains([]string{"state_directory_locked", "privacy_mode", "deny_line"}, rep.Blocked) {
 		t.Fatalf("blocked %q is free text", rep.Blocked)
 	}
-	if rep.CoreMode != "" && !strings.Contains("full,metadata_only,unknown,server_too_old", rep.CoreMode) {
+	if rep.CoreMode != "" && !slices.Contains([]string{"full", "metadata_only", "unknown", "server_too_old"}, rep.CoreMode) {
 		t.Fatalf("core_mode %q is free text", rep.CoreMode)
 	}
 	// The core URL of the host and its id must not be in it.

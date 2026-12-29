@@ -56,7 +56,7 @@ func (rt *enrolledRuntime) healthOnce(ctx context.Context) error {
 
 // healthWait is healthEvery with up to healthJitter on either side.
 func healthWait() time.Duration {
-	f := 1 + healthJitter*(2*rand.Float64()-1)
+	f := 1 + healthJitter*(2*rand.Float64()-1) //nolint:gosec // G404: timing jitter, not a secret
 	return time.Duration(float64(healthEvery) * f)
 }
 
