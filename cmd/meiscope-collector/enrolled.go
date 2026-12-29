@@ -345,7 +345,11 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		// on.
 		rt.denyErr = err
 		deny = nil
-		rt.log.ErrorContext(context.Background(), blockedByDenyMessage, "error", err)
+		msg := blockedByDenyMessage
+		if ctEvery == 0 {
+			msg = blockedByDenyNoCTMessage
+		}
+		rt.log.ErrorContext(context.Background(), msg, "error", err)
 	}
 	allow, allowErr := loadInternalAllow(getenv)
 	var allowUnreadable bool
@@ -776,6 +780,10 @@ const blockedByDeny = "deny_line"
 // probing stops until the line is fixed; the certificate is still renewed,
 // scopes are still fetched and CT is still polled.
 const blockedByDenyMessage = "nothing is probed: the internal deny line is not valid; the certificate is still renewed, scopes are still fetched and CT is still polled; fix the line and restart the service"
+
+// blockedByDenyNoCTMessage is blockedByDenyMessage without the mention of CT,
+// logged when CT polling is off.
+const blockedByDenyNoCTMessage = "nothing is probed: the internal deny line is not valid; the certificate is still renewed and scopes are still fetched; fix the line and restart the service"
 
 // allowUnreadableMessage is logged when the internal allow line cannot be read:
 // the service keeps running, but no private address is scanned until the line

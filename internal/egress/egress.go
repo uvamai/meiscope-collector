@@ -89,6 +89,12 @@ func (e *proxyConnectError) Error() string {
 // HTTPStatus is the status number, for logs in metadata-only mode.
 func (e *proxyConnectError) HTTPStatus() int { return e.status }
 
+// NoName is the text of the error in metadata-only mode: the status number,
+// with the word proxy but without the proxy's host.
+func (e *proxyConnectError) NoName() string {
+	return fmt.Sprintf("the proxy answered HTTP %d", e.status)
+}
+
 // Transport returns an http.Transport for cfg. creds may be nil when no
 // proxy credential is configured.
 func Transport(cfg Config, creds credential.Source, opts Options) (*http.Transport, error) {

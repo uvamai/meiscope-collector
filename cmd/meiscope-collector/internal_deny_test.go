@@ -92,8 +92,9 @@ func TestEnrolledInternalDenyUnreadable(t *testing.T) {
 		t.Fatalf("not renewed: %v, %+v", err, rt.renewer.Status())
 	}
 
-	// The log says the deny line is the problem and names the bad entry.
-	if n := log.count(t, "ERROR", blockedByDenyMessage); n != 1 {
+	// The log says the deny line is the problem and names the bad entry. CT is
+	// off in this fixture, so the message does not say that CT is polled.
+	if n := log.count(t, "ERROR", blockedByDenyNoCTMessage); n != 1 {
 		t.Fatalf("the deny line was reported %d times, want once", n)
 	}
 	if !strings.Contains(log.String(), "entry 2") {
@@ -287,5 +288,28 @@ func TestDenyLineBlocksOnlyTheProbe(t *testing.T) {
 	}
 	if !strings.Contains(blockedByDenyMessage, "CT") || !strings.Contains(blockedByDenyMessage, "still polled") {
 		t.Fatalf("the message about the deny line does not say that CT polling continues: %s", blockedByDenyMessage)
+	}
+}
+
+// TestDenyLineMessageWithoutCT: with MEISCOPE_CT_INTERVAL=off the message about
+// an unreadable deny line does not say that CT is still polled.
+func TestDenyLineMessageWithoutCT(t *testing.T) {
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
+	f := newEnrolledFixture(t, clk, 0)
+	f.env[envCTInterval] = "off"
+	f.env[envInternalDeny] = "10.0.0.0/8,not-an-address"
+	log := &logBuffer{}
+	rt, err := newEnrolledRuntime(f.getenv, platform.Config{}, slog.New(slog.NewJSONHandler(log, nil)), f.deps())
+	if err != nil {
+		t.Fatalf("an unreadable deny line ended the service: %v", err)
+	}
+	if rt.ctPoll != nil {
+		t.Fatal("CT polling is on")
+	}
+	if n := log.count(t, "ERROR", blockedByDenyNoCTMessage); n != 1 {
+		t.Fatalf("the deny line was reported %d times with the no-CT text, want once", n)
+	}
+	if strings.Contains(blockedByDenyNoCTMessage, "CT") {
+		t.Fatalf("the no-CT message still mentions CT: %s", blockedByDenyNoCTMessage)
 	}
 }
