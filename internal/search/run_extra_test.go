@@ -140,6 +140,9 @@ func TestTrialManySilentSkipsBlocks(t *testing.T) {
 	if len(st.SkippedBlocks) != 1 {
 		t.Fatalf("the silent block was not skipped: %v", st.SkippedBlocks)
 	}
+	if len(st.SkippedAt) != 1 {
+		t.Fatalf("the skip time was not kept: %v", st.SkippedAt)
+	}
 }
 
 // TestSeedHealthNoneAnswerStops: at least two candidates on different devices

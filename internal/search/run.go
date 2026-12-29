@@ -164,11 +164,11 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 		h.skipped[p] = at
 	}
 	defer func() {
-		// The pool, the health-check time and the skip times go back into the
-		// position whatever path returns.
+		// The pool and the health-check time go back into the position
+		// whatever path returns. The skipped blocks and their times are written
+		// by the skip paths directly.
 		state.Pool = h.Pool()
 		state.HealthLastCheck = h.LastCheck()
-		state.SkippedAt = h.skipped
 		ret = state
 		if r.o.Logger != nil {
 			// The log holds totals only: never an address, the secret or the
@@ -186,6 +186,12 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 		state.Stopped = true
 		rep.Stopped = true
 		return state, rep, nil
+	}
+
+	// The first connection comes at least StartDelay after the start, so a
+	// crash-and-restart loop does not hammer the first address.
+	if err := r.o.Clock.Sleep(ctx, StartDelay); err != nil {
+		return state, rep, err
 	}
 
 	now := r.o.Clock.Now()
@@ -213,11 +219,6 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			return state, rep, nil // the trial waits for the next piece
 		}
 		state.Step = 0 // the trial is a sample; the search proper starts over
-	}
-
-	// The first connection comes at least StartDelay after the start.
-	if err := r.o.Clock.Sleep(ctx, StartDelay); err != nil {
-		return state, rep, err
 	}
 
 	// Run the search from the saved step until the piece, the order's end, the
