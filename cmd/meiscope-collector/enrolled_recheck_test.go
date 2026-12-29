@@ -80,6 +80,12 @@ func TestSentinelBlockedServiceStartsToSend(t *testing.T) {
 			if rt.mayCollect() {
 				t.Error("a blocked service sends names as they are without a restart")
 			}
+			if st.Blocked != blockedByMode {
+				t.Errorf("a blocked service is not shown as blocked: %q", st.Blocked)
+			}
+			if st.CT.Enabled {
+				t.Error("CT is shown enabled although polling never started")
+			}
 		})
 	}
 }
