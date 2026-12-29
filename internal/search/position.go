@@ -49,6 +49,14 @@ type State struct {
 	// 10-minute wait.
 	TrialAnswered []netip.Addr `json:"trial_answered,omitempty"`
 
+	// TrialAnsweredTotal is how many addresses answered in the trial, the
+	// number the stop rule of the re-contact is measured against.
+	TrialAnsweredTotal int `json:"trial_answered_total,omitempty"`
+
+	// TrialFailed are the addresses that were silent twice during the
+	// re-contact; they failed the trial.
+	TrialFailed []netip.Addr `json:"trial_failed,omitempty"`
+
 	// TrialWaitUntil is when the 10-minute wait after the trial ends; the zero
 	// value means no wait is pending.
 	TrialWaitUntil time.Time `json:"trial_wait_until,omitempty"`
