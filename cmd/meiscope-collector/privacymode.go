@@ -35,8 +35,9 @@ var metadataOnlyOffered = false
 var errModeNotOffered = plain("metadata-only mode is not available in this version of the collector: nothing is collected or sent while this collector is set up for it")
 
 // errCredentialRefused is the text of a named credential file that is there but
-// refused for its owner, rights or form, reported without the path.
-var errCredentialRefused = errors.New("refused: owner or rights")
+// refused for its owner, rights or form (for example a directory in its
+// place), reported without the path.
+var errCredentialRefused = errors.New("not a regular file, or its owner or rights")
 
 // modeBeforeCollecting is the mode of the log until the mode to collect in is
 // known. Names are shown only when neither sign is there: what cannot be read

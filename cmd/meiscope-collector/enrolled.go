@@ -285,7 +285,13 @@ type enrolledRuntime struct {
 
 	credPaths   []credential.FileSource
 	credStates  []credFileState
+	credAtStart []credFileState // the files as watchCredentialFile first saw them
 	credChecked time.Time
+	// keySeen is set when the re-check found a hostname key without a mark
+	// (errSetupNotFinished): the block stays until the service is restarted.
+	keySeen bool
+	// modeLoaded is set by loadMode, once, before which no re-check may run.
+	modeLoaded bool
 }
 
 // newEnrolledRuntime loads the identity in the state directory and checks
@@ -714,6 +720,7 @@ func (rt *enrolledRuntime) watchCredentialFile(getenv func(string) string) {
 	for i, place := range places {
 		rt.credStates[i] = readCredFileState(place)
 	}
+	rt.credAtStart = slices.Clone(rt.credStates)
 	rt.credChecked = rt.clk.Now()
 }
 
@@ -733,22 +740,25 @@ func (rt *enrolledRuntime) checkCredentialFile() {
 	}
 	rt.credChecked = now
 	changed := false
+	gone := false
 	for i, place := range rt.credPaths {
 		st := readCredFileState(place)
+		gone = gone || st.kind == 0 && rt.credAtStart[i].kind != 0
 		if st != rt.credStates[i] {
 			rt.credStates[i] = st
 			changed = true
 		}
 	}
 	rt.mu.Lock()
-	startErr, rechecking := rt.startErr, rt.rechecking
+	startErr, rechecking, modeLoaded, keySeen := rt.startErr, rt.rechecking, rt.modeLoaded, rt.keySeen
 	rt.mu.Unlock()
-	if startErr != nil {
-		// A service that starts blocked stays blocked until it is restarted: a
-		// file that is gone, or a key seen meanwhile, never lifts the block.
+	if startErr != nil || !modeLoaded {
+		// A service that starts blocked stays blocked until it is restarted, and
+		// one that has not loaded the mode yet does not re-check at all: a file
+		// that is gone, or a key seen meanwhile, never lifts the block.
 		return
 	}
-	if !changed && !rechecking {
+	if (!changed && !rechecking) || keySeen || (rechecking && gone) {
 		return
 	}
 	if rt.readMode == nil {
@@ -773,6 +783,7 @@ func (rt *enrolledRuntime) recheckMode() {
 	rt.mu.Lock()
 	startPolicy := rt.startPolicy
 	wasBlocked := rt.policyErr != nil
+	rt.keySeen = errors.Is(err, errSetupNotFinished)
 	switch {
 	case err != nil:
 		rt.policy, rt.policyErr = privacy.Policy{}, err
@@ -792,7 +803,7 @@ func (rt *enrolledRuntime) recheckMode() {
 	// The stop is named with its reason, the resume without a path or a key.
 	switch {
 	case policyErr != nil && !wasBlocked:
-		rt.log.ErrorContext(context.Background(), blockedByModeMessage, "error", policyErr)
+		rt.log.ErrorContext(context.Background(), recheckBlockedMessage, "error", policyErr)
 	case policyErr == nil && wasBlocked:
 		rt.log.InfoContext(context.Background(), modeResumedMessage)
 	}
