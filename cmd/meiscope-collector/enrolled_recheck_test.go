@@ -35,7 +35,7 @@ func TestSentinelBlockedServiceStartsToSend(t *testing.T) {
 				storeHostnameKey(t, dir, privacy.NewKey().Text())
 				_ = os.WriteFile(filepath.Join(dir, credential.DefaultFile), []byte("x"), 0o600)
 			},
-			func(t *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, credential.DefaultFile)) },
+			func(_ *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, credential.DefaultFile)) },
 		},
 		"damaged file, repaired": {
 			func(t *testing.T, dir string) {
@@ -104,8 +104,8 @@ func TestSentinelRestoreInTwoSteps(t *testing.T) {
 	other := t.TempDir()
 	storeCredentials(t, other, `{"a":"b"}`)
 	cp := func(n string) {
-		b, _ := os.ReadFile(filepath.Join(other, n))
-		if err := os.WriteFile(filepath.Join(f.dir, n), b, 0o600); err != nil {
+		b, _ := os.ReadFile(filepath.Join(other, n)) //nolint:gosec // G304: a path under a test directory
+		if err := os.WriteFile(filepath.Join(f.dir, n), b, 0o600); err != nil { //nolint:gosec // G703: a path under a test directory
 			t.Fatal(err)
 		}
 	}
