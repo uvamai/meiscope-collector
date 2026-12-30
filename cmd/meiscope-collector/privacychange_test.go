@@ -1126,6 +1126,103 @@ func TestTheWayOnIsNamed(t *testing.T) {
 	}
 }
 
+// TestTheWayOnWorks: whatever the two places have, a command that the start or init
+// names is not refused by the collector, and afterwards it collects. A key that is
+// here is never called lost, and is not left behind.
+func TestTheWayOnWorks(t *testing.T) {
+	offerMode(t)
+	p := newTwoPlaces(t)
+	a, b, c := privacy.NewKey(), privacy.NewKey(), privacy.NewKey()
+	all := map[string]storedKeys{
+		"no file": noFile, "no key": {}, "the key": {key: a.Text()}, "both": {key: a.Text(), previous: b.Text()},
+		"previous only": {previous: b.Text()}, "the key as previous": {previous: a.Text()},
+		"another": {key: c.Text()}, "another, both": {key: c.Text(), previous: b.Text()}, "rotation begun": {key: c.Text(), previous: a.Text()},
+		"damaged": {key: "x"}, "damaged, the key as previous": {key: "x", previous: a.Text()}, "damaged, both": {key: "x", previous: b.Text()},
+	}
+	told := map[string]int{}
+	for _, elsewhere := range []bool{false, true} {
+		for used, inUse := range all {
+			for other, inState := range all {
+				if !elsewhere && other != "no file" {
+					continue // there is one place only
+				}
+				put := func() {
+					setMark(t, p.dir, a.ID())
+					inState.keep(t, p.dir)
+					inUse.keep(t, p.used(elsewhere))
+				}
+				start := func() error {
+					_, err := modeToCollect(context.Background(), envOf(p.settings(elsewhere, modeMetadataOnly)), true)
+					return err
+				}
+				for from, try := range map[string]func() error{
+					"start": start,
+					"init":  func() error { _, err := setUp(t, p.settings(elsewhere, ""), nil); return err },
+					"init, wrong key": func() error {
+						_, err := setUp(t, p.settings(elsewhere, ""), strings.NewReader(c.Text()), "--key-file", "-")
+						return err
+					},
+				} {
+					put()
+					err := try()
+					if err == nil || errors.Is(err, credential.ErrOtherHostnameKey) {
+						continue
+					}
+					var args []string
+					switch text := errorText(err); {
+					case strings.Contains(text, "privacy rotate --key-lost"):
+						args = []string{"rotate", newNames, "--key-lost"}
+					case strings.Contains(text, "privacy init\" without --key-file"):
+						args = []string{"init"}
+					case strings.Contains(text, "privacy rotate"):
+						args = []string{"rotate", newNames}
+					default:
+						t.Errorf("%s, used %q, in the state directory %q: no way on: %s", from, used, other, text)
+						continue
+					}
+					told[strings.Join(args, " ")]++
+					if _, err := privacyRun(t, p.settings(elsewhere, ""), nil, args...); err != nil {
+						t.Errorf("%s, used %q, in the state directory %q: it names %q, which says: %v", from, used, other, args, err)
+					} else if err := start(); err != nil {
+						t.Errorf("%s, used %q, in the state directory %q: after %q: %v", from, used, other, args, err)
+					} else if args[0] == "init" && markIn(t, p.dir) != a.ID() {
+						t.Errorf("%s, used %q, in the state directory %q: init changed the key", from, used, other)
+					}
+				}
+			}
+		}
+	}
+	if len(told) != 3 {
+		t.Errorf("not every way was tried: %v", told)
+	}
+}
+
+// TestTheInstallGuideLoadsTheSettings: a plain sudo command does not see the settings
+// of the service, and would leave the key that they name in use.
+func TestTheInstallGuideLoadsTheSettings(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "install.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(b), "\n### End metadata-only mode\n")
+	section, _, found := strings.Cut(section, "\n### ")
+	if !found {
+		t.Fatal("the section is not there")
+	}
+	commands := 0
+	for line := range strings.Lines(section) {
+		if strings.HasPrefix(line, "sudo ") && strings.Contains(line, "privacy ") {
+			commands++
+			if !strings.HasPrefix(line, "sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector privacy ") {
+				t.Errorf("without the settings of the service: %s", line)
+			}
+		}
+	}
+	if commands == 0 || !strings.Contains(section, "**A credential file is there and cannot be read.**") {
+		t.Error("the command, or the way on with a file that cannot be read, is missing")
+	}
+}
+
 // TestPrivacyChangeThatAPowerLossCanUndo: each write works and is not known to be on
 // the disk. The text says so, and never that nothing was changed.
 func TestPrivacyChangeThatAPowerLossCanUndo(t *testing.T) {
