@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.12.0
+  version: 0.12.1
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -14,6 +14,11 @@ info:
     which identifies its tenant and collector record; no request body names a
     tenant. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.12.1 (additive, docs-only, WP-windows-msi-device-type): EnrolmentPlatform's
+    os and package enums grow to windows and msi. The real v0.5.0 Windows
+    build already sent them; this release only stops the documented contract
+    from forbidding what the server has always accepted (no code path read
+    the old enum, so nothing behaves differently).
     0.12.0 (additive): every answer to an authenticated collector, and the
     201 of POST /enrol, carries the header Meiscope-Data-Mode: the tenant's
     data mode, which a collector reads before it sends anything (see
@@ -1110,13 +1115,13 @@ components:
       properties:
         os:
           type: string
-          enum: [linux]
+          enum: [linux, windows]
         arch:
           type: string
           enum: [amd64, arm64]
         package:
           type: string
-          enum: [deb, rpm, container]
+          enum: [deb, rpm, container, msi]
         version:
           type: string
           maxLength: 40

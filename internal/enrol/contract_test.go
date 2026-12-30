@@ -60,14 +60,17 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Re-checked for 0.12.0 (30 Dec 2026): EnrolmentRequest and
-	// CollectorCredentials are byte-identical to 0.11.0; /enrol's 0.12.0 text
-	// adds only the version refusal (the client sends version since 0.5.0)
-	// and the Meiscope-Data-Mode header on the 201; this client ignores it,
-	// and the collector learns the mode from every later authenticated answer
-	// (internal/submit).
-	if !strings.Contains(string(raw), "\n  version: 0.12.0\n") {
-		t.Fatal("the vendored contract is not 0.12.0: re-check /enrol (name and platform) against the new version")
+	// Re-checked for 0.12.1 (31 Dec 2026, WP-windows-msi-device-type):
+	// EnrolmentRequest's own fields and CollectorCredentials are
+	// byte-identical to 0.12.0. The only change is EnrolmentPlatform's os
+	// and package enums widening to include windows and msi - a real
+	// Windows build already sends exactly those values
+	// (cmd/meiscope-collector/enrol.go's buildPlatform(),
+	// settings_msi_windows.go's packaged()), so the wider contract changes
+	// nothing this client does; it only stops the documented contract from
+	// forbidding what the server (since core PR #335) has always accepted.
+	if !strings.Contains(string(raw), "\n  version: 0.12.1\n") {
+		t.Fatal("the vendored contract is not 0.12.1: re-check /enrol (name and platform) against the new version")
 	}
 
 	core := enroltest.NewCore(t)
