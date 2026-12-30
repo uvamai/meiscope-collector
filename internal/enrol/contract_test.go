@@ -90,6 +90,14 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 			t.Errorf("platform package %q: %v", pkg, err)
 		}
 	}
+	// 0.12.1 (WP-windows-msi-device-type): windows/msi is a separate pair,
+	// not just another package value on Linux, so it needs its own case
+	// (Low 2, Mira's #104 review: the deb/rpm/container loop above would
+	// still pass even if windows/msi had never been added).
+	windows := enrol.Platform{OS: "windows", Arch: "amd64", Package: "msi", Version: enroltest.Platform.Version}
+	if err := spec.Validate("EnrolmentPlatform", mustJSON(t, windows)); err != nil {
+		t.Errorf("platform os/package windows/msi: %v", err)
+	}
 	if _, err := cl.Enrol(context.Background(), "mse1_contract", enroltest.Name, enroltest.Platform, newCSR(t)); err != nil {
 		t.Fatal(err)
 	}

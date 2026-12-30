@@ -1224,13 +1224,13 @@ components:
       properties:
         os:
           type: string
-          enum: [linux]
+          enum: [linux, windows]
         arch:
           type: string
           enum: [amd64, arm64]
         package:
           type: string
-          enum: [deb, rpm, container]
+          enum: [deb, rpm, container, msi]
         version:
           type: string
           maxLength: 40
