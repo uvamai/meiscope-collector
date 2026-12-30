@@ -60,14 +60,19 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Re-checked for 0.12.0 (30 Dec 2026): EnrolmentRequest and
-	// CollectorCredentials are byte-identical to 0.11.0; /enrol's 0.12.0 text
-	// adds only the version refusal (the client sends version since 0.5.0)
-	// and the Meiscope-Data-Mode header on the 201; this client ignores it,
-	// and the collector learns the mode from every later authenticated answer
-	// (internal/submit).
-	if !strings.Contains(string(raw), "\n  version: 0.12.0\n") {
-		t.Fatal("the vendored contract is not 0.12.0: re-check /enrol (name and platform) against the new version")
+	// Re-checked for 0.12.1 (31 Dec 2026, WP-windows-msi-device-type):
+	// EnrolmentRequest's own fields and CollectorCredentials are
+	// byte-identical to 0.12.0. The only change is EnrolmentPlatform's os
+	// and package enums widening to include windows and msi - a real
+	// Windows build already sends exactly those values unconditionally
+	// (cmd/meiscope-collector/enrol.go's buildPlatform(),
+	// settings_msi_windows.go's packaged()), so this is still nothing new
+	// for this client. It is a real change on the core's side, not a
+	// no-op: before core PR #335 the core refused every windows_msi
+	// enrolment with 403 (platform_mismatch, counted against the code);
+	// an older core still does.
+	if !strings.Contains(string(raw), "\n  version: 0.12.1\n") {
+		t.Fatal("the vendored contract is not 0.12.1: re-check /enrol (name and platform) against the new version")
 	}
 
 	core := enroltest.NewCore(t)
@@ -84,6 +89,14 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 		if err := spec.Validate("EnrolmentPlatform", mustJSON(t, p)); err != nil {
 			t.Errorf("platform package %q: %v", pkg, err)
 		}
+	}
+	// 0.12.1 (WP-windows-msi-device-type): windows/msi is a separate pair,
+	// not just another package value on Linux, so it needs its own case
+	// (Low 2, Mira's #104 review: the deb/rpm/container loop above would
+	// still pass even if windows/msi had never been added).
+	windows := enrol.Platform{OS: "windows", Arch: "amd64", Package: "msi", Version: enroltest.Platform.Version}
+	if err := spec.Validate("EnrolmentPlatform", mustJSON(t, windows)); err != nil {
+		t.Errorf("platform os/package windows/msi: %v", err)
 	}
 	if _, err := cl.Enrol(context.Background(), "mse1_contract", enroltest.Name, enroltest.Platform, newCSR(t)); err != nil {
 		t.Fatal(err)
