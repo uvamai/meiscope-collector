@@ -64,11 +64,13 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	// EnrolmentRequest's own fields and CollectorCredentials are
 	// byte-identical to 0.12.0. The only change is EnrolmentPlatform's os
 	// and package enums widening to include windows and msi - a real
-	// Windows build already sends exactly those values
+	// Windows build already sends exactly those values unconditionally
 	// (cmd/meiscope-collector/enrol.go's buildPlatform(),
-	// settings_msi_windows.go's packaged()), so the wider contract changes
-	// nothing this client does; it only stops the documented contract from
-	// forbidding what the server (since core PR #335) has always accepted.
+	// settings_msi_windows.go's packaged()), so this is still nothing new
+	// for this client. It is a real change on the core's side, not a
+	// no-op: before core PR #335 the core refused every windows_msi
+	// enrolment with 403 (platform_mismatch, counted against the code);
+	// an older core still does.
 	if !strings.Contains(string(raw), "\n  version: 0.12.1\n") {
 		t.Fatal("the vendored contract is not 0.12.1: re-check /enrol (name and platform) against the new version")
 	}

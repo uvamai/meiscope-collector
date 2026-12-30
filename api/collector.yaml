@@ -14,11 +14,12 @@ info:
     which identifies its tenant and collector record; no request body names a
     tenant. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
-    0.12.1 (additive, docs-only, WP-windows-msi-device-type): EnrolmentPlatform's
-    os and package enums grow to windows and msi. The real v0.5.0 Windows
-    build already sent them; this release only stops the documented contract
-    from forbidding what the server has always accepted (no code path read
-    the old enum, so nothing behaves differently).
+    0.12.1 (additive, WP-windows-msi-device-type): EnrolmentPlatform's os and
+    package enums grow to windows and msi, and the core now enrols a Windows
+    collector (.msi, amd64) against a windows_msi request. An older core
+    refuses it with 403 enrolment_refused, counted as a platform_mismatch
+    refusal against the code. Nothing changes for Linux and container
+    collectors.
     0.12.0 (additive): every answer to an authenticated collector, and the
     201 of POST /enrol, carries the header Meiscope-Data-Mode: the tenant's
     data mode, which a collector reads before it sends anything (see
