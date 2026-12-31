@@ -42,7 +42,7 @@ import (
 var rules = map[string]string{
 	"target.kind": "fixed", "target.host": "hash", "target.port": "plain", "target.sni": "hash", "target.store": "hash", "target.path": "hash",
 	"target.provider": "refuse", "target.resource_id": "refuse", "target.resource_type": "refuse", "target.region": "refuse",
-	"method": "fixed", "observed_at": "plain", "outcome": "fixed", "served_chain": "cert",
+	"method": "fixed", "observed_at": "plain", "outcome": "fixed", "origin": "fixed", "served_chain": "cert",
 	"tls.version": "fits", "tls.cipher_suite": "fits", "tls.alpn": "fits", "tls.ocsp_stapled": "plain", "tls.protocol": "fits", "tls.plugin": "fits",
 	"ct_entry.source": "fixed", "ct_entry.log_id": "fixed", "ct_entry.entry_index": "plain", "ct_entry.timestamp": "plain",
 	"adapter.source": "fixed", "adapter.renewal_mode": "refuse",
@@ -341,5 +341,27 @@ func TestAdaptersLeaveItToTheGate(t *testing.T) {
 	})
 	if err != nil || files < 10 {
 		t.Errorf("%d files, %v", files, err)
+	}
+}
+
+// TestOriginInMetadataMode: origin "search" on a probe passes the metadata-only
+// mode as it is (the same word in both modes); any other value, or search on
+// another kind of observation, is refused.
+func TestOriginInMetadataMode(t *testing.T) {
+	p := masked(t)
+	o := probe()
+	o.Origin = submit.OriginSearch
+	out, _ := apply(t, p, o)
+	if len(out) != 1 || out[0].Origin != submit.OriginSearch {
+		t.Fatalf("out %+v, want the probe with origin search", out)
+	}
+	bad := probe()
+	bad.Origin = "dc01"
+	ct := ctEntry()
+	ct.Origin = submit.OriginSearch
+	for name, o := range map[string]submit.Observation{"other word": bad, "ct": ct} {
+		if out, _ := apply(t, p, o); len(out) != 0 {
+			t.Errorf("%s: metadata-only mode let an origin the contract does not allow through: %+v", name, out)
+		}
 	}
 }

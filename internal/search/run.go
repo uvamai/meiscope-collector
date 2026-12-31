@@ -1138,6 +1138,7 @@ func observation(addr netip.Addr, port int, at time.Time, out ProbeOutcome) subm
 		Method:     submit.MethodProbe,
 		ObservedAt: at.UTC(),
 		Outcome:    out.Outcome,
+		Origin:     submit.OriginSearch,
 	}
 	if out.Outcome == submit.OutcomeCertSeen {
 		o.ServedChain = out.Chain

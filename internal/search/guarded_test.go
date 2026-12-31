@@ -121,8 +121,8 @@ func TestWiredSearchDeniedAddressIsNeverDialled(t *testing.T) {
 	if n := ctl.accepts.Load(); n != 1 {
 		t.Fatalf("control: the allowed address was dialled %d times, want 1", n)
 	}
-	if len(sink2.obs) != 1 {
-		t.Fatalf("control: %d observations, want 1", len(sink2.obs))
+	if len(sink2.obs) != 1 || sink2.obs[0].Origin != submit.OriginSearch {
+		t.Fatalf("control: %d observations (%+v), want 1 with origin search", len(sink2.obs), sink2.obs)
 	}
 }
 

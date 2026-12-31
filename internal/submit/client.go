@@ -276,6 +276,11 @@ func (c *Client) encode(obs []Observation) ([]byte, error) {
 	if err := c.gate.Check(obs); err != nil {
 		return nil, err
 	}
+	for i := range obs {
+		if badOrigin(&obs[i]) {
+			return nil, fmt.Errorf("observation %d: %w", i, ErrBadOrigin)
+		}
+	}
 	raw, err := json.Marshal(ObservationBatch{Observations: obs})
 	if err != nil {
 		return nil, fmt.Errorf("encode batch: %w", err)
