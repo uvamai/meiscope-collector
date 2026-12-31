@@ -28,6 +28,38 @@ type searchState struct {
 	lastAt  time.Time
 	stopped bool // the search stopped itself until a person continues it
 	told    map[string]bool
+	// pending are results of contacts already made that the core has not
+	// taken yet. They are offered again before anything else of the search,
+	// and no new piece starts while any wait, so a failed send never leads
+	// to a second contact (each place is contacted once).
+	pending []submit.Observation
+	// piece runs one piece; nil means the guarded runner's Run. Tests set it.
+	piece func(ctx context.Context, r *search.Runner, st search.State, emit func(submit.Observation) error) (search.State, search.Report, error)
+}
+
+// deliverPending offers the waiting search results to the core and reports
+// whether none are left. It sends nothing while probing is stopped.
+func (s *probeSchedule) deliverPending(ctx context.Context, sc *scope.Scope) bool {
+	s.mu.Lock()
+	waiting := s.search.pending
+	s.mu.Unlock()
+	if len(waiting) == 0 {
+		return true
+	}
+	if s.isStopped() {
+		return false
+	}
+	subCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	err := s.submit(subCtx, waiting)
+	cancel()
+	if err != nil {
+		s.log.ErrorContext(ctx, "search results not submitted; they are kept and offered again", "scope", sc.ID, "count", len(waiting), "error", err)
+		return false
+	}
+	s.mu.Lock()
+	s.search.pending = nil
+	s.mu.Unlock()
+	return true
 }
 
 // keepSearch lets the schedule run search orders, with the position in dir.
@@ -101,6 +133,10 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		}
 		s.mu.Unlock()
 	}()
+	// Results of earlier contacts go first; no new contact while any wait.
+	if !s.deliverPending(ctx, sc) {
+		return
+	}
 	s.askScanState(ctx)
 	if !s.gate.MaySearch(searchFresh) {
 		s.tellOnce(ctx, sc, "search piece not started: no current scan state from the core")
@@ -165,21 +201,32 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		s.log.ErrorContext(ctx, "search not run", "error", err)
 		return
 	}
-	st, rep, err := r.Run(ctx, st)
+	piece := s.search.piece
+	if piece == nil {
+		piece = func(ctx context.Context, r *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+			return r.Run(ctx, st)
+		}
+	}
+	st, rep, err := piece(ctx, r, st, func(o submit.Observation) error {
+		mu.Lock()
+		defer mu.Unlock()
+		obs = append(obs, o)
+		return nil
+	})
 	if err != nil && ctx.Err() == nil {
 		s.log.ErrorContext(ctx, "search piece ended", "scope", sc.ID, "error", err)
 	}
-	// The results first: a place is never contacted again, so what this
-	// piece found is sent before the position moves past it.
+	// The results first, then the position. A place is never contacted
+	// again, so results the core did not take are kept and offered again
+	// (deliverPending) instead of being lost; the position still moves on.
 	mu.Lock()
 	found := obs
 	mu.Unlock()
-	if len(found) > 0 && !s.isStopped() {
-		subCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		if serr := s.submit(subCtx, found); serr != nil {
-			s.log.ErrorContext(ctx, "search results not submitted", "scope", sc.ID, "count", len(found), "error", serr)
-		}
-		cancel()
+	if len(found) > 0 {
+		s.mu.Lock()
+		s.search.pending = append(s.search.pending, found...)
+		s.mu.Unlock()
+		s.deliverPending(ctx, sc)
 	}
 	if serr := st.Save(s.search.path); serr != nil {
 		s.log.ErrorContext(ctx, "the search position could not be saved", "error", serr)

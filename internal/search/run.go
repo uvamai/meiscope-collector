@@ -208,6 +208,11 @@ func (r *Runner) trialSize() int {
 // function was given).
 func (r *Runner) paused() bool { return r.o.Paused != nil && r.o.Paused() }
 
+// ReserveAhead is how many places of the sweep the position on disk is moved
+// past before they are contacted: at most this many are left out after a
+// crash (6.4 s at 10 per second), and the file is written once per that many.
+const ReserveAhead = 64
+
 // Report summarises one run of a search.
 type Report struct {
 	Planned   int
@@ -227,6 +232,11 @@ type Report struct {
 // minute. It stops early when the piece time, the order's end time, the scan
 // window or a stop rule is reached, and returns the updated state (the caller
 // saves it, after the results are in the buffer).
+//
+// With Options.Save the sweep writes its position ahead: before a place is
+// contacted, the position on disk is already past it (ReserveAhead places at
+// a time), so a crash leaves at most that many places out and contacts none
+// twice.
 func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, err error) {
 	rep = Report{Planned: len(r.attemptSeq), Outcomes: map[string]int{}}
 
@@ -352,6 +362,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 	// Run the search from the saved step until the piece, the order's end, the
 	// window or a stop. ownErrs counts consecutive own-side errors.
 	ownErrs := 0
+	reserved := state.Step // places up to here are on disk as done
 	for i := state.Step; i < len(r.attemptSeq); i++ {
 		if err := ctx.Err(); err != nil {
 			rep.NotRun = len(r.attemptSeq) - i
@@ -391,6 +402,17 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			// contact and sent its result: it is never contacted again.
 			state.Step = i + 1
 			continue
+		}
+		if r.o.Save != nil && i >= reserved {
+			// Write ahead: the position on disk moves past the next places
+			// before they are contacted. After a crash they are left out,
+			// never contacted a second time.
+			ahead := state
+			ahead.Step = min(i+ReserveAhead, len(r.attemptSeq))
+			if err := r.o.Save(ahead); err != nil {
+				return state, rep, err
+			}
+			reserved = ahead.Step
 		}
 		out, perr := r.probe(ctx, contactSweep, a.addr, a.port)
 		if perr != nil {

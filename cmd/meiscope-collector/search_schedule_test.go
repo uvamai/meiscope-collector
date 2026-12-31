@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/uvamai/meiscope-collector/internal/runner"
 	"github.com/uvamai/meiscope-collector/internal/scope"
+	"github.com/uvamai/meiscope-collector/internal/search"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
@@ -233,5 +236,63 @@ func TestOneSearchPerCollector(t *testing.T) {
 	}
 	if !filepath.IsAbs(ss.search.path) {
 		t.Fatal("position path not absolute")
+	}
+}
+
+// TestSearchResultsKeptWhenSubmitFails (S6): results the core did not take are
+// kept and offered again, unchanged, and no new contact is made while they
+// wait; the position is saved, so the contacted places are not contacted
+// again. Only after the core takes them does the next piece run.
+func TestSearchResultsKeptWhenSubmitFails(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	sent := []submit.Observation{
+		{Method: submit.MethodProbe, Outcome: submit.OutcomeCertSeen, Origin: submit.OriginSearch, ObservedAt: time.Unix(1, 0).UTC()},
+		{Method: submit.MethodProbe, Outcome: submit.OutcomeCertSeen, Origin: submit.OriginSearch, ObservedAt: time.Unix(2, 0).UTC()},
+	}
+	var pieces atomic.Int64
+	ss.search.piece = func(_ context.Context, _ *search.Runner, st search.State, emit func(submit.Observation) error) (search.State, search.Report, error) {
+		if pieces.Add(1) == 1 {
+			for _, o := range sent {
+				if err := emit(o); err != nil {
+					return st, search.Report{}, err
+				}
+			}
+		}
+		st.Step++
+		return st, search.Report{Attempts: 1}, nil
+	}
+	fail := true
+	var delivered [][]submit.Observation
+	var piecesAtDelivery []int64
+	ss.submit = func(_ context.Context, obs []submit.Observation) error {
+		if fail {
+			return errors.New("core unreachable")
+		}
+		delivered = append(delivered, slices.Clone(obs))
+		piecesAtDelivery = append(piecesAtDelivery, pieces.Load())
+		return nil
+	}
+	sc := searchOrder(time.Now(), "search", time.Minute)
+	ctx := context.Background()
+
+	ss.runSearch(ctx, &sc, time.Now()) // contacts, the send fails
+	if pieces.Load() != 1 || len(ss.search.pending) != 2 {
+		t.Fatalf("after a failed send: %d pieces, %d pending; want 1 and 2", pieces.Load(), len(ss.search.pending))
+	}
+	saved, err := search.Load(ss.search.path)
+	if err != nil || saved.Step == 0 {
+		t.Fatalf("position not moved past the contacted places: step %d, %v", saved.Step, err)
+	}
+	ss.runSearch(ctx, &sc, time.Now()) // the core is still away
+	if pieces.Load() != 1 {
+		t.Fatalf("a new piece ran while results waited: %d pieces", pieces.Load())
+	}
+	fail = false
+	ss.runSearch(ctx, &sc, time.Now())
+	if len(delivered) == 0 || !reflect.DeepEqual(delivered[0], sent) || piecesAtDelivery[0] != 1 {
+		t.Fatalf("delivered %v at piece %v; want the same 2 results before any new piece", delivered, piecesAtDelivery)
+	}
+	if len(ss.search.pending) != 0 {
+		t.Fatalf("%d results still pending after the core took them", len(ss.search.pending))
 	}
 }
