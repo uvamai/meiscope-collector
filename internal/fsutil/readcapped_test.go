@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestReadFileCapped (C2): a plain file within the limit is read; a larger
+// TestReadFileCapped: a plain file within the limit is read; a larger
 // file, a link in its place and a directory are refused.
 func TestReadFileCapped(t *testing.T) {
 	dir := t.TempDir()

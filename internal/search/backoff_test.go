@@ -41,7 +41,7 @@ func silentGaps(t *testing.T, cands []Endpoint) []time.Duration {
 	return gaps
 }
 
-// TestSilenceBacksOffWithoutHealthCheck (S1): a search with no health-check
+// TestSilenceBacksOffWithoutHealthCheck: a search with no health-check
 // candidates backs off on silence in a network like an ordinary scan, each
 // timeout in a row doubling the interval; with candidates the health check
 // guards it and the pace stays at the order's rate.

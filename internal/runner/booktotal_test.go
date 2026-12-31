@@ -7,7 +7,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/clock"
 )
 
-// TestTotalGateSmallerSpacing (C1): two starts keep the smaller of their
+// TestTotalGateSmallerSpacing: two starts keep the smaller of their
 // spacings apart. A scan beside a search start waits only the collector's
 // 1/10 s (a slow search never holds scans back), and a second search start
 // keeps the search's own 1 s from the first, not 1 s from the scan.

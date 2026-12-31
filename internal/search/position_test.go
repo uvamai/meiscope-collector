@@ -255,7 +255,7 @@ func TestStartDifferentJobInterval(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesLinkAndHugeFile (C2): search.json that is a link, or larger
+// TestLoadRefusesLinkAndHugeFile: search.json that is a link, or larger
 // than MaxPositionFile, is damaged (the search stays stopped), not read.
 func TestLoadRefusesLinkAndHugeFile(t *testing.T) {
 	dir := t.TempDir()

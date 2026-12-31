@@ -271,7 +271,7 @@ func TestSearchContinue(t *testing.T) {
 	}
 }
 
-// TestPauseFileLinkOrHugeIsAStop (C2): pause.json that is a link, or larger
+// TestPauseFileLinkOrHugeIsAStop: pause.json that is a link, or larger
 // than MaxFile, is damaged, so the collector stays paused until a person
 // resumes it.
 func TestPauseFileLinkOrHugeIsAStop(t *testing.T) {

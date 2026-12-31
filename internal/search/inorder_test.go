@@ -10,7 +10,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
-// TestTakenOutAddressNeverContacted (M1): an address the current order no
+// TestTakenOutAddressNeverContacted: an address the current order no
 // longer holds (SkipAddrs) is contacted in no phase: trial, sweep or seeding.
 func TestTakenOutAddressNeverContacted(t *testing.T) {
 	addrs := addrsN(40)
@@ -40,7 +40,7 @@ func TestTakenOutAddressNeverContacted(t *testing.T) {
 	}
 }
 
-// TestPlacesOutsideTheOrderNeverContacted (M1, S1): a saved state or a health
+// TestPlacesOutsideTheOrderNeverContacted: a saved state or a health
 // candidate that names an address or port outside the runner's order is never
 // contacted.
 func TestPlacesOutsideTheOrderNeverContacted(t *testing.T) {

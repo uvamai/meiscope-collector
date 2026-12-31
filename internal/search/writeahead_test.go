@@ -72,7 +72,7 @@ func stepOf(t *testing.T, addrs []netip.Addr, a netip.Addr) int {
 	return -1
 }
 
-// TestCrashInTrialNeverContactsAPlaceTwice (S6, M2): the trial sample is
+// TestCrashInTrialNeverContactsAPlaceTwice: the trial sample is
 // written ahead like the sweep. The process dies after 70 trial contacts (past
 // the first reservation); the next run goes on from what is on disk and no
 // place of the sample is contacted twice.
@@ -122,7 +122,7 @@ func TestCrashInTrialNeverContactsAPlaceTwice(t *testing.T) {
 	}
 }
 
-// TestCrashBetweenSecondLooksKeepsOneLookPerInterval (S6, S2): the trial's
+// TestCrashBetweenSecondLooksKeepsOneLookPerInterval: the trial's
 // second looks are written ahead. The process dies after two looks; the next
 // run starts at once from what is on disk and no address is looked at twice
 // within SilenceMin.
@@ -166,7 +166,7 @@ func TestCrashBetweenSecondLooksKeepsOneLookPerInterval(t *testing.T) {
 	}
 }
 
-// TestCrashInSeedingNeverAsksACandidateTwice (S6, S2): the seeding marks
+// TestCrashInSeedingNeverAsksACandidateTwice: the seeding marks
 // its candidates on disk before the first contact. The process dies after two
 // seeding contacts; the next run, seeding again and sweeping, contacts no
 // place twice.

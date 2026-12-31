@@ -298,7 +298,7 @@ func TestSearchResultsKeptWhenSubmitFails(t *testing.T) {
 	}
 }
 
-// TestNarrowedOrderSkipsExcluded (M1): a search that started under v1 of an
+// TestNarrowedOrderSkipsExcluded: a search that started under v1 of an
 // order goes on under v2, which denies one address. The runner of the v2 piece
 // may not contact that address; every other place stays contactable.
 func TestNarrowedOrderSkipsExcluded(t *testing.T) {
@@ -332,7 +332,7 @@ func TestNarrowedOrderSkipsExcluded(t *testing.T) {
 	}
 }
 
-// TestSearchNeverContactsOwnAddress (S3): an address of the collector itself
+// TestSearchNeverContactsOwnAddress: an address of the collector itself
 // inside the order is taken out of the search; an unreadable
 // MEISCOPE_OWN_ADDRESSES starts no piece.
 func TestSearchNeverContactsOwnAddress(t *testing.T) {
