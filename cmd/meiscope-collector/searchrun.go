@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/search"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -74,6 +75,11 @@ func (s *probeSchedule) deliverPending(ctx context.Context, sc *scope.Scope) boo
 // keepSearch lets the schedule run search orders, with the position in dir.
 // Only an enrolled collector runs searches: it alone has a scan state.
 func (s *probeSchedule) keepSearch(dir string) {
+	if err := fsutil.CheckPrivateDir(dir); errors.Is(err, fsutil.ErrDirNotPrivate) {
+		// Somebody else could change the position: no search runs. The
+		// stop's own check logs the reason.
+		return
+	}
 	s.search.path = filepath.Join(dir, searchFile)
 	if st, err := search.Load(s.search.path); err == nil {
 		s.search.order = st.OrderID

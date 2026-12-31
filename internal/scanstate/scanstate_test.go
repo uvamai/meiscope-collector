@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -301,5 +302,30 @@ func TestPauseFileLinkOrHugeIsAStop(t *testing.T) {
 				t.Fatalf("damaged %v paused %v, want both", g.Damaged(), g.Paused())
 			}
 		})
+	}
+}
+
+// TestSharedStateDirIsRefused: a state directory other users could change is
+// not used: the gate is paused, says why, and never writes pause.json there.
+func TestSharedStateDirIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the access list is set by the installer on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // the case under test
+		t.Fatal(err)
+	}
+	g := Open(dir, nil, nil)
+	if g.DirRefused() == nil || !g.Paused() {
+		t.Fatalf("refused %v paused %v, want refused and paused", g.DirRefused(), g.Paused())
+	}
+	if err := g.ResumeLocal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.PauseLocal(func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pause.json written into the refused directory: %v", err)
 	}
 }

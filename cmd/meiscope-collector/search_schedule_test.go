@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -378,5 +379,27 @@ func TestSearchNeverContactsOwnAddress(t *testing.T) {
 	ss.runSearch(ctx, &o, time.Now())
 	if pieces != 1 {
 		t.Fatalf("%d pieces ran; an unreadable %s must start none", pieces, envOwnAddresses)
+	}
+}
+
+// TestSharedStateDirRunsNoSearch: a state directory other users could change
+// holds no search position, so no search runs.
+func TestSharedStateDirRunsNoSearch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the access list is set by the installer on Windows")
+	}
+	ss := newSearchSchedule(t, "", freshAnswer)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	ss.search.path = ""
+	ss.keepSearch(dir)
+	if ss.search.path != "" {
+		t.Fatalf("search position kept in a group-writable directory: %s", ss.search.path)
+	}
+	ss.keepStops(dir)
+	if ss.gate.DirRefused() == nil || !ss.gate.Paused() {
+		t.Fatal("the stop was kept in a group-writable directory")
 	}
 }

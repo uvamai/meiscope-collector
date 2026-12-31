@@ -39,7 +39,9 @@ func openGate(dir string, r *runner.Runner, clk clock.Clock, log *slog.Logger) *
 			r.Resume()
 		}
 	})
-	if g.Damaged() {
+	if err := g.DirRefused(); err != nil {
+		log.Error("the state directory is refused: other users could change it; probing stays paused until POST /resume, and no search runs", "error", err)
+	} else if g.Damaged() {
 		log.Error("the stop file cannot be read: probing stays paused until POST /resume", "file", scanstate.FileName)
 	} else if g.Paused() {
 		log.Warn("probing is paused: a stop was saved before the restart", "local", g.LocalPaused(), "portal", g.PortalPaused())

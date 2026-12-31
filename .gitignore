@@ -34,3 +34,6 @@ Thumbs.db
 CLAUDE.md
 CLAUDE.local.md
 .claude/
+
+# A binary built in the repository root
+/meiscope-collector

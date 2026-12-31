@@ -105,6 +105,7 @@ type Gate struct {
 	mu          sync.Mutex
 	f           file
 	damaged     bool      // pause.json could not be read: paused until a person resumes
+	dirErr      error     // the state directory was refused: not private
 	answered    bool      // a valid answer came since start
 	lastValid   time.Time // when the last valid answer came
 	lastFailed  bool      // the last ask had no valid answer
@@ -124,6 +125,11 @@ func Open(dir string, now func() time.Time, onChange func(paused bool)) *Gate {
 	g := &Gate{now: now, write: fsutil.WriteFileAtomic, onChange: onChange}
 	if dir != "" {
 		g.path = filepath.Join(dir, FileName)
+		if err := fsutil.CheckPrivateDir(dir); errors.Is(err, fsutil.ErrDirNotPrivate) {
+			// Somebody else could change the stop: the directory is not used
+			// at all, and probing stays paused until a person resumes.
+			g.dirErr, g.path, g.damaged = err, "", true
+		}
 	}
 	if now == nil {
 		g.now = time.Now
@@ -153,6 +159,10 @@ func Open(dir string, now func() time.Time, onChange func(paused bool)) *Gate {
 }
 
 func badNumber(n *uint64) bool { return n != nil && *n > submit.MaxStateNumber }
+
+// DirRefused returns why the state directory was refused (it is not private
+// to the collector's user), or nil. A refused directory is also Damaged.
+func (g *Gate) DirRefused() error { return g.dirErr }
 
 // Damaged reports that pause.json could not be read at start.
 func (g *Gate) Damaged() bool {

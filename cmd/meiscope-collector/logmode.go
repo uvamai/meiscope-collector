@@ -263,6 +263,7 @@ var knownErrors = []struct {
 	{err: fsutil.ErrNotSynced},
 	{fsutil.ErrTooLarge, "a state file is larger than allowed"},
 	{fsutil.ErrNotRegular, "a state file is a link or not a plain file"},
+	{fsutil.ErrDirNotPrivate, "the state directory can be changed by other users"},
 	{err: identity.ErrMark},
 	{err: identity.ErrOtherMark},
 	{err: identity.ErrRenewalDamaged},

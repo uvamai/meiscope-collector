@@ -60,7 +60,11 @@ be written, probing still stops and `/pause` answers 500; if `pause.json` cannot
 be read at start (also when it is a link, not a plain file, or larger than
 64 KiB), the collector starts paused. A `search.json` that is a link or larger
 than 8 MiB is damaged in the same way: the search stays stopped until a person
-continues it. `/resume` answers 409 while a
+continues it. If the state directory itself can be changed by other users
+(group- or world-writable, or owned by another user than the collector's or
+root), it is not used at all: the collector starts paused, no search runs, and
+the log says why. On Windows the installer sets the directory's access list;
+the collector does not check it again. `/resume` answers 409 while a
 pause set in the portal holds: that pause ends only from the portal. A collector
 that is not enrolled keeps its pause on disk only when `MEISCOPE_STATE_DIR` is
 set.
@@ -91,6 +95,9 @@ running one is kept, otherwise the one with the earliest `not_before`.
   that are never contacted are checked after the name is resolved and again at
   connect time, and the collector-wide rate limits are shared with ordinary
   scans.
+- In a range of /24 or larger the first and last addresses are not tried; in
+  a narrower range every address is, because such a range is usually part of a
+  larger network and its first and last addresses are ordinary hosts.
 - A search never contacts the collector itself: the addresses of its network
   interfaces, and any listed in `MEISCOPE_OWN_ADDRESSES` (comma separated, for
   an address the interfaces do not show, such as one behind NAT), are taken

@@ -9,3 +9,7 @@ var (
 	// plain file. Such a file is never followed or read.
 	ErrNotRegular = errors.New("not a plain file")
 )
+
+// ErrDirNotPrivate means a state directory could be changed by somebody other
+// than the collector's user or root.
+var ErrDirNotPrivate = errors.New("the state directory can be changed by other users")
