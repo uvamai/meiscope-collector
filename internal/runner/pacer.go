@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,8 +29,8 @@ const (
 	// totalRatePerSecond is the most new connections per second in the whole
 	// collector.
 	totalRatePerSecond = 10.0
-	// totalBurst is how many connections may start at once before the total
-	// rate spaces them out: one, so the total never exceeds max_per_second.
+	// totalBurst is how many connections may start at once: one, so every two
+	// starts of the collector keep the total spacing (bookTotal).
 	totalBurst = 1
 	// maxOpenConnections is the most connections open at once in the whole
 	// collector.
@@ -50,9 +51,15 @@ type SharedPacer struct {
 
 	mu      sync.Mutex
 	nets    map[netip.Prefix]*netState
-	total   time.Time // theoretical arrival time of the total rate
+	starts  []totalSlot // booked starts of the total rate, in time order
 	open    chan struct{}
 	perHost map[netip.Addr]*hostSem
+}
+
+// totalSlot is one booked start and the spacing it keeps from its neighbours.
+type totalSlot struct {
+	at  time.Time
+	gap time.Duration
 }
 
 type netState struct {
@@ -179,19 +186,53 @@ func (p *pacer) reserveBoth(a netip.Addr) (time.Duration, booking, booking) {
 	wait := max(st.tat.Sub(now)-time.Duration(p.policy.Burst)*iv, 0)
 
 	tiv := time.Duration(float64(time.Second) / p.totalRate)
-	if p.shared.total.Before(now) {
-		p.shared.total = now
-	}
-	p.shared.total = p.shared.total.Add(tiv)
-	twait := max(p.shared.total.Sub(now)-time.Duration(totalBurst)*tiv, 0)
-
-	if twait > wait {
+	at := p.shared.bookTotal(now, now.Add(wait), tiv)
+	if twait := at.Sub(now); twait > wait {
 		// The total gate delays this start: move the network slot to the
 		// real start, so the next slot in the network keeps its distance.
 		st.tat = st.tat.Add(twait - wait)
 		wait = twait
 	}
-	return wait, booking{tat: st.tat, iv: iv}, booking{tat: p.shared.total, iv: tiv}
+	return wait, booking{tat: st.tat, iv: iv}, booking{tat: at, iv: tiv}
+}
+
+// bookTotal books the earliest start at or after want that keeps every two
+// starts of the collector at least the larger of their spacings apart, and
+// returns it. Starts are booked at the moment they will happen, not in the
+// order they were asked for: a start that its network delays keeps its place
+// in time, so a start booked later for another network can neither fall at
+// the same moment nor be held up behind it. Starts older than the largest
+// spacing (1 s at 1 per second) can no longer matter and are dropped.
+func (s *SharedPacer) bookTotal(now, want time.Time, gap time.Duration) time.Time {
+	keep := s.starts[:0]
+	for _, b := range s.starts {
+		if now.Sub(b.at) < time.Second {
+			keep = append(keep, b)
+		}
+	}
+	s.starts = keep
+	at := want
+	// The slots are in time order and consistent with each other, so one pass
+	// that only moves at forward finds the earliest free start.
+	i := 0
+	for ; i < len(s.starts); i++ {
+		b := s.starts[i]
+		g := max(gap, b.gap)
+		if b.at.Add(g).Compare(at) <= 0 {
+			continue // far enough before
+		}
+		if at.Add(g).Compare(b.at) <= 0 {
+			break // far enough after, and so is every later slot
+		}
+		at = b.at.Add(g)
+	}
+	// Insert in time order.
+	j := i
+	for j < len(s.starts) && s.starts[j].at.Compare(at) <= 0 {
+		j++
+	}
+	s.starts = slices.Insert(s.starts, j, totalSlot{at: at, gap: gap})
+	return at
 }
 
 // booking is one reservation: the arrival time it set and its interval.
@@ -217,8 +258,11 @@ func (p *pacer) release(a netip.Addr, b booking) {
 func (p *pacer) releaseTotal(b booking) {
 	p.shared.mu.Lock()
 	defer p.shared.mu.Unlock()
-	if p.shared.total.Equal(b.tat) {
-		p.shared.total = p.shared.total.Add(-b.iv)
+	for i, sl := range p.shared.starts {
+		if sl.at.Equal(b.tat) && sl.gap == b.iv {
+			p.shared.starts = slices.Delete(p.shared.starts, i, i+1)
+			return
+		}
 	}
 }
 
