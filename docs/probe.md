@@ -92,6 +92,9 @@ running one is kept, otherwise the one with the earliest `not_before`.
   interfaces, and any listed in `MEISCOPE_OWN_ADDRESSES` (comma separated, for
   an address the interfaces do not show, such as one behind NAT), are taken
   out. An entry there that is not an address starts no piece.
+- A search that has no known servers to check its health with slows down on
+  silence like an ordinary scan: each timeout in a row in a /24 doubles that
+  network's interval (up to 32 times).
 - Results are marked `origin: "search"`. Results the core does not take are
   kept and offered again before anything else of the search, and no new place
   is contacted while any wait; a restart loses results still waiting.

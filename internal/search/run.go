@@ -168,6 +168,10 @@ type Runner struct {
 	// the probe rule (mayContact) reads.
 	st *State
 	h  *Health
+
+	// silences counts timeouts in a row per network, for the back-off of a
+	// search without a health check.
+	silences map[netip.Prefix]int
 }
 
 // attempt is one (port, address) place in the random order.
@@ -1158,7 +1162,7 @@ func (r *Runner) probe(ctx context.Context, k contact, addr netip.Addr, port int
 		if r.o.Pacing == nil {
 			return nil // only the package's own tests run without a pacer
 		}
-		if err := r.o.Pacing.Wait(ctx, r.o.Policy, r.totalRate, r.paused, a); err != nil {
+		if err := r.pace(ctx, a); err != nil {
 			return err
 		}
 		if err := r.o.Pacing.Acquire(ctx, a); err != nil {
@@ -1197,6 +1201,7 @@ func (r *Runner) probe(ctx context.Context, k contact, addr netip.Addr, port int
 		}
 		out = r.o.Probe(ctx, addr, port)
 	}
+	r.noteSilence(addr, out)
 	if k == contactSeed && out.Outcome != "" && !out.OwnError && !out.Refused {
 		if r.st.Seeded == nil {
 			r.st.Seeded = map[netip.AddrPort]string{}
@@ -1204,6 +1209,34 @@ func (r *Runner) probe(ctx context.Context, k contact, addr netip.Addr, port int
 		r.st.Seeded[placeOf(addr, port)] = out.Outcome
 	}
 	return out, nil
+}
+
+// pace waits for the start of a connection to a. A search with no health
+// check (no candidates) backs off on silence like an ordinary scan: each
+// timeout in a row in a's network doubles that network's interval. With a
+// health check, the check stops a search that meets silence instead.
+func (r *Runner) pace(ctx context.Context, a netip.Addr) error {
+	if len(r.o.HealthCandidates) == 0 {
+		return r.o.Pacing.WaitBackedOff(ctx, r.o.Policy, r.totalRate, r.paused, a, r.silences[runner.NetworkOf(a)])
+	}
+	return r.o.Pacing.Wait(ctx, r.o.Policy, r.totalRate, r.paused, a)
+}
+
+// noteSilence counts timeouts in a row per network for the back-off: a
+// timeout adds one, any other answer from the network resets it. Own errors
+// and local refusals are not the network's and change nothing.
+func (r *Runner) noteSilence(a netip.Addr, out ProbeOutcome) {
+	if out.OwnError || out.Refused || out.Outcome == "" {
+		return
+	}
+	if r.silences == nil {
+		r.silences = map[netip.Prefix]int{}
+	}
+	if out.Outcome == submit.OutcomeTimeout {
+		r.silences[runner.NetworkOf(a)]++
+	} else {
+		delete(r.silences, runner.NetworkOf(a))
+	}
 }
 
 // sendSeeded sends the result of a seeding contact as the place's one result,

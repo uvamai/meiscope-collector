@@ -286,6 +286,16 @@ func (s *SharedPacer) Wait(ctx context.Context, policy scope.ScanPolicy, totalRa
 	return newPacerShared(s, policy, paused, totalRate).wait(ctx, a)
 }
 
+// WaitBackedOff is Wait for a network that has been silent shift times in a
+// row: the network's interval is doubled shift times (at most
+// maxBackoffShift), as an ordinary scan backs off on timeouts. A range search
+// without a health check uses it so silence slows it down.
+func (s *SharedPacer) WaitBackedOff(ctx context.Context, policy scope.ScanPolicy, totalRate float64, paused func() bool, a netip.Addr, shift int) error {
+	p := newPacerShared(s, policy, paused, totalRate)
+	p.failures[NetworkOf(a)] = max(shift, 0)
+	return p.wait(ctx, a)
+}
+
 // Acquire books an open connection to a, blocking until the per-host and the
 // collector-wide limits allow it, or until ctx ends. The per-host slot is taken
 // first, so two open connections to one address do not hold every collector
