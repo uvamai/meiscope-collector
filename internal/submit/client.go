@@ -31,6 +31,7 @@ const (
 	ObservationsPath  = "/collector/v1/observations"
 	OwnedDomainsPath  = "/collector/v1/owned-domains"
 	ScopesPath        = "/collector/v1/scopes"
+	ScanStatePath     = "/collector/v1/scan-state"
 	maxResponseBytes  = 16 << 20
 	maxDiscardedBytes = 1 << 20
 )
@@ -378,7 +379,15 @@ func (c *Client) Scopes(ctx context.Context) ([]scope.Signed, error) {
 // its error ends the call, so a gate that the first answer made refuse stops
 // the retries.
 func (c *Client) do(ctx context.Context, method, path string, body []byte, want int, limit int64, recheck func() error, decode func([]byte) error) error {
-	endpoint := c.base.JoinPath(path).String()
+	return c.doWith(ctx, c.policy, method, path, body, want, limit, recheck, decode)
+}
+
+// doWith is do with the retry policy given.
+func (c *Client) doWith(ctx context.Context, policy retry.Policy, method, path string, body []byte, want int, limit int64, recheck func() error, decode func([]byte) error) error {
+	p, query, _ := strings.Cut(path, "?")
+	u := c.base.JoinPath(p)
+	u.RawQuery = query
+	endpoint := u.String()
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 && recheck != nil {
 			if err := recheck(); err != nil {
@@ -446,10 +455,10 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, want 
 			p := readProblem(resp)
 			return &PermanentError{Status: resp.StatusCode, Problem: p}
 		}
-		if attempt >= c.policy.Attempts {
+		if attempt >= policy.Attempts {
 			return fmt.Errorf("giving up after %d attempts: %w", attempt+1, err)
 		}
-		wait, ok := c.policy.Wait(attempt, hdr, c.clk.Now())
+		wait, ok := policy.Wait(attempt, hdr, c.clk.Now())
 		if !ok {
 			return fmt.Errorf("core asked to retry after %s: %w", wait, err)
 		}

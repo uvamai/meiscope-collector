@@ -12,11 +12,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/runner"
+	"github.com/uvamai/meiscope-collector/internal/scanstate"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/pkg/probe"
@@ -125,6 +127,12 @@ type probeSchedule struct {
 	clk      clock.Clock
 	log      *slog.Logger
 	submit   func(context.Context, []submit.Observation) error
+	// gate holds the local stop and the portal stop (pause.json); scanState,
+	// when set (an enrolled collector), asks the core for the portal stop.
+	gate      *scanstate.Gate
+	scanState scanStateFunc
+	// scanStateFailing is touched by scanStateLoop only.
+	scanStateFailing bool
 
 	mu       sync.Mutex
 	next     map[string]time.Time // scope ID -> next run
@@ -335,6 +343,9 @@ func (s *probeSchedule) runScope(ctx context.Context, sc *scope.Scope, started t
 // loop ticks until ctx ends, then waits for the runs in progress.
 func (s *probeSchedule) loop(ctx context.Context) {
 	defer s.wg.Wait()
+	if s.scanState != nil {
+		s.wg.Go(func() { s.scanStateLoop(ctx) })
+	}
 	t := time.NewTicker(scheduleTick)
 	defer t.Stop()
 	for {
@@ -352,19 +363,11 @@ func (s *probeSchedule) loop(ctx context.Context) {
 // once and refuses new ones until resume. Both accept only loopback,
 // same-origin requests (requireLocal), whatever address the listener binds:
 // in a container, run them inside the container's network namespace.
-func controlHandler(health http.Handler, r *runner.Runner, log *slog.Logger) http.Handler {
+func controlHandler(health http.Handler, g *scanstate.Gate, r *runner.Runner, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", health)
-	mux.HandleFunc("POST /pause", requireLocal(func(w http.ResponseWriter, req *http.Request) {
-		r.Pause()
-		log.WarnContext(req.Context(), "probing paused")
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	mux.HandleFunc("POST /resume", requireLocal(func(w http.ResponseWriter, req *http.Request) {
-		r.Resume()
-		log.InfoContext(req.Context(), "probing resumed")
-		w.WriteHeader(http.StatusNoContent)
-	}))
+	mux.HandleFunc("POST /pause", requireLocal(pauseHandler(g, r, log)))
+	mux.HandleFunc("POST /resume", requireLocal(resumeHandler(g, log)))
 	return mux
 }
 
@@ -408,6 +411,11 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 		log.Warn(allowMissingMessage)
 	}
 	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log, deny, allow, allowUnreadable)
+	if d := strings.TrimSpace(getenv(envStateDir)); d != "" {
+		s.keepStops(d) // a stop survives a restart
+	} else {
+		log.Warn(envStateDir + " is not set: a stop set with POST /pause ends at a restart")
+	}
 	if sub != nil {
 		s.submit = submitTo(mode, sub, log)
 	} else {
@@ -451,9 +459,15 @@ func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *sco
 	r := runner.New(runner.Options{Logger: log, Deny: deny, InternalAllow: allow, InternalAllowUnreadable: allowUnreadable})
 	return &probeSchedule{
 		source: source, keys: keys, tracker: tr, clk: clock.System{}, log: log,
-		run: r, runFn: r.Run,
+		run: r, runFn: r.Run, gate: openGate("", r, clock.System{}, log),
 		next: map[string]time.Time{}, running: map[string]scopeRun{},
 	}
+}
+
+// keepStops makes the schedule keep its stops in pause.json in dir, read now,
+// before the first connection.
+func (s *probeSchedule) keepStops(dir string) {
+	s.gate = openGate(dir, s.run, s.clk, s.log)
 }
 
 // submitTo sends observations with sub, in the form of the mode, and logs the

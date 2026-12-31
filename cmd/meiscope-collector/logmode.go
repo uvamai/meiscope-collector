@@ -32,6 +32,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/receiver"
 	"github.com/uvamai/meiscope-collector/internal/redirect"
 	"github.com/uvamai/meiscope-collector/internal/runner"
+	"github.com/uvamai/meiscope-collector/internal/scanstate"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -291,6 +292,10 @@ var knownErrors = []struct {
 	{statedir.ErrOrder, "a lock was asked for in the wrong order"},
 	{err: submit.ErrWithheld},
 	{err: submit.ErrPrivateKeyMaterial},
+	{err: submit.ErrBadOrigin},
+	{err: submit.ErrScanStateInvalid},
+	{err: scanstate.ErrNotSaved},
+	{err: runner.ErrNoSearchDialer},
 	{err: vault.ErrNoReader},
 	{err: vault.ErrSetup},
 	{err: vault.ErrNoAccess},

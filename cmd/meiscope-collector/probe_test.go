@@ -239,7 +239,7 @@ func TestPauseAndResumeEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(controlHandler(http.NotFoundHandler(), s.run, quietLog()))
+	srv := httptest.NewServer(controlHandler(http.NotFoundHandler(), s.gate, s.run, quietLog()))
 	defer srv.Close()
 	post := func(path string) {
 		t.Helper()

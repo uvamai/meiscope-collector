@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
@@ -242,17 +243,20 @@ func defaultEnrolledDeps() enrolledDeps {
 // that renews the certificate, refreshes the signed scopes and polls
 // Certificate Transparency for the owned domains.
 type enrolledRuntime struct {
-	store   *identity.Store
-	sub     *submit.Client
-	scopes  *scopesync.Set
-	sched   *probeSchedule // probes the scopes in scopes; stopped on expiry
-	renewer *enrol.Renewer
-	refresh time.Duration
-	ctEvery time.Duration
-	ctPoll  func(context.Context) error // nil when CT polling is off
-	clk     clock.Clock
-	log     *slog.Logger
-	shown   *logMode // the mode of log; nil in tests
+	// coreReady is set once the mode lock and the mode are in hand: before it
+	// the scan-state ask does not call the core.
+	coreReady atomic.Bool
+	store     *identity.Store
+	sub       *submit.Client
+	scopes    *scopesync.Set
+	sched     *probeSchedule // probes the scopes in scopes; stopped on expiry
+	renewer   *enrol.Renewer
+	refresh   time.Duration
+	ctEvery   time.Duration
+	ctPoll    func(context.Context) error // nil when CT polling is off
+	clk       clock.Clock
+	log       *slog.Logger
+	shown     *logMode // the mode of log; nil in tests
 
 	readMode func(context.Context) (privacy.Policy, error) // see loadMode
 
@@ -426,6 +430,15 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	}, keys, schedTracker, log, deny, allow, allowUnreadable)
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
+	rt.sched.keepStops(dir)
+	rt.sched.scanState = func(ctx context.Context, known, searchKnown uint64) (submit.ScanState, error) {
+		// No call to the core before the mode lock and the mode are in hand,
+		// nor from a collector that may not collect: that is no answer.
+		if !rt.coreReady.Load() || !rt.mayCollect() {
+			return submit.ScanState{}, errNotReady
+		}
+		return sub.ScanStateOf(ctx, known, searchKnown)
+	}
 	send := submitTo(dm, sub, log)
 	rt.sched.submit = func(ctx context.Context, obs []submit.Observation) error {
 		// A refused collector sends nothing: what the cancelled run gathered
@@ -494,7 +507,9 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 		if !rt.waitForMode(coreCtx) {
 			return
 		}
-		if rt.loadMode(coreCtx) && rt.ctPoll != nil {
+		loaded := rt.loadMode(coreCtx)
+		rt.coreReady.Store(true)
+		if loaded && rt.ctPoll != nil {
 			wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
 		}
 		rt.scopes.Run(coreCtx, rt.refresh) // the schedule has no scopes before, and none without a mode

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/uvamai/meiscope-collector/internal/clock"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,7 +60,7 @@ func TestLocalOnly(t *testing.T) {
 
 func TestControlEndpointsRefuseNonLocalCallers(t *testing.T) {
 	run := runner.New(runner.Options{Logger: quietLog()})
-	h := listenerGuard(controlHandler(http.NotFoundHandler(), run, quietLog()), true)
+	h := listenerGuard(controlHandler(http.NotFoundHandler(), openGate("", run, clock.System{}, quietLog()), run, quietLog()), true)
 	for _, path := range []string{"/pause", "/resume"} {
 		for name, req := range map[string]*http.Request{
 			"network peer": localReq(http.MethodPost, path, "192.0.2.10:4444", "127.0.0.1:8090", ""),
@@ -75,7 +76,7 @@ func TestControlEndpointsRefuseNonLocalCallers(t *testing.T) {
 	}
 	// The handler on its own (without listenerGuard) refuses as well.
 	w := httptest.NewRecorder()
-	controlHandler(http.NotFoundHandler(), run, quietLog()).ServeHTTP(w, localReq(http.MethodPost, "/pause", "192.0.2.10:1", "localhost", ""))
+	controlHandler(http.NotFoundHandler(), openGate("", run, clock.System{}, quietLog()), run, quietLog()).ServeHTTP(w, localReq(http.MethodPost, "/pause", "192.0.2.10:1", "localhost", ""))
 	if w.Code != http.StatusForbidden || run.Paused() {
 		t.Fatalf("unguarded pause from the network: %d, paused %v", w.Code, run.Paused())
 	}
@@ -130,7 +131,7 @@ func TestListenerGuardHealthzOpenStatusLocal(t *testing.T) {
 
 func TestPauseOverRealListenerRefusesRebindingHost(t *testing.T) {
 	run := runner.New(runner.Options{Logger: quietLog()})
-	srv := httptest.NewServer(listenerGuard(controlHandler(http.NotFoundHandler(), run, quietLog()), false))
+	srv := httptest.NewServer(listenerGuard(controlHandler(http.NotFoundHandler(), openGate("", run, clock.System{}, quietLog()), run, quietLog()), false))
 	defer srv.Close()
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/pause", http.NoBody)
 	if err != nil {
