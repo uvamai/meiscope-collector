@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math"
@@ -70,7 +71,9 @@ var errExcluded = errors.New("address or port taken out of the order")
 type ProbeOutcome struct {
 	Outcome  string
 	OwnError bool
-	Chain    [][]byte // the served chain, when a certificate was seen
+	Refused  bool              // a local line forbade the address; nothing was sent
+	Chain    [][]byte          // the served chain, when a certificate was seen
+	TLS      *submit.TLSParams // the session, when a certificate was seen
 }
 
 // answered reports whether the outcome is an answer at all: a certificate, a
@@ -116,6 +119,39 @@ type Options struct {
 	// Paused, when set, reports whether the collector is paused; a paused
 	// search stops contacting anything until it is resumed.
 	Paused func() bool
+
+	// dialer is the guarded probe of a wired search (NewGuarded). Only the
+	// package's own tests run without it, with Probe as a fake dialer.
+	dialer *runner.SearchDialer
+}
+
+// ErrUnguarded refuses to build a search that would not keep every guard of
+// an ordinary scan: the collector's guarded probe, with its local deny and
+// allow lines and the always-refused address classes, and the one pacer that
+// ordinary scans use.
+var ErrUnguarded = errors.New("search refused: it must use the collector's guarded probe and shared pacer")
+
+// NewGuarded builds the runner a collector runs: d must be the runner's
+// guarded probe (runner.(*Runner).SearchDialer) and o.Pacing the pacer that
+// ordinary scans use (d.Pacer()); no other probe function may be given. The
+// pause of that runner also pauses the search.
+func NewGuarded(o Options, d *runner.SearchDialer, secret [32]byte, addrs []netip.Addr, ports []int) (*Runner, error) {
+	switch {
+	case !d.Built():
+		return nil, fmt.Errorf("%w: the probe is not the collector's guarded probe", ErrUnguarded)
+	case o.Probe != nil:
+		return nil, fmt.Errorf("%w: a probe function was given beside the guarded probe", ErrUnguarded)
+	case o.Pacing == nil:
+		return nil, fmt.Errorf("%w: no pacer", ErrUnguarded)
+	case o.Pacing != d.Pacer():
+		return nil, fmt.Errorf("%w: the pacer is not the one ordinary scans use", ErrUnguarded)
+	case o.Emit == nil:
+		return nil, fmt.Errorf("%w: results have nowhere to go", ErrUnguarded)
+	}
+	paused := o.Paused
+	o.Paused = func() bool { return d.Paused() || (paused != nil && paused()) }
+	o.dialer = d
+	return newRunner(o, secret, addrs, ports), nil
 }
 
 // Runner runs one search, piece by piece. The later job wires it to the
@@ -126,6 +162,12 @@ type Runner struct {
 	totalRate  float64
 	attemptSeq []attempt // the flattened (port, address) order
 	checks     int       // how many health checks have run, for the rotation
+	addrs      map[netip.Addr]bool
+
+	// st and h are the state and health check of the run in progress, which
+	// the probe rule (mayContact) reads.
+	st *State
+	h  *Health
 }
 
 // attempt is one (port, address) place in the random order.
@@ -134,9 +176,10 @@ type attempt struct {
 	addr netip.Addr
 }
 
-// NewRunner builds the runner over the search's addresses (in random order) and
-// ports. The same order is used for every port.
-func NewRunner(o Options, secret [32]byte, addrs []netip.Addr, ports []int) *Runner {
+// newRunner builds the runner over the search's addresses (in random order) and
+// ports. The same order is used for every port. A collector builds it only
+// through NewGuarded; the package's tests build it with a fake dialer.
+func newRunner(o Options, secret [32]byte, addrs []netip.Addr, ports []int) *Runner {
 	if o.Clock == nil {
 		o.Clock = clock.System{}
 	}
@@ -147,7 +190,11 @@ func NewRunner(o Options, secret [32]byte, addrs []netip.Addr, ports []int) *Run
 			seq = append(seq, attempt{port: port, addr: a})
 		}
 	}
-	return &Runner{o: o, ports: ports, totalRate: float64(o.MaxPerSecond), attemptSeq: seq}
+	set := make(map[netip.Addr]bool, len(order))
+	for _, a := range order {
+		set[a] = true
+	}
+	return &Runner{o: o, ports: ports, totalRate: float64(o.MaxPerSecond), attemptSeq: seq, addrs: set}
 }
 
 // trialSize is how many (port, address) places the trial probes: one percent
@@ -168,6 +215,7 @@ type Report struct {
 	Outcomes  map[string]int
 	NotRun    int
 	OwnErrors int
+	Refused   int    // places a local line forbade; nothing was sent
 	Stopped   bool   // stopped until a person continues
 	Expired   bool   // the order's own end time passed
 	Text      string // a printed text: a stop, or the note that the search has no health check yet
@@ -183,6 +231,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 	rep = Report{Planned: len(r.attemptSeq), Outcomes: map[string]int{}}
 
 	h := NewHealth()
+	r.st, r.h = &state, h
 	h.SetPool(state.Pool)
 	h.SetPoolPorts(state.PoolPorts)
 	h.MarkChecked(state.HealthLastCheck)
@@ -337,7 +386,13 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			state.Step = i + 1 // skipped at once, without waiting
 			continue
 		}
-		out, perr := r.probe(ctx, a.addr, a.port)
+		if _, seeded := state.Seeded[placeOf(a.addr, a.port)]; seeded {
+			// The health check's seeding already made this place's one
+			// contact and sent its result: it is never contacted again.
+			state.Step = i + 1
+			continue
+		}
+		out, perr := r.probe(ctx, contactSweep, a.addr, a.port)
 		if perr != nil {
 			if errors.Is(perr, errExpired) {
 				rep.Expired = true
@@ -353,6 +408,12 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 				continue
 			}
 			return state, rep, perr
+		}
+		if out.Refused {
+			// A local line forbade the address: nothing was sent.
+			rep.Refused++
+			state.Step = i + 1
+			continue
 		}
 		if out.OwnError {
 			ownErrs++
@@ -372,7 +433,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 		rep.Attempts++
 		rep.Outcomes[out.Outcome]++
 		if out.Outcome != "" {
-			if err := r.o.Emit(observation(a.addr, a.port, r.o.Clock.Now(), out.Outcome, out.Chain)); err != nil {
+			if err := r.o.Emit(observation(a.addr, a.port, r.o.Clock.Now(), out)); err != nil {
 				return state, rep, err
 			}
 		}
@@ -397,6 +458,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 // twice 30 to 60 seconds apart. It sets TrialPassed when the trial is over, or
 // Stopped when the stop rule fires.
 func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadline time.Time) error {
+	r.st = state // the probe rule reads it
 	now := r.o.Clock.Now()
 	if state.TrialWaitUntil.IsZero() {
 		// Phase 1: probe the 1 % sample and record who answered, from the saved
@@ -417,11 +479,24 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 				state.TrialStep = i + 1
 				continue
 			}
-			out, perr := r.probe(ctx, a.addr, a.port)
+			if seen, seeded := state.Seeded[placeOf(a.addr, a.port)]; seeded {
+				// The seeding made this place's one contact: its result stands
+				// for the trial, and the place is not contacted again.
+				state.TrialStep = i + 1
+				if (ProbeOutcome{Outcome: seen}).answered() {
+					state.TrialAnswered = append(state.TrialAnswered, a.addr)
+				}
+				continue
+			}
+			out, perr := r.probe(ctx, contactSweep, a.addr, a.port)
 			if perr != nil {
 				return perr
 			}
 			state.TrialStep = i + 1
+			if out.Refused {
+				rep.Refused++
+				continue
+			}
 			if out.OwnError {
 				// Own errors are not silence. Twenty in a row, or more than half
 				// of the trial's attempts, stop the search.
@@ -440,7 +515,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			rep.Attempts++
 			rep.Outcomes[out.Outcome]++
 			if out.Outcome != "" {
-				if err := r.o.Emit(observation(a.addr, a.port, r.o.Clock.Now(), out.Outcome, out.Chain)); err != nil {
+				if err := r.o.Emit(observation(a.addr, a.port, r.o.Clock.Now(), out)); err != nil {
 					return err
 				}
 			}
@@ -471,16 +546,16 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			continue
 		}
 		at := r.o.Clock.Now()
-		if prev, pending := state.TrialSilent[a]; pending && at.Sub(prev) < SilenceMin {
-			remaining = append(remaining, a) // too soon to ask again
+		if last, looked := state.TrialLooked[a]; looked && at.Sub(last) < SilenceMin {
+			remaining = append(remaining, a) // at most one look per interval
 			continue
 		}
-		out, perr := r.probe(ctx, a, r.ports[0])
+		out, perr := r.probe(ctx, contactTrialLook, a, r.ports[0])
 		if perr != nil {
 			return perr
 		}
 		state.StartsWithoutProgress = 0
-		if out.OwnError {
+		if out.OwnError || out.Refused {
 			rep.OwnErrors++ // an own error is not a silence
 			state.TrialOwnErrors++
 			if state.TrialOwnErrors >= OwnErrorLimit {
@@ -557,6 +632,7 @@ func (r *Runner) finishTrial(state *State, rep *Report) error {
 // and none answered) and, as its error, a pacing or shutdown error that ends
 // the piece without a decision.
 func (r *Runner) seedHealth(ctx context.Context, h *Health, state *State, rep *Report, now time.Time) (bool, error) {
+	r.st, r.h = state, h // the probe rule reads them
 	if len(r.o.HealthCandidates) == 0 {
 		h.MarkChecked(now)
 		rep.Text = noCandidatesText
@@ -574,17 +650,20 @@ func (r *Runner) seedHealth(ctx context.Context, h *Health, state *State, rep *R
 			continue // taken out of the order: never contacted
 		}
 		devices[e.Addr] = true
-		out, err := r.probe(ctx, e.Addr, e.Port)
+		out, err := r.probe(ctx, contactSeed, e.Addr, e.Port)
 		if err != nil {
 			return false, err
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if out.OwnError {
+		if out.OwnError || out.Refused {
 			rep.OwnErrors++
 			ownErr = true
 			continue
+		}
+		if err := r.sendSeeded(rep, e, out); err != nil {
+			return false, err
 		}
 		if out.responded() {
 			h.Seed(e.Addr, e.Port)
@@ -610,6 +689,7 @@ func (r *Runner) seedHealth(ctx context.Context, h *Health, state *State, rep *R
 // three, silent) and, as its error, a pacing or shutdown error that ends the
 // piece without a decision.
 func (r *Runner) reaskPool(ctx context.Context, h *Health, state *State, rep *Report, now time.Time) (bool, error) {
+	r.st, r.h = state, h // the probe rule reads them
 	pool := h.Pool()
 	if len(pool) == 0 {
 		h.MarkChecked(now)
@@ -627,14 +707,14 @@ func (r *Runner) reaskPool(ctx context.Context, h *Health, state *State, rep *Re
 			silent++
 			continue
 		}
-		out, err := r.probe(ctx, a, port)
+		out, err := r.probe(ctx, contactHealth, a, port)
 		if err != nil {
 			return false, err
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if out.OwnError {
+		if out.OwnError || out.Refused {
 			rep.OwnErrors++ // an own error is not a silence
 			continue
 		}
@@ -666,6 +746,7 @@ func (r *Runner) reaskPool(ctx context.Context, h *Health, state *State, rep *Re
 // silent; its block is then skipped. It reports whether the whole search must
 // stop and, as its error, a pacing or shutdown error that ends the piece.
 func (r *Runner) healthTick(ctx context.Context, h *Health, state *State, rep *Report, now time.Time) (bool, error) {
+	r.st, r.h = state, h // the probe rule reads them
 	pool := h.Pool()
 	if len(pool) == 0 {
 		h.MarkChecked(now)
@@ -674,6 +755,9 @@ func (r *Runner) healthTick(ctx context.Context, h *Health, state *State, rep *R
 	// The second asks come first, whatever the pool size, so the second silence
 	// falls within the window and a dead server is noticed.
 	for _, a := range pool {
+		if !h.inPool(a) {
+			continue // its block was skipped above
+		}
 		prev, pending := h.silent[a]
 		if !pending || now.Sub(prev) < SilenceMin {
 			continue
@@ -691,6 +775,9 @@ func (r *Runner) healthTick(ctx context.Context, h *Health, state *State, rep *R
 	r.checks++
 	for i := range min(HealthBatch, len(pool)) {
 		a := pool[(start+i)%len(pool)]
+		if !h.inPool(a) {
+			continue // failed above and left the pool: never asked again
+		}
 		if _, pending := h.silent[a]; pending {
 			continue // already asked for its second silence
 		}
@@ -703,14 +790,14 @@ func (r *Runner) healthTick(ctx context.Context, h *Health, state *State, rep *R
 			continue
 		}
 		h.Ask(a, now)
-		out, err := r.probe(ctx, a, port)
+		out, err := r.probe(ctx, contactHealth, a, port)
 		if err != nil {
 			return false, err
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if out.OwnError {
+		if out.OwnError || out.Refused {
 			rep.OwnErrors++ // an own error is not a silence
 			continue
 		}
@@ -738,14 +825,14 @@ func (r *Runner) reask(ctx context.Context, h *Health, rep *Report, a netip.Addr
 		return false, nil
 	}
 	h.Ask(a, now)
-	out, err := r.probe(ctx, a, port)
+	out, err := r.probe(ctx, contactHealth, a, port)
 	if err != nil {
 		return false, err
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if out.OwnError {
+	if out.OwnError || out.Refused {
 		rep.OwnErrors++
 		return false, nil
 	}
@@ -754,24 +841,28 @@ func (r *Runner) reask(ctx context.Context, h *Health, rep *Report, a netip.Addr
 		return false, nil
 	}
 	// The second silence: fail only if every answered port is silent.
-	return r.allSilent(ctx, h, a)
+	return r.allSilent(ctx, h, a, port)
 }
 
-// allSilent reports whether every port that answered for a is silent now. An
-// own error is not a silence: it is not counted against the server.
-func (r *Runner) allSilent(ctx context.Context, h *Health, a netip.Addr) (bool, error) {
+// allSilent reports whether every other port that answered for a is silent
+// now. The port the caller just asked (asked) is not asked again. An own error
+// is not a silence: it is not counted against the server.
+func (r *Runner) allSilent(ctx context.Context, h *Health, a netip.Addr, asked int) (bool, error) {
 	for _, port := range h.AnsweredPorts(a) {
+		if port == asked {
+			continue // silent a moment ago: one contact per port per check
+		}
 		if r.o.SkipPorts[port] {
 			continue // taken out of the order: never asked
 		}
-		out, err := r.probe(ctx, a, port)
+		out, err := r.probe(ctx, contactHealth, a, port)
 		if err != nil {
 			return false, err
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if out.OwnError {
+		if out.OwnError || out.Refused {
 			return false, nil
 		}
 		if out.responded() {
@@ -886,32 +977,139 @@ func (r *Runner) stopPiece(rep *Report, err error) error {
 	}
 }
 
-// probe checks that the contact is allowed, paces, books an open connection,
-// probes and releases it. A pacing error (the window closed, a pause, the
-// order's end, the context ended) is returned so the caller can end the piece
-// and keep its position.
-func (r *Runner) probe(ctx context.Context, addr netip.Addr, port int) (ProbeOutcome, error) {
+// contact names why the search connects: the one contact of a place (the
+// sweep and the trial's sample), the seeding of the health check, the health
+// check of the pool, and the trial's second look.
+type contact int
+
+const (
+	contactSweep contact = iota
+	contactSeed
+	contactHealth
+	contactTrialLook
+)
+
+// errRecontact refuses a contact that the probe rule does not allow. Range
+// search may connect a second time to an address that already answered, only
+// for the health check (at most MaxPool addresses) and for the trial's second
+// look (at most once per SilenceMin); it never retries an address that did not
+// answer. The callers never ask for such a contact; this is the last check.
+var errRecontact = errors.New("search: refused, a second contact the probe rule does not allow")
+
+// mayContact applies the probe rule's exception for range search to one
+// contact before anything is paced or dialled.
+func (r *Runner) mayContact(k contact, a netip.Addr, port int) error {
+	if r.st == nil {
+		return errRecontact
+	}
+	switch k {
+	case contactSweep, contactSeed:
+		// One contact per place in a search: the seeding's contact stands for
+		// the sweep's, and a place is seeded at most once.
+		if _, ok := r.st.Seeded[placeOf(a, port)]; ok {
+			return errRecontact
+		}
+		if k == contactSeed && len(r.st.Seeded) >= MaxPool {
+			return errRecontact
+		}
+	case contactHealth:
+		// Only an address of the pool: it answered in this search, and the
+		// pool holds at most MaxPool.
+		if r.h == nil || !r.h.inPool(a) || len(r.h.pool) > MaxPool {
+			return errRecontact
+		}
+	case contactTrialLook:
+		// Only an address that answered in the trial, at most once per
+		// SilenceMin.
+		if !slices.Contains(r.st.TrialAnswered, a) {
+			return errRecontact
+		}
+		if last, ok := r.st.TrialLooked[a]; ok && r.o.Clock.Now().Sub(last) < SilenceMin {
+			return errRecontact
+		}
+	default:
+		return errRecontact
+	}
+	return nil
+}
+
+// placeOf is the key of one (address, port) place.
+func placeOf(a netip.Addr, port int) netip.AddrPort { return netip.AddrPortFrom(a, uint16(port)) } //nolint:gosec // G115: ports are checked to 1..65535
+
+// probe checks that the contact is allowed by the order and by the probe rule,
+// paces, books an open connection, probes and releases it. A pacing error (the
+// window closed, a pause, the order's end, the context ended) is returned so
+// the caller can end the piece and keep its position. A wired search probes
+// through the guarded probe, which paces only after the local lines passed.
+func (r *Runner) probe(ctx context.Context, k contact, addr netip.Addr, port int) (ProbeOutcome, error) {
 	if err := r.allowed(addr, port); err != nil {
 		return ProbeOutcome{}, err
 	}
-	if r.o.Pacing != nil {
-		if err := r.o.Pacing.Wait(ctx, r.o.Policy, r.totalRate, r.paused, addr); err != nil {
-			return ProbeOutcome{}, err
+	if err := r.mayContact(k, addr, port); err != nil {
+		return ProbeOutcome{}, err
+	}
+	booked := false
+	pace := func(ctx context.Context, a netip.Addr) error {
+		if r.o.Pacing == nil {
+			return nil // only the package's own tests run without a pacer
 		}
-		if err := r.o.Pacing.Acquire(ctx, addr); err != nil {
-			return ProbeOutcome{}, err
+		if err := r.o.Pacing.Wait(ctx, r.o.Policy, r.totalRate, r.paused, a); err != nil {
+			return err
+		}
+		if err := r.o.Pacing.Acquire(ctx, a); err != nil {
+			return err
 		}
 		// The order's end, the window or a pause may have arrived while the
 		// probe waited for a slot: check again and give the slot back.
-		if err := r.allowed(addr, port); err != nil {
+		if err := r.allowed(a, port); err != nil {
+			r.o.Pacing.Release(a)
+			return err
+		}
+		booked = true
+		return nil
+	}
+	defer func() {
+		if booked {
 			r.o.Pacing.Release(addr)
+		}
+	}()
+	if k == contactTrialLook {
+		if r.st.TrialLooked == nil {
+			r.st.TrialLooked = map[netip.Addr]time.Time{}
+		}
+		r.st.TrialLooked[addr] = r.o.Clock.Now()
+	}
+	var out ProbeOutcome
+	if r.o.dialer != nil {
+		res, err := r.o.dialer.Probe(ctx, addr, port, pace)
+		if err != nil {
 			return ProbeOutcome{}, err
 		}
-		out := r.o.Probe(ctx, addr, port)
-		r.o.Pacing.Release(addr)
-		return out, nil
+		out = ProbeOutcome{Outcome: res.Outcome, OwnError: res.OwnError, Refused: res.Refused, Chain: res.Chain, TLS: res.TLS}
+	} else {
+		if err := pace(ctx, addr); err != nil {
+			return ProbeOutcome{}, err
+		}
+		out = r.o.Probe(ctx, addr, port)
 	}
-	return r.o.Probe(ctx, addr, port), nil
+	if k == contactSeed && out.Outcome != "" && !out.OwnError && !out.Refused {
+		if r.st.Seeded == nil {
+			r.st.Seeded = map[netip.AddrPort]string{}
+		}
+		r.st.Seeded[placeOf(addr, port)] = out.Outcome
+	}
+	return out, nil
+}
+
+// sendSeeded sends the result of a seeding contact as the place's one result,
+// when the place is part of this search, and counts it.
+func (r *Runner) sendSeeded(rep *Report, e Endpoint, out ProbeOutcome) error {
+	if !r.addrs[e.Addr] || !slices.Contains(r.ports, e.Port) || out.Outcome == "" {
+		return nil
+	}
+	rep.Attempts++
+	rep.Outcomes[out.Outcome]++
+	return r.o.Emit(observation(e.Addr, e.Port, r.o.Clock.Now(), out))
 }
 
 // Continue lets a stopped search go on without repeating the check that
@@ -934,16 +1132,19 @@ func Continue(state *State) {
 // observation builds the observation of one search attempt. It carries only
 // totals-relevant fields and the served chain, never the secret or the
 // position.
-func observation(addr netip.Addr, port int, at time.Time, outcome string, chain [][]byte) submit.Observation {
+func observation(addr netip.Addr, port int, at time.Time, out ProbeOutcome) submit.Observation {
 	o := submit.Observation{
 		Target:     submit.Target{Kind: submit.KindHostPortSNI, Host: addr.String(), Port: port},
 		Method:     submit.MethodProbe,
 		ObservedAt: at.UTC(),
-		Outcome:    outcome,
+		Outcome:    out.Outcome,
 	}
-	if outcome == submit.OutcomeCertSeen {
-		o.ServedChain = chain
-		o.TLS = &submit.TLSParams{Protocol: "tls", Plugin: "probe"}
+	if out.Outcome == submit.OutcomeCertSeen {
+		o.ServedChain = out.Chain
+		o.TLS = out.TLS
+		if o.TLS == nil {
+			o.TLS = &submit.TLSParams{Protocol: "tls", Plugin: "probe"}
+		}
 	}
 	return o
 }

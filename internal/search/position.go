@@ -115,6 +115,16 @@ type State struct {
 	// Baselines holds, per /24 block, the addresses that gave a certificate
 	// in the block's last good search.
 	Baselines map[netip.Prefix][]netip.Addr `json:"baselines,omitempty"`
+
+	// Seeded holds the places the health check's seeding contacted in this
+	// search, with their outcome (at most MaxPool). That contact is the
+	// place's one contact: the trial and the sweep use its result and never
+	// contact the place again.
+	Seeded map[netip.AddrPort]string `json:"seeded,omitempty"`
+
+	// TrialLooked holds, per address of the trial's second look, when it was
+	// last looked at: at most one look per SilenceMin.
+	TrialLooked map[netip.Addr]time.Time `json:"trial_looked,omitempty"`
 }
 
 // Endpoint is one endpoint found earlier: an address, a port and the names its

@@ -56,7 +56,7 @@ func TestRunFollowsOrder(t *testing.T) {
 	var got []netip.Addr
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		got = append(got, a)
 		return ProbeOutcome{Outcome: submit.OutcomeRefused}
 	}, sink), fixedSecret(), addrs, []int{443})
@@ -80,7 +80,7 @@ func TestRunPortByPort(t *testing.T) {
 	var got []attempt
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, port int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, port int) ProbeOutcome {
 		got = append(got, attempt{port: port, addr: a})
 		return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 	}, sink), fixedSecret(), addrs, []int{443, 636})
@@ -106,7 +106,7 @@ func TestRunOwnErrorsStop(t *testing.T) {
 	addrs := addrsN(64)
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 		return ProbeOutcome{OwnError: true}
 	}, sink), fixedSecret(), addrs, []int{443})
 	state, rep, err := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true})
@@ -131,7 +131,7 @@ func TestRunTrialOwnErrorsStop(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
 	n := 0
-	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 		n++
 		return ProbeOutcome{OwnError: true}
 	}, sink), fixedSecret(), addrs, []int{443})
@@ -153,7 +153,7 @@ func TestRunExpiry(t *testing.T) {
 	addrs := addrsN(8)
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
@@ -185,7 +185,7 @@ func TestRunSkip(t *testing.T) {
 	sink := &obsSink{}
 	skip := addrs[0]
 	var probed []netip.Addr
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
@@ -216,7 +216,7 @@ func TestRunLogTotalsOnly(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	sink := &obsSink{}
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},

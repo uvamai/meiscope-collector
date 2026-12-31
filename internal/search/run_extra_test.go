@@ -40,7 +40,7 @@ func TestTrialWaitsThenRecontacts(t *testing.T) {
 	clk := clock.NewFake(t0())
 	silent := false
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		if a == silentAddr && silent {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 		}
@@ -83,7 +83,7 @@ func TestTrialOneSilentStops(t *testing.T) {
 	clk := clock.NewFake(t0())
 	silent := false
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		if a == silentAddr && silent {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 		}
@@ -119,7 +119,7 @@ func TestTrialManySilentSkipsBlocks(t *testing.T) {
 	clk := clock.NewFake(t0())
 	silent := false
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		if a == silentAddr && silent {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 		}
@@ -153,7 +153,7 @@ func TestTrialManySilentSkipsBlocks(t *testing.T) {
 // and none answering stops the search with the printed text.
 func TestSeedHealthNoneAnswerStops(t *testing.T) {
 	clk := clock.NewFake(t0())
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock: clk,
 		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
@@ -176,7 +176,7 @@ func TestSeedHealthNoneAnswerStops(t *testing.T) {
 // is not a failure.
 func TestSeedHealthFormsPool(t *testing.T) {
 	clk := clock.NewFake(t0())
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock: clk,
 		Probe: func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 			if a == addr("10.20.2.1") {
@@ -206,7 +206,7 @@ func TestSeedHealthFormsPool(t *testing.T) {
 // health check yet.
 func TestSeedHealthNoCandidatesText(t *testing.T) {
 	clk := clock.NewFake(t0())
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock: clk,
 		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 			return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
@@ -228,7 +228,7 @@ func TestSeedHealthNoCandidatesText(t *testing.T) {
 // seconds apart fails and its block is skipped.
 func TestHealthTickFailsSilentAddress(t *testing.T) {
 	clk := clock.NewFake(t0())
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock: clk,
 		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
@@ -259,7 +259,7 @@ func TestHealthTickFailsSilentAddress(t *testing.T) {
 // once; when all of two or three are silent the search stops.
 func TestReaskPoolAfterBreak(t *testing.T) {
 	clk := clock.NewFake(t0())
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock: clk,
 		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
@@ -283,7 +283,7 @@ func TestReaskPoolAfterBreak(t *testing.T) {
 // the pool and are not a failure; two of three silent do not stop the search.
 func TestReaskPoolLeavesSilentAddresses(t *testing.T) {
 	clk := clock.NewFake(t0())
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock: clk,
 		Probe: func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 			if a == addr("10.20.0.1") {
@@ -314,7 +314,7 @@ func TestWindowClosesKeepsPosition(t *testing.T) {
 	clk := clock.NewFake(t0()) // 08:00 UTC; the window opens at 09:00
 	probed := 0
 	sink := &obsSink{}
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1, Windows: []scope.Window{{Start: "09:00", End: "17:00"}}},
@@ -345,7 +345,7 @@ func TestThreeStartsWithoutProgressStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "search.json")
 	st := State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true}
 	for range 3 {
-		r := NewRunner(Options{
+		r := newRunner(Options{
 			Clock:        clk,
 			MaxPerSecond: 10,
 			Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
@@ -378,7 +378,7 @@ func TestFirstConnectionDelayed(t *testing.T) {
 	clk := clock.NewFake(t0())
 	firstAt := time.Time{}
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 		if firstAt.IsZero() {
 			firstAt = clk.Now()
 		}
@@ -398,7 +398,7 @@ func TestSkippedBlockNotProbed(t *testing.T) {
 	clk := clock.NewFake(t0())
 	sink := &obsSink{}
 	var probed []netip.Addr
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		probed = append(probed, a)
 		return ProbeOutcome{Outcome: submit.OutcomeRefused}
 	}, sink), fixedSecret(), addrs, []int{443})
@@ -446,7 +446,7 @@ func TestPauseMidSeedEndsThePieceWithoutADecision(t *testing.T) {
 	clk := clock.NewFake(t0())
 	calls := 0
 	paused := false
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:  clk,
 		Pacing: runner.NewSharedPacer(clk),
 		Paused: func() bool { return paused },

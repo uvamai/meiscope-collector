@@ -51,7 +51,7 @@ func newRig(perSecond int) *rig {
 
 func (g *rig) run(t *testing.T, st State) (State, Report) {
 	t.Helper()
-	s, rep, err := NewRunner(g.o, st.Secret, slices.Clone(st.Addresses), st.Ports).Run(context.Background(), st)
+	s, rep, err := newRunner(g.o, st.Secret, slices.Clone(st.Addresses), st.Ports).Run(context.Background(), st)
 	if err != nil {
 		t.Logf("run error: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestBreakShutdownAndOwnErrors(t *testing.T) {
 	st.HealthLastCheck = t0().Add(-2 * time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	g.o.Probe = func(context.Context, netip.Addr, int) ProbeOutcome { cancel(); return ProbeOutcome{} }
-	s, _, err := NewRunner(g.o, st.Secret, st.Addresses, st.Ports).Run(ctx, st)
+	s, _, err := newRunner(g.o, st.Secret, st.Addresses, st.Ports).Run(ctx, st)
 	if s.Stopped {
 		t.Errorf("shutdown while the pool is asked after a break: stopped until a person continues (err %v)", err)
 	}

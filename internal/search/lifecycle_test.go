@@ -68,7 +68,7 @@ func TestPausedOrCancelledDuringSeedReaskIsNotSilence(t *testing.T) {
 				return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 			}
 		}
-		st, rep, _ := NewRunner(o, fixedSecret(), addrs, []int{443}).Run(ctx, st)
+		st, rep, _ := newRunner(o, fixedSecret(), addrs, []int{443}).Run(ctx, st)
 		cancel()
 		if st.Stopped {
 			t.Errorf("%s: stopped until a person continues, text %q", c, rep.Text)
@@ -84,12 +84,12 @@ func TestOwnErrorsDuringSeedReaskAreNotSilence(t *testing.T) {
 	own := func(context.Context, netip.Addr, int) ProbeOutcome { return ProbeOutcome{OwnError: true} }
 	o := mk(clock.NewFake(t0()), own)
 	o.HealthCandidates = twoCands(addrs)
-	_, rep, _ := NewRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
+	_, rep, _ := newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
 	if rep.Text == noKnownServersText {
 		t.Errorf("seed: own errors reported as %q, own errors counted %d", rep.Text, rep.OwnErrors)
 	}
 	st := State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true, Pool: addrs[:2], PoolPorts: map[netip.Addr][]int{addrs[0]: {443}, addrs[1]: {443}}, HealthLastCheck: t0().Add(-2 * time.Hour)}
-	_, rep, _ = NewRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), st)
+	_, rep, _ = newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), st)
 	if rep.Stopped && rep.OwnErrors == 0 {
 		t.Errorf("re-ask: own errors counted as silent, stopped, text %q, own errors %d", rep.Text, rep.OwnErrors)
 	}
@@ -100,7 +100,7 @@ func TestOwnErrorsDuringSeedReaskAreNotSilence(t *testing.T) {
 func TestTrialStopsWhenHalfAreOwnErrors(t *testing.T) {
 	addrs := addrsN(200)
 	clk := clock.NewFake(t0())
-	r := NewRunner(mk(clk, func(context.Context, netip.Addr, int) ProbeOutcome { return ProbeOutcome{OwnError: true} }), fixedSecret(), addrs, []int{443, 636, 8443, 9443, 5061})
+	r := newRunner(mk(clk, func(context.Context, netip.Addr, int) ProbeOutcome { return ProbeOutcome{OwnError: true} }), fixedSecret(), addrs, []int{443, 636, 8443, 9443, 5061})
 	st, rep, _ := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
 	if !st.Stopped {
 		t.Errorf("trial of %d, own errors %d: not stopped, wait begins %v", r.trialSize(), rep.OwnErrors, !st.TrialWaitUntil.IsZero())
@@ -113,7 +113,7 @@ func TestRecontactOwnErrorsStop(t *testing.T) {
 	addrs := addrsN(200)
 	clk := clock.NewFake(t0())
 	n := 0
-	r := NewRunner(mk(clk, func(context.Context, netip.Addr, int) ProbeOutcome { n++; return ProbeOutcome{OwnError: true} }), fixedSecret(), addrs, []int{443})
+	r := newRunner(mk(clk, func(context.Context, netip.Addr, int) ProbeOutcome { n++; return ProbeOutcome{OwnError: true} }), fixedSecret(), addrs, []int{443})
 	st := State{Secret: fixedSecret(), Addresses: addrs, HealthLastCheck: t0(), TrialAnswered: []netip.Addr{addrs[0], addrs[1]}, TrialAnsweredTotal: 2, TrialWaitUntil: t0().Add(-time.Second), TrialSilent: map[netip.Addr]time.Time{}}
 	for range 100 {
 		st, _, _ = r.Run(context.Background(), st)
@@ -144,7 +144,7 @@ func TestSeedStopsAtOrderEnd(t *testing.T) {
 	for i := range 50 {
 		o.HealthCandidates = append(o.HealthCandidates, Endpoint{Addr: addrs[i], Port: 443})
 	}
-	_, rep, _ := NewRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
+	_, rep, _ := newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
 	if late > 0 {
 		t.Errorf("%d contacts after the order's end, the last %v late; expired=%v text %q", late, last.Sub(end), rep.Expired, rep.Text)
 	}
@@ -164,7 +164,7 @@ func TestHealthCheckSkipsExcludedPort(t *testing.T) {
 	})
 	o.SkipPorts = map[int]bool{443: true}
 	st := State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true, Pool: addrs[:4], PoolPorts: map[netip.Addr][]int{addrs[0]: {443}, addrs[1]: {443}, addrs[2]: {443}, addrs[3]: {443}}, HealthLastCheck: t0().Add(-5 * time.Minute)}
-	_, _, _ = NewRunner(o, fixedSecret(), addrs, []int{443, 636}).Run(context.Background(), st)
+	_, _, _ = newRunner(o, fixedSecret(), addrs, []int{443, 636}).Run(context.Background(), st)
 	if n > 0 {
 		t.Errorf("port 443 was taken out of the order: %d contacts by the health check", n)
 	}
@@ -181,7 +181,7 @@ func TestCrashInTrialIsCounted(t *testing.T) {
 			defer func() { _ = recover() }()
 			o := mk(clock.NewFake(t0()), func(context.Context, netip.Addr, int) ProbeOutcome { n++; panic("crash") })
 			o.Save = func(s State) error { disk = s; return nil }
-			disk, _, _ = NewRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), disk)
+			disk, _, _ = newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), disk)
 		}()
 	}
 	if n > 2 {
