@@ -487,7 +487,12 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 		// place, so a trial longer than one piece goes on where it left off.
 		n := r.trialSize()
 		ownErrs := 0
+		reserved := state.TrialStep // places up to here are on disk as done
 		for i := state.TrialStep; i < n; i++ {
+			if err := ctx.Err(); err != nil {
+				state.TrialStep = i
+				return err
+			}
 			if !r.o.Clock.Now().Before(deadline) || (!r.o.NotAfter.IsZero() && !r.o.Clock.Now().Before(r.o.NotAfter)) {
 				state.TrialStep = i
 				return nil // the trial waits for the next piece
@@ -509,6 +514,17 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 					state.TrialAnswered = append(state.TrialAnswered, a.addr)
 				}
 				continue
+			}
+			if r.o.Save != nil && i >= reserved {
+				// Write ahead, as in the sweep: the trial position on disk moves
+				// past the next places before they are contacted, so a crash
+				// leaves them out and never contacts one a second time.
+				ahead := *state
+				ahead.TrialStep = min(i+ReserveAhead, n)
+				if err := r.o.Save(ahead); err != nil {
+					return err
+				}
+				reserved = ahead.TrialStep
 			}
 			out, perr := r.probe(ctx, contactSweep, a.addr, a.port)
 			if perr != nil {

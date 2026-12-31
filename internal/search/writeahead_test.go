@@ -70,3 +70,53 @@ func stepOf(t *testing.T, addrs []netip.Addr, a netip.Addr) int {
 	t.Fatalf("%v not in the order", a)
 	return -1
 }
+
+// TestCrashInTrialNeverContactsAPlaceTwice (S6, M2): the trial sample is
+// written ahead like the sweep. The process dies after 70 trial contacts (past
+// the first reservation); the next run goes on from what is on disk and no
+// place of the sample is contacted twice.
+func TestCrashInTrialNeverContactsAPlaceTwice(t *testing.T) {
+	addrs := addrsN(2000)
+	ports := []int{443, 8443, 636, 993, 995, 465}
+	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
+	contacts := map[netip.AddrPort]int{}
+	var onDisk State
+	var saved bool
+	ctx, crash := context.WithCancel(context.Background())
+	n := 0
+	o := baseOptions(clk, func(_ context.Context, a netip.Addr, p int) ProbeOutcome {
+		contacts[netip.AddrPortFrom(a, uint16(p))]++ //nolint:gosec // test ports
+		n++
+		if n == 70 {
+			crash()
+		}
+		return ProbeOutcome{Outcome: submit.OutcomeRefused}
+	}, &obsSink{})
+	o.Save = func(st State) error { onDisk, saved = st, true; return nil }
+	r1 := newRunner(o, fixedSecret(), addrs, ports)
+	trial := r1.trialSize()
+	if trial <= ReserveAhead+10 {
+		t.Fatalf("trial of %d places is too small for the test", trial)
+	}
+	start := State{Secret: fixedSecret(), Addresses: addrs}
+	_, _, _ = r1.Run(ctx, start) // the crash: its state is lost
+	if !saved || onDisk.TrialStep < 70 {
+		t.Fatalf("trial position on disk is %d after 70 contacts: not written ahead", onDisk.TrialStep)
+	}
+	after := onDisk
+	after.StartsWithoutProgress = 0
+	_, _, err := newRunner(o, fixedSecret(), addrs, ports).Run(context.Background(), after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for p, c := range contacts {
+		if c > 1 {
+			t.Fatalf("trial place %v contacted %d times", p, c)
+		}
+		total += c
+	}
+	if left := trial - total; left < 1 || left > ReserveAhead {
+		t.Fatalf("%d trial places left out by the crash, want 1..%d", left, ReserveAhead)
+	}
+}

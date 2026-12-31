@@ -91,8 +91,9 @@ running one is kept, otherwise the one with the earliest `not_before`.
 - Results are marked `origin: "search"`. Results the core does not take are
   kept and offered again before anything else of the search, and no new place
   is contacted while any wait; a restart loses results still waiting.
-- The position in `search.json` is written ahead: before a place is contacted
-  the file is already past it (64 places at a time), so after a crash up to 64
-  places are left out and none is contacted twice.
+- The position in `search.json` is written ahead, for the 1 % trial sample
+  and for the search itself: before a place is contacted the file is already
+  past it (64 places at a time), so after a crash up to 64 places are left out
+  and none is contacted twice.
 
 Range search may connect a second time to an address that already answered, only for the health check (at most 50 addresses) and for the trial's second look (at most once per interval). It never retries an address that did not answer.
