@@ -57,7 +57,10 @@ Pause takes effect at once: open connections are cancelled and no new one starts
 An enrolled collector writes the pause to `pause.json` in its state directory
 before `/pause` answers, so the pause holds after a restart. If the file cannot
 be written, probing still stops and `/pause` answers 500; if `pause.json` cannot
-be read at start, the collector starts paused. `/resume` answers 409 while a
+be read at start (also when it is a link, not a plain file, or larger than
+64 KiB), the collector starts paused. A `search.json` that is a link or larger
+than 8 MiB is damaged in the same way: the search stays stopped until a person
+continues it. `/resume` answers 409 while a
 pause set in the portal holds: that pause ends only from the portal. A collector
 that is not enrolled keeps its pause on disk only when `MEISCOPE_STATE_DIR` is
 set.

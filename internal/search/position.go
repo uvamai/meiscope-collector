@@ -164,11 +164,17 @@ var (
 	ErrIntervalNotPassed = errors.New("the next search may not start within a day of the last one")
 )
 
+// MaxPositionFile is the largest search.json read. The biggest order
+// (65 536 addresses, about 17 bytes each in the file) with its trial, pool
+// and seeding lists stays near 1.5 MiB; anything far above that is not a
+// position this collector wrote.
+const MaxPositionFile = 8 << 20
+
 // Load reads the position file at path. A missing file is ErrMissing; a file
 // that cannot be read or parsed is ErrDamaged, and errors never contain any of
 // the content.
 func Load(path string) (State, error) {
-	b, err := fsutil.ReadFile(path)
+	b, err := fsutil.ReadFileCapped(path, MaxPositionFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return State{}, ErrMissing
 	}

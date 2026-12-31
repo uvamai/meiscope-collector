@@ -1,6 +1,7 @@
 package scanstate
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -267,5 +268,38 @@ func TestSearchContinue(t *testing.T) {
 	}
 	if c, _ := g.Apply(submit.ScanState{SearchContinue: 4}); !c || !g.TakeSearchContinue() || g.TakeSearchContinue() {
 		t.Fatal("the next number did not give exactly one continue")
+	}
+}
+
+// TestPauseFileLinkOrHugeIsAStop (C2): pause.json that is a link, or larger
+// than MaxFile, is damaged, so the collector stays paused until a person
+// resumes it.
+func TestPauseFileLinkOrHugeIsAStop(t *testing.T) {
+	for name, prep := range map[string]func(t *testing.T, dir string){
+		"link": func(t *testing.T, dir string) {
+			other := filepath.Join(t.TempDir(), "elsewhere.json")
+			if err := os.WriteFile(other, []byte(`{"version":1}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, filepath.Join(dir, FileName)); err != nil {
+				t.Skipf("no links here: %v", err)
+			}
+		},
+		"huge": func(t *testing.T, dir string) {
+			// Valid JSON, only too long: the size alone must refuse it.
+			body := append([]byte(`{"version":1}`), bytes.Repeat([]byte(" "), MaxFile)...)
+			if err := os.WriteFile(filepath.Join(dir, FileName), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			prep(t, dir)
+			g := Open(dir, nil, nil)
+			if !g.Damaged() || !g.Paused() {
+				t.Fatalf("damaged %v paused %v, want both", g.Damaged(), g.Paused())
+			}
+		})
 	}
 }

@@ -35,6 +35,11 @@ import (
 // FileName is the name of the stop file in the state directory.
 const FileName = "pause.json"
 
+// MaxFile is the largest pause.json read; the file this collector writes is
+// a few hundred bytes. A larger file, a link or anything but a plain file is
+// damaged: a local stop until a person resumes.
+const MaxFile = 64 << 10
+
 // MaxStep is how far above the stored number a new number may be.
 const MaxStep = 1000
 
@@ -124,7 +129,7 @@ func Open(dir string, now func() time.Time, onChange func(paused bool)) *Gate {
 		g.now = time.Now
 	}
 	if g.path != "" {
-		b, err := fsutil.ReadFile(g.path)
+		b, err := fsutil.ReadFileCapped(g.path, MaxFile)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 		case err != nil:
