@@ -104,7 +104,7 @@ tasks:
     desc: "Rate and open-connection limits: per /24, 10/s total, 16 open, 2 per address, searches and normal scans together"
     cmds:
       - go test -count=1 -run '^TestPolicy' -v ./internal/runner/
-      - go test -count=1 -run '^(TestSharedPacer|TestTotalPerSecond|TestTotalGateKeepsNetworkSpacing|TestPerHostCap|TestGlobalOpenCap|TestOpenConnectionsNeverExceedWorkers|TestBackoffDoesNotLeakIntoSearch)' ./internal/runner/
+      - go test -count=1 -run '^(TestSharedPacer|TestTotalPerSecond|TestTotalGateKeepsNetworkSpacing|TestTotalGateSmallerSpacing|TestPerHostCap|TestGlobalOpenCap|TestOpenConnectionsNeverExceedWorkers|TestBackoffDoesNotLeakIntoSearch)' ./internal/runner/
       - go test -count=1 -run '^(TestOneDeviceTwoPorts|TestWiredSearch)' ./internal/search/
 
   lint:

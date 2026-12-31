@@ -197,12 +197,16 @@ func (p *pacer) reserveBoth(a netip.Addr) (time.Duration, booking, booking) {
 }
 
 // bookTotal books the earliest start at or after want that keeps every two
-// starts of the collector at least the larger of their spacings apart, and
-// returns it. Starts are booked at the moment they will happen, not in the
-// order they were asked for: a start that its network delays keeps its place
-// in time, so a start booked later for another network can neither fall at
-// the same moment nor be held up behind it. Starts older than the largest
-// spacing (1 s at 1 per second) can no longer matter and are dropped.
+// starts of the collector at least the smaller of their spacings apart, and
+// returns it. The smaller one: a search start keeps its own (larger) spacing
+// from other search starts, while an ordinary scan start only needs the
+// collector-wide 1/10 s from it, so a slow search never holds ordinary scans
+// back, and every two starts are still at least 1/10 s apart. Starts are
+// booked at the moment they will happen, not in the order they were asked
+// for: a start that its network delays keeps its place in time, so a start
+// booked later for another network can neither fall at the same moment nor be
+// held up behind it. Starts older than the largest spacing (1 s at 1 per
+// second) can no longer matter and are dropped.
 func (s *SharedPacer) bookTotal(now, want time.Time, gap time.Duration) time.Time {
 	keep := s.starts[:0]
 	for _, b := range s.starts {
@@ -212,22 +216,22 @@ func (s *SharedPacer) bookTotal(now, want time.Time, gap time.Duration) time.Tim
 	}
 	s.starts = keep
 	at := want
-	// The slots are in time order and consistent with each other, so one pass
-	// that only moves at forward finds the earliest free start.
-	i := 0
-	for ; i < len(s.starts); i++ {
-		b := s.starts[i]
-		g := max(gap, b.gap)
-		if b.at.Add(g).Compare(at) <= 0 {
-			continue // far enough before
+	// With different spacings one pass is not enough (moving past a near
+	// slot can land inside a farther slot's larger spacing), so repeat until
+	// a pass moves nothing. at only moves forward, so this ends.
+	for moved := true; moved; {
+		moved = false
+		for _, b := range s.starts {
+			g := min(gap, b.gap)
+			if b.at.Add(g).Compare(at) <= 0 || at.Add(g).Compare(b.at) <= 0 {
+				continue // far enough before or after
+			}
+			at = b.at.Add(g)
+			moved = true
 		}
-		if at.Add(g).Compare(b.at) <= 0 {
-			break // far enough after, and so is every later slot
-		}
-		at = b.at.Add(g)
 	}
 	// Insert in time order.
-	j := i
+	j := 0
 	for j < len(s.starts) && s.starts[j].at.Compare(at) <= 0 {
 		j++
 	}
