@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +39,9 @@ type searchState struct {
 	// and no new piece starts while any wait, so a failed send never leads
 	// to a second contact (each place is contacted once).
 	pending []submit.Observation
+	// ownAddrs lists the collector's own addresses, never contacted by a
+	// search; nil means ownAddresses with the process environment. Tests set it.
+	ownAddrs func() ([]netip.Addr, error)
 	// piece runs one piece; nil means the guarded runner's Run. Tests set it.
 	piece func(ctx context.Context, r *search.Runner, st search.State, emit func(submit.Observation) error) (search.State, search.Report, error)
 }
@@ -185,6 +192,19 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 	// holds (a new deny entry, a narrowed range, a dropped port, or anything a
 	// damaged file named) is taken out before any contact.
 	skipAddrs, skipPorts := notInOrder(st, addrs, ports)
+	// The collector never searches itself: its own addresses are taken out.
+	own := s.search.ownAddrs
+	if own == nil {
+		own = func() ([]netip.Addr, error) { return ownAddresses(os.Getenv) }
+	}
+	mine, err := own()
+	if err != nil {
+		s.log.ErrorContext(ctx, "search piece not started: the collector's own addresses cannot be read", "scope", sc.ID, "error", err)
+		return
+	}
+	for _, a := range mine {
+		skipAddrs[a] = true
+	}
 	d := s.run.SearchDialer(time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second)
 	var mu sync.Mutex
 	var obs []submit.Observation
@@ -273,4 +293,37 @@ func notInOrder(st search.State, addrs []netip.Addr, ports []int) (map[netip.Add
 		}
 	}
 	return skipAddrs, skipPorts
+}
+
+// envOwnAddresses lists further addresses of this collector (comma
+// separated), for addresses its interfaces do not show, such as one behind
+// NAT. A search never contacts them.
+const envOwnAddresses = "MEISCOPE_OWN_ADDRESSES"
+
+// ownAddresses returns the collector's interface addresses and those listed
+// in MEISCOPE_OWN_ADDRESSES. An entry that is not an address is an error, so
+// no piece starts rather than one that might contact the collector itself.
+func ownAddresses(getenv func(string) string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	ifs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("interface addresses: %w", err)
+	}
+	for _, ia := range ifs {
+		if p, perr := netip.ParsePrefix(ia.String()); perr == nil {
+			out = append(out, p.Addr().Unmap())
+		}
+	}
+	for _, f := range strings.Split(getenv(envOwnAddresses), ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		a, perr := netip.ParseAddr(f)
+		if perr != nil {
+			return nil, fmt.Errorf("%s: %q is not an address", envOwnAddresses, f)
+		}
+		out = append(out, a.Unmap())
+	}
+	return out, nil
 }

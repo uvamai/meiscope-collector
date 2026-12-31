@@ -331,3 +331,52 @@ func TestNarrowedOrderSkipsExcluded(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchNeverContactsOwnAddress (S3): an address of the collector itself
+// inside the order is taken out of the search; an unreadable
+// MEISCOPE_OWN_ADDRESSES starts no piece.
+func TestSearchNeverContactsOwnAddress(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	mine := netip.MustParseAddr("10.20.0.2")
+	ss.search.ownAddrs = func() ([]netip.Addr, error) {
+		return ownAddresses(func(k string) string {
+			if k == envOwnAddresses {
+				return " 10.20.0.2 "
+			}
+			return ""
+		})
+	}
+	var contactable map[netip.Addr]bool
+	pieces := 0
+	ss.search.piece = func(_ context.Context, r *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+		pieces++
+		contactable = map[netip.Addr]bool{}
+		for _, a := range st.Addresses {
+			contactable[a] = r.Contactable(a, 443)
+		}
+		return st, search.Report{}, nil
+	}
+	ctx := context.Background()
+	o := searchOrder(time.Now(), "search", time.Minute)
+	ss.runSearch(ctx, &o, time.Now())
+	if len(contactable) != 4 || contactable[mine] {
+		t.Fatalf("contactable %v: the collector's own address %v must be taken out", contactable, mine)
+	}
+	for a, ok := range contactable {
+		if a != mine && !ok {
+			t.Fatalf("%v not contactable, want only %v taken out", a, mine)
+		}
+	}
+	ss.search.ownAddrs = func() ([]netip.Addr, error) {
+		return ownAddresses(func(k string) string {
+			if k == envOwnAddresses {
+				return "10.20.0.2,not-an-address"
+			}
+			return ""
+		})
+	}
+	ss.runSearch(ctx, &o, time.Now())
+	if pieces != 1 {
+		t.Fatalf("%d pieces ran; an unreadable %s must start none", pieces, envOwnAddresses)
+	}
+}
