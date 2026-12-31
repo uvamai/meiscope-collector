@@ -22,7 +22,7 @@ The core signs each scope with Ed25519. The collector refuses a scope in any of 
 - it lacks an authorisation record;
 - it is older than, or conflicts with, a version already accepted;
 - it carries `cidrs`, `hosts` or `ports`, which are reserved and not supported in v1;
-- it asks for a search of address ranges (a `search` with `ranges` and `ports`): the ranges, sizes and ports are checked, and the order is still refused, because no search runs in this version;
+- it asks for a search of address ranges (a `search` with `ranges` and `ports`) and a range, size, port or policy limit is broken (see [Range search](#range-search));
 - any entry of its deny list is not an IP address, a CIDR, a DNS name or a DNS suffix (`.example.com` or `example.com`; both also deny subdomains). Wildcards (`*.example.com`), ranges, bracketed IPv6, ports, URLs and empty entries refuse the whole scope, so an exclusion is never silently ignored.
 
 The policy in a scope sets:
@@ -54,6 +54,14 @@ curl -X POST http://127.0.0.1:8090/resume
 
 Pause takes effect at once: open connections are cancelled and no new one starts until resume.
 
+An enrolled collector writes the pause to `pause.json` in its state directory
+before `/pause` answers, so the pause holds after a restart. If the file cannot
+be written, probing still stops and `/pause` answers 500; if `pause.json` cannot
+be read at start, the collector starts paused. `/resume` answers 409 while a
+pause set in the portal holds: that pause ends only from the portal. A collector
+that is not enrolled keeps its pause on disk only when `MEISCOPE_STATE_DIR` is
+set.
+
 `/pause` and `/resume` accept only loopback callers, whatever address the
 listener binds: the caller's address and the `Host` header must both be
 `localhost`, `127.0.0.1` or `[::1]`, and a browser's cross-site `Origin` is
@@ -64,3 +72,23 @@ from a helper container in the collector's network namespace:
 docker run --rm --network container:meiscope-collector \
   curlimages/curl@sha256:<digest> -s -X POST http://127.0.0.1:8090/pause
 ```
+
+## Range search
+
+A search order (`search` with `ranges` and `ports`) is run only by an enrolled
+collector with a state directory, one search at a time; when two are sent, the
+running one is kept, otherwise the one with the earliest `not_before`.
+
+- Each piece of the search starts only after a fresh answer from the core's
+  scan state (`GET /collector/v1/scan-state`). A missing, unreadable or 503
+  answer means no piece starts, and a running piece stops when the answers stop.
+  Ordinary scans are not held up by this.
+- Every connection goes through the same probe as ordinary scans: the local
+  deny list, the local list of allowed internal networks and the address kinds
+  that are never contacted are checked after the name is resolved and again at
+  connect time, and the collector-wide rate limits are shared with ordinary
+  scans.
+- Results are marked `origin: "search"` and sent before the position in
+  `search.json` moves past them.
+
+Range search may connect a second time to an address that already answered, only for the health check (at most 50 addresses) and for the trial's second look (at most once per interval). It never retries an address that did not answer.

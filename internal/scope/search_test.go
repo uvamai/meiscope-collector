@@ -29,8 +29,8 @@ func validSearchScope() Scope {
 
 func TestSearchRefusedAfterChecksPass(t *testing.T) {
 	pub, priv := keys(t)
-	if _, err := Verify(sign(t, priv, validSearchScope()), pub, now); !errors.Is(err, ErrSearchNotSupported) {
-		t.Fatalf("a valid search order: got %v, want ErrSearchNotSupported", err)
+	if _, err := Verify(sign(t, priv, validSearchScope()), pub, now); err != nil {
+		t.Fatalf("a valid search order: got %v, want it accepted", err)
 	}
 }
 
@@ -187,7 +187,7 @@ func TestSearchLimitsPinned(t *testing.T) {
 // at 0) become 5 s and 1 %, pinned as numbers.
 func TestSearchDefaultsPinned(t *testing.T) {
 	sc := validSearchScope()
-	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+	if err := sc.validate(); err != nil {
 		t.Fatalf("a search with omitted timeout and canary: %v", err)
 	}
 	if sc.Policy.ConnectTimeoutSeconds != 5 {
@@ -208,7 +208,7 @@ func TestSearchLowersFixedLimits(t *testing.T) {
 	sc.Policy.Burst = 10
 	sc.Policy.ConnectTimeoutSeconds = 15
 	sc.Policy.CanaryPercent = 100
-	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+	if err := sc.validate(); err != nil {
 		t.Fatalf("a search at the scan limits: %v", err)
 	}
 	if sc.Policy.RatePer24 != 1 || sc.Policy.Burst != 1 || sc.Policy.ConnectTimeoutSeconds != 5 || sc.Policy.CanaryPercent != 1 {
@@ -221,7 +221,7 @@ func TestSearchLowersFixedLimits(t *testing.T) {
 	sc.Policy.Burst = 1
 	sc.Policy.ConnectTimeoutSeconds = 3
 	sc.Policy.CanaryPercent = 0.5
-	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+	if err := sc.validate(); err != nil {
 		t.Fatalf("a search below the fixed limits: %v", err)
 	}
 	if sc.Policy.RatePer24 != 0.5 || sc.Policy.Burst != 1 || sc.Policy.ConnectTimeoutSeconds != 3 || sc.Policy.CanaryPercent != 0.5 {
@@ -538,7 +538,7 @@ func TestSearchHashingOffInShippedCode(t *testing.T) {
 	}
 	sc := validSearchScope()
 	sc.Search.Ranges = []string{"10.20.0.0/29"}
-	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+	if err := sc.validate(); err != nil {
 		t.Fatalf("a /29 refused with hashing off: %v", err)
 	}
 }
@@ -604,12 +604,12 @@ func TestSearchDecodeHidesNamesByIPKey(t *testing.T) {
 func TestSearchIntervalBoundary(t *testing.T) {
 	sc := validSearchScope()
 	sc.RescanIntervalSeconds = MinSearchInterval
-	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+	if err := sc.validate(); err != nil {
 		t.Fatalf("interval exactly %d: %v", MinSearchInterval, err)
 	}
 	sc = validSearchScope()
 	sc.Policy.Windows = []Window{{Start: "09:00", End: "17:00"}}
-	if err := sc.validate(); !errors.Is(err, ErrSearchNotSupported) {
+	if err := sc.validate(); err != nil {
 		t.Fatalf("a valid window: %v", err)
 	}
 }

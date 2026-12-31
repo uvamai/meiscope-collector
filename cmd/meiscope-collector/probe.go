@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
@@ -131,8 +132,10 @@ type probeSchedule struct {
 	// when set (an enrolled collector), asks the core for the portal stop.
 	gate      *scanstate.Gate
 	scanState scanStateFunc
-	// scanStateFailing is touched by scanStateLoop only.
-	scanStateFailing bool
+	// scanStateFailing is set while the core gives no scan state.
+	scanStateFailing atomic.Bool
+	// search is the range search's state between pieces (under mu).
+	search searchState
 
 	mu       sync.Mutex
 	next     map[string]time.Time // scope ID -> next run
@@ -184,7 +187,11 @@ func (s *probeSchedule) tick(ctx context.Context) {
 		live[sc.ID] = sc
 	}
 	s.prune(ctx, live, now)
+	runnable := make([]*scope.Scope, 0, len(live))
 	for _, sc := range live {
+		runnable = append(runnable, sc)
+	}
+	for _, sc := range s.pickSearches(ctx, runnable) {
 		if s.run.Paused() {
 			break
 		}
@@ -196,6 +203,10 @@ func (s *probeSchedule) tick(ctx context.Context) {
 		go func() {
 			defer s.wg.Done()
 			defer s.done(sc.ID, sc.Version)
+			if sc.Search != nil {
+				s.runSearch(runCtx, sc, now)
+				return
+			}
 			s.runScope(runCtx, sc, now)
 		}()
 	}

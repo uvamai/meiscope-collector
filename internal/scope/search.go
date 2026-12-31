@@ -2,7 +2,6 @@ package scope
 
 import (
 	"encoding/binary"
-	"errors"
 	"net/netip"
 	"slices"
 
@@ -16,8 +15,8 @@ import (
 
 // Search is the address-range form of a scope: private IPv4 ranges and a port
 // list, in place of the explicit target list. A scope carries either Targets
-// or a Search, never both. Every search order is checked here and then refused:
-// no search runs yet.
+// or a Search, never both. Every search order is checked here; one violation
+// refuses the whole order.
 type Search struct {
 	// Ranges are the private IPv4 blocks to search, each /16 to /32.
 	Ranges []string `json:"ranges"`
@@ -40,10 +39,6 @@ const (
 	MinSearchPerSecond      = 1
 	MaxSearchPerSecond      = 10
 )
-
-// ErrSearchNotSupported is returned for a search order whose checks all pass:
-// the order is checked and then refused, until a search can run.
-var ErrSearchNotSupported = errors.New("search orders are not supported in this version")
 
 // privateSearchPrefixes are the IPv4 ranges a search may cover.
 var privateSearchPrefixes = []netip.Prefix{
@@ -89,8 +84,7 @@ var hashing = false
 // after exclusions when host-name hashing is on (a /28 has 16).
 const minHashedRemainderPerBlock = 14
 
-// validateSearch checks a search order and, if every check passes, refuses it
-// with ErrSearchNotSupported. One violation refuses the whole order; a scope
+// validateSearch checks a search order. One violation refuses the whole order; a scope
 // that carries a search and explicit targets, or a reserved name, is refused
 // before this runs.
 func validateSearch(sc *Scope) error {
@@ -132,7 +126,41 @@ func validateSearch(sc *Scope) error {
 	if checkHashedRemainder(prefixes, exclusions, hashing) {
 		return bad("a block would keep fewer than %d addresses to hash; leave it out, or search more of it", minHashedRemainderPerBlock)
 	}
-	return ErrSearchNotSupported
+	return nil
+}
+
+// SearchPlan returns the ranges, the exclusions (the order's deny entries) and
+// the ports of a verified search order.
+func (sc *Scope) SearchPlan() (ranges, exclusions []netip.Prefix, ports []int, err error) {
+	if sc.Search == nil {
+		return nil, nil, nil, bad("not a search order")
+	}
+	ranges, _, err = searchRanges(sc.Search.Ranges)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	exclusions, err = sc.searchExclusions()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return ranges, exclusions, slices.Clone(sc.Search.Ports), nil
+}
+
+// KeepSearch picks the one search order a collector runs when more than one is
+// live (MaxSearchesPerCollector): the one it already searches for (running is
+// its id), else the one with the earliest not_before, and at the same time the
+// id that sorts first.
+func KeepSearch(running string, searches []*Scope) *Scope {
+	var keep *Scope
+	for _, sc := range searches {
+		if sc.ID == running && running != "" {
+			return sc
+		}
+		if keep == nil || sc.NotBefore.Before(keep.NotBefore) || (sc.NotBefore.Equal(keep.NotBefore) && sc.ID < keep.ID) {
+			keep = sc
+		}
+	}
+	return keep
 }
 
 // The limits a search is held to, whatever a scope asks for. A search is

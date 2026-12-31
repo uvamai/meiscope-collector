@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // collectorCases is the shared case file beside the contract: the same cases
@@ -72,8 +73,8 @@ func TestCollectorCasesSearchLimits(t *testing.T) {
 			}
 			err := sc.validate()
 			if c.Valid {
-				if !errors.Is(err, ErrSearchNotSupported) {
-					t.Fatalf("valid case: got %v, want ErrSearchNotSupported", err)
+				if err != nil {
+					t.Fatalf("valid case: got %v, want it accepted", err)
 				}
 				return
 			}
@@ -92,8 +93,16 @@ func TestCollectorCasesTwoSearchesPresent(t *testing.T) {
 		t.Fatalf("two_searches: got %d cases, want 5", len(cases.TwoSearches))
 	}
 	for _, c := range cases.TwoSearches {
-		if c.Keep == "" {
-			t.Errorf("%s: no keep", c.Name)
+		var scopes []*Scope
+		for _, sc := range c.Scopes {
+			nb, err := time.Parse(time.RFC3339, sc.NotBefore)
+			if err != nil {
+				t.Fatalf("%s: %v", c.Name, err)
+			}
+			scopes = append(scopes, &Scope{ID: sc.ID, NotBefore: nb})
+		}
+		if got := KeepSearch(c.Running, scopes); got == nil || got.ID != c.Keep {
+			t.Errorf("%s: kept %v, want %s", c.Name, got, c.Keep)
 		}
 	}
 }

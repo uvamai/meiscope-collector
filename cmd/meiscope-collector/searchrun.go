@@ -1,0 +1,198 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/uvamai/meiscope-collector/internal/scope"
+	"github.com/uvamai/meiscope-collector/internal/search"
+	"github.com/uvamai/meiscope-collector/internal/submit"
+)
+
+// searchFile is the search's position file in the state directory.
+const searchFile = "search.json"
+
+// searchGap is how long the schedule waits between two pieces of a search, so
+// that ordinary scans that are due run first, and how soon it looks again when
+// a piece could not start.
+const searchGap = time.Minute
+
+// searchState is what the schedule remembers about the search between pieces.
+type searchState struct {
+	path    string // <state>/search.json; empty: no search runs
+	order   string // the order the position file belongs to
+	last    search.Report
+	lastAt  time.Time
+	stopped bool // the search stopped itself until a person continues it
+	told    map[string]bool
+}
+
+// keepSearch lets the schedule run search orders, with the position in dir.
+// Only an enrolled collector runs searches: it alone has a scan state.
+func (s *probeSchedule) keepSearch(dir string) {
+	s.search.path = filepath.Join(dir, searchFile)
+	if st, err := search.Load(s.search.path); err == nil {
+		s.search.order = st.OrderID
+		s.search.stopped = st.Stopped
+	}
+}
+
+// pickSearches removes from runnable every search order but the one the
+// collector runs (one search per collector), and every search order when this
+// collector cannot run searches. Each refusal is logged once per order.
+func (s *probeSchedule) pickSearches(ctx context.Context, runnable []*scope.Scope) []*scope.Scope {
+	var searches []*scope.Scope
+	out := runnable[:0:0]
+	for _, sc := range runnable {
+		if sc.Search != nil {
+			searches = append(searches, sc)
+		} else {
+			out = append(out, sc)
+		}
+	}
+	if len(searches) == 0 {
+		return out
+	}
+	s.mu.Lock()
+	running := s.search.order
+	can := s.search.path != "" && s.scanState != nil
+	s.mu.Unlock()
+	keep := scope.KeepSearch(running, searches)
+	for _, sc := range searches {
+		switch {
+		case !can:
+			s.tellOnce(ctx, sc, "search order not run: only an enrolled collector with a state directory runs searches")
+		case sc != keep:
+			s.tellOnce(ctx, sc, "search order not run: one search runs per collector")
+		default:
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
+func (s *probeSchedule) tellOnce(ctx context.Context, sc *scope.Scope, msg string) {
+	s.mu.Lock()
+	if s.search.told == nil {
+		s.search.told = map[string]bool{}
+	}
+	key := sc.ID + "\x00" + msg
+	first := !s.search.told[key]
+	s.search.told[key] = true
+	s.mu.Unlock()
+	if first {
+		s.log.WarnContext(ctx, "search order held", "reason", msg, "scope", sc.ID, "version", sc.Version)
+	}
+}
+
+// runSearch runs one piece of the search order sc. A piece starts only with a
+// fresh valid scan-state answer of its own and goes on only while the answers
+// keep coming (S7). The results go to the core first; the position is saved
+// after them.
+func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started time.Time) {
+	next := started.Add(searchGap)
+	defer func() {
+		s.mu.Lock()
+		if ctx.Err() == nil {
+			s.next[sc.ID] = next
+		}
+		s.mu.Unlock()
+	}()
+	s.askScanState(ctx)
+	if !s.gate.MaySearch(searchFresh) {
+		s.tellOnce(ctx, sc, "search piece not started: no current scan state from the core")
+		return
+	}
+	ranges, exclusions, ports, err := sc.SearchPlan()
+	if err != nil {
+		s.log.ErrorContext(ctx, "search order not run", "scope", sc.ID, "error", err)
+		next = started.Add(time.Duration(sc.RescanIntervalSeconds) * time.Second)
+		return
+	}
+	addrs := search.Addresses(ranges, exclusions)
+	loaded, loadErr := search.Load(s.search.path)
+	if loadErr != nil && !errors.Is(loadErr, search.ErrMissing) {
+		s.log.ErrorContext(ctx, "the search position cannot be read; the search stays stopped until a person continues it", "error", loadErr)
+	}
+	st, err := search.Start(loaded, loadErr, ranges, ports, addrs, s.clk.Now(), sc.ID)
+	switch {
+	case errors.Is(err, search.ErrIntervalNotPassed):
+		next = loaded.LastStart.Add(search.MinInterval)
+		return
+	case err != nil:
+		s.log.WarnContext(ctx, "search order not run", "scope", sc.ID, "error", err)
+		return
+	}
+	if s.gate.TakeSearchContinue() && st.Stopped {
+		search.Continue(&st)
+		s.log.InfoContext(ctx, "search continued from the portal", "scope", sc.ID)
+	}
+	if st.Stopped {
+		s.mu.Lock()
+		s.search.stopped = true
+		s.mu.Unlock()
+		if errors.Is(loadErr, search.ErrDamaged) {
+			if err := st.Save(s.search.path); err != nil {
+				s.log.ErrorContext(ctx, "the search position could not be saved", "error", err)
+			}
+		}
+		s.tellOnce(ctx, sc, "search stopped until a person continues it in the portal")
+		return
+	}
+	d := s.run.SearchDialer(time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second)
+	var mu sync.Mutex
+	var obs []submit.Observation
+	r, err := search.NewGuarded(search.Options{
+		Clock:        s.clk,
+		Pacing:       d.Pacer(),
+		Policy:       sc.Policy,
+		MaxPerSecond: sc.Search.MaxPerSecond,
+		Emit: func(o submit.Observation) error {
+			mu.Lock()
+			defer mu.Unlock()
+			obs = append(obs, o)
+			return nil
+		},
+		Logger:   s.log,
+		NotAfter: sc.NotAfter,
+		Save:     func(st search.State) error { return st.Save(s.search.path) },
+		Paused:   func() bool { return !s.gate.MaySearch(searchFresh) },
+	}, d, st.Secret, st.Addresses, st.Ports)
+	if err != nil {
+		s.log.ErrorContext(ctx, "search not run", "error", err)
+		return
+	}
+	st, rep, err := r.Run(ctx, st)
+	if err != nil && ctx.Err() == nil {
+		s.log.ErrorContext(ctx, "search piece ended", "scope", sc.ID, "error", err)
+	}
+	// The results first: a place is never contacted again, so what this
+	// piece found is sent before the position moves past it.
+	mu.Lock()
+	found := obs
+	mu.Unlock()
+	if len(found) > 0 && !s.isStopped() {
+		subCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		if serr := s.submit(subCtx, found); serr != nil {
+			s.log.ErrorContext(ctx, "search results not submitted", "scope", sc.ID, "count", len(found), "error", serr)
+		}
+		cancel()
+	}
+	if serr := st.Save(s.search.path); serr != nil {
+		s.log.ErrorContext(ctx, "the search position could not be saved", "error", serr)
+	}
+	s.mu.Lock()
+	s.search.order, s.search.last, s.search.lastAt, s.search.stopped = st.OrderID, rep, s.clk.Now(), st.Stopped
+	s.mu.Unlock()
+	if rep.Text != "" {
+		s.log.WarnContext(ctx, "search piece note", "note", rep.Text, "scope", sc.ID)
+	}
+	if st.Secret == [32]byte{} {
+		// Finished: the next search may start a day after this one started,
+		// or after the order's own interval if that is longer.
+		next = st.LastStart.Add(max(search.MinInterval, time.Duration(sc.RescanIntervalSeconds)*time.Second))
+	}
+}

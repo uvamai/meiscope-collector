@@ -52,6 +52,9 @@ func openGate(dir string, r *runner.Runner, clk clock.Clock, log *slog.Logger) *
 // answering and not answering is logged, so a core that does not keep a scan
 // state (503 not_in_use) does not fill the log.
 func (s *probeSchedule) askScanState(ctx context.Context) {
+	if s.scanState == nil {
+		return // not enrolled: no answer, so no search
+	}
 	known, searchKnown := s.gate.Known()
 	actx, cancel := context.WithTimeout(ctx, scanStateTimeout)
 	st, err := s.scanState(actx, known, searchKnown)
@@ -61,14 +64,12 @@ func (s *probeSchedule) askScanState(ctx context.Context) {
 	}
 	if err != nil {
 		s.gate.NoAnswer()
-		if !s.scanStateFailing {
-			s.scanStateFailing = true
+		if !s.scanStateFailing.Swap(true) {
 			s.log.WarnContext(ctx, "the core gave no scan state; ordinary scans keep the last state, no search runs", "error", err)
 		}
 		return
 	}
-	if s.scanStateFailing {
-		s.scanStateFailing = false
+	if s.scanStateFailing.Swap(false) {
 		s.log.InfoContext(ctx, "the core gives a scan state again")
 	}
 	wasPortal := s.gate.PortalPaused()

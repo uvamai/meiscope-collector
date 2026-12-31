@@ -34,6 +34,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/runner"
 	"github.com/uvamai/meiscope-collector/internal/scanstate"
 	"github.com/uvamai/meiscope-collector/internal/scope"
+	"github.com/uvamai/meiscope-collector/internal/search"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/vault"
@@ -284,7 +285,6 @@ var knownErrors = []struct {
 	{err: scope.ErrInvalid},
 	{err: scope.ErrUnknownKey},
 	{err: scope.ErrReplayed},
-	{err: scope.ErrSearchNotSupported},
 	{statedir.ErrRefused, "a file or directory of the collector has an owner, rights or a form that are not accepted"},
 	{statedir.ErrTooLarge, "a file of the collector is too large"},
 	{statedir.ErrHandOver, "a file cannot be handed to the owner of its directory"},
@@ -296,6 +296,12 @@ var knownErrors = []struct {
 	{err: submit.ErrScanStateInvalid},
 	{err: scanstate.ErrNotSaved},
 	{err: runner.ErrNoSearchDialer},
+	{err: search.ErrDamaged},
+	{err: search.ErrIntervalNotPassed},
+	{err: search.ErrMissing},
+	{err: search.ErrSearchRunning},
+	{err: search.ErrStoppedUntilContinued},
+	{err: search.ErrUnguarded},
 	{err: vault.ErrNoReader},
 	{err: vault.ErrSetup},
 	{err: vault.ErrNoAccess},
