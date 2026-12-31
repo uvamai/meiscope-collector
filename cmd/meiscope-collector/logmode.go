@@ -261,6 +261,8 @@ var knownErrors = []struct {
 	{fsutil.ErrDamaged, "a file is damaged"},
 	{err: fsutil.ErrNotFlushed},
 	{err: fsutil.ErrNotSynced},
+	{fsutil.ErrTooLarge, "a state file is larger than allowed"},
+	{fsutil.ErrNotRegular, "a state file is a link or not a plain file"},
 	{err: identity.ErrMark},
 	{err: identity.ErrOtherMark},
 	{err: identity.ErrRenewalDamaged},

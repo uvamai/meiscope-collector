@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/netip"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -11,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
