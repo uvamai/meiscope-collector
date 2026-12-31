@@ -668,8 +668,8 @@ func (r *Runner) seedHealth(ctx context.Context, h *Health, state *State, rep *R
 	ownErr := false
 	devices := map[netip.Addr]bool{}
 	for _, e := range cands {
-		if r.excluded(e.Addr, e.Port) {
-			continue // taken out of the order: never contacted
+		if !r.Contactable(e.Addr, e.Port) {
+			continue // not in the current order, or taken out: never contacted
 		}
 		devices[e.Addr] = true
 		out, err := r.probe(ctx, contactSeed, e.Addr, e.Port)
@@ -963,11 +963,22 @@ func (r *Runner) excluded(a netip.Addr, port int) bool {
 	return r.o.SkipAddrs[a] || r.o.SkipPorts[port]
 }
 
+// inOrder reports whether addr:port is one of the search's own places.
+func (r *Runner) inOrder(a netip.Addr, port int) bool {
+	return r.addrs[a] && slices.Contains(r.ports, port)
+}
+
+// Contactable reports whether the runner may contact addr:port at all: it is
+// one of the search's places and not taken out of the order.
+func (r *Runner) Contactable(addr netip.Addr, port int) bool {
+	return r.inOrder(addr, port) && !r.excluded(addr, port)
+}
+
 // allowed returns the error that forbids contacting addr:port now, or nil when
 // the contact is allowed. A taken-out address or port, an ended order, a closed
 // window and a pause all forbid it.
 func (r *Runner) allowed(addr netip.Addr, port int) error {
-	if r.o.SkipAddrs[addr] || r.o.SkipPorts[port] {
+	if r.excluded(addr, port) {
 		return errExcluded
 	}
 	if !r.o.NotAfter.IsZero() && !r.o.Clock.Now().Before(r.o.NotAfter) {

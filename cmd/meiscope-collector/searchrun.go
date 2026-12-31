@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -178,6 +180,11 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		s.tellOnce(ctx, sc, "search stopped until a person continues it in the portal")
 		return
 	}
+	// The saved position keeps the address set the search started with, so
+	// its random order stays the same. Everything the current order no longer
+	// holds (a new deny entry, a narrowed range, a dropped port, or anything a
+	// damaged file named) is taken out before any contact.
+	skipAddrs, skipPorts := notInOrder(st, addrs, ports)
 	d := s.run.SearchDialer(time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second)
 	var mu sync.Mutex
 	var obs []submit.Observation
@@ -192,10 +199,12 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 			obs = append(obs, o)
 			return nil
 		},
-		Logger:   s.log,
-		NotAfter: sc.NotAfter,
-		Save:     func(st search.State) error { return st.Save(s.search.path) },
-		Paused:   func() bool { return !s.gate.MaySearch(searchFresh) },
+		Logger:    s.log,
+		NotAfter:  sc.NotAfter,
+		SkipAddrs: skipAddrs,
+		SkipPorts: skipPorts,
+		Save:      func(st search.State) error { return st.Save(s.search.path) },
+		Paused:    func() bool { return !s.gate.MaySearch(searchFresh) },
 	}, d, st.Secret, st.Addresses, st.Ports)
 	if err != nil {
 		s.log.ErrorContext(ctx, "search not run", "error", err)
@@ -242,4 +251,26 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		// or after the order's own interval if that is longer.
 		next = st.LastStart.Add(max(search.MinInterval, time.Duration(sc.RescanIntervalSeconds)*time.Second))
 	}
+}
+
+// notInOrder returns the saved search's addresses and ports that the current
+// order does not hold.
+func notInOrder(st search.State, addrs []netip.Addr, ports []int) (map[netip.Addr]bool, map[int]bool) {
+	cur := make(map[netip.Addr]bool, len(addrs))
+	for _, a := range addrs {
+		cur[a] = true
+	}
+	skipAddrs := map[netip.Addr]bool{}
+	for _, a := range st.Addresses {
+		if !cur[a] {
+			skipAddrs[a] = true
+		}
+	}
+	skipPorts := map[int]bool{}
+	for _, p := range st.Ports {
+		if !slices.Contains(ports, p) {
+			skipPorts[p] = true
+		}
+	}
+	return skipAddrs, skipPorts
 }

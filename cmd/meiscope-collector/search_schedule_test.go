@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -294,5 +295,39 @@ func TestSearchResultsKeptWhenSubmitFails(t *testing.T) {
 	}
 	if len(ss.search.pending) != 0 {
 		t.Fatalf("%d results still pending after the core took them", len(ss.search.pending))
+	}
+}
+
+// TestNarrowedOrderSkipsExcluded (M1): a search that started under v1 of an
+// order goes on under v2, which denies one address. The runner of the v2 piece
+// may not contact that address; every other place stays contactable.
+func TestNarrowedOrderSkipsExcluded(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	denied := netip.MustParseAddr("10.20.0.1")
+	var contactable map[netip.Addr]bool
+	ss.search.piece = func(_ context.Context, r *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+		contactable = map[netip.Addr]bool{}
+		for _, a := range st.Addresses {
+			contactable[a] = r.Contactable(a, 443)
+		}
+		return st, search.Report{}, nil
+	}
+	ctx := context.Background()
+	v1 := searchOrder(time.Now(), "search", time.Minute)
+	ss.runSearch(ctx, &v1, time.Now())
+	if !contactable[denied] || len(contactable) != 4 {
+		t.Fatalf("v1: contactable %v, want all 4 addresses", contactable)
+	}
+	v2 := v1
+	v2.Version = 2
+	v2.Policy.Deny = []string{"10.20.0.1"}
+	ss.runSearch(ctx, &v2, time.Now())
+	if contactable[denied] {
+		t.Fatalf("v2: the address v2 denies is still contactable: %v", contactable)
+	}
+	for a, ok := range contactable {
+		if a != denied && !ok {
+			t.Fatalf("v2: %v not contactable, want only %v taken out", a, denied)
+		}
 	}
 }

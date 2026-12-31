@@ -155,14 +155,15 @@ func TestSeedHealthNoneAnswerStops(t *testing.T) {
 	clk := clock.NewFake(t0())
 	r := newRunner(Options{
 		Clock: clk,
+		Emit:  (&obsSink{}).emit,
 		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 		},
 		HealthCandidates: []Endpoint{{Addr: addr("10.20.0.1"), Port: 443}, {Addr: addr("10.20.1.1"), Port: 443}},
-	}, fixedSecret(), nil, []int{443})
+	}, fixedSecret(), []netip.Addr{addr("10.20.0.1"), addr("10.20.1.1")} /* candidates are in the order */, []int{443})
 	h := NewHealth()
 	st := State{}
-	rep := Report{}
+	rep := Report{Outcomes: map[string]int{}}
 	stop, _ := r.seedHealth(context.Background(), h, &st, &rep, t0())
 	if !stop {
 		t.Fatal("seed did not stop")
@@ -178,6 +179,7 @@ func TestSeedHealthFormsPool(t *testing.T) {
 	clk := clock.NewFake(t0())
 	r := newRunner(Options{
 		Clock: clk,
+		Emit:  (&obsSink{}).emit,
 		Probe: func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 			if a == addr("10.20.2.1") {
 				return ProbeOutcome{Outcome: submit.OutcomeTimeout}
@@ -189,10 +191,10 @@ func TestSeedHealthFormsPool(t *testing.T) {
 			{Addr: addr("10.20.1.1"), Port: 443},
 			{Addr: addr("10.20.2.1"), Port: 443},
 		},
-	}, fixedSecret(), nil, []int{443})
+	}, fixedSecret(), []netip.Addr{addr("10.20.0.1"), addr("10.20.1.1"), addr("10.20.2.1")} /* candidates are in the order */, []int{443})
 	h := NewHealth()
 	st := State{}
-	rep := Report{}
+	rep := Report{Outcomes: map[string]int{}}
 	stop, _ := r.seedHealth(context.Background(), h, &st, &rep, t0())
 	if stop {
 		t.Fatal("seed stopped")
@@ -448,6 +450,7 @@ func TestPauseMidSeedEndsThePieceWithoutADecision(t *testing.T) {
 	paused := false
 	r := newRunner(Options{
 		Clock:  clk,
+		Emit:   (&obsSink{}).emit,
 		Pacing: runner.NewSharedPacer(clk),
 		Paused: func() bool { return paused },
 		Probe: func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
@@ -456,10 +459,10 @@ func TestPauseMidSeedEndsThePieceWithoutADecision(t *testing.T) {
 			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 		},
 		HealthCandidates: []Endpoint{{Addr: addr("10.20.0.1"), Port: 443}, {Addr: addr("10.20.1.1"), Port: 443}},
-	}, fixedSecret(), nil, []int{443})
+	}, fixedSecret(), []netip.Addr{addr("10.20.0.1"), addr("10.20.1.1")} /* candidates are in the order */, []int{443})
 	h := NewHealth()
 	st := State{}
-	rep := Report{}
+	rep := Report{Outcomes: map[string]int{}}
 	stop, err := r.seedHealth(context.Background(), h, &st, &rep, t0())
 	if !errors.Is(err, runner.ErrPaused) {
 		t.Fatalf("the pacing error was swallowed: stop=%v err=%v", stop, err)
