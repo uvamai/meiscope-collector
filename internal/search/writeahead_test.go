@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -118,5 +119,88 @@ func TestCrashInTrialNeverContactsAPlaceTwice(t *testing.T) {
 	}
 	if left := trial - total; left < 1 || left > ReserveAhead {
 		t.Fatalf("%d trial places left out by the crash, want 1..%d", left, ReserveAhead)
+	}
+}
+
+// TestCrashBetweenSecondLooksKeepsOneLookPerInterval (S6, S2): the trial's
+// second looks are written ahead. The process dies after two looks; the next
+// run starts at once from what is on disk and no address is looked at twice
+// within SilenceMin.
+func TestCrashBetweenSecondLooksKeepsOneLookPerInterval(t *testing.T) {
+	addrs := addrsN(5)
+	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
+	looks := map[netip.Addr][]time.Time{}
+	var onDisk State
+	ctx, crash := context.WithCancel(context.Background())
+	n := 0
+	o := baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+		looks[a] = append(looks[a], clk.Now())
+		n++
+		if n == 2 {
+			crash()
+		}
+		return ProbeOutcome{Outcome: submit.OutcomeRefused}
+	}, &obsSink{})
+	o.Save = func(st State) error { onDisk = st; return nil }
+	start := State{
+		Secret: fixedSecret(), Addresses: addrs,
+		TrialAnswered: slices.Clone(addrs), TrialAnsweredTotal: len(addrs),
+		TrialSilent:     map[netip.Addr]time.Time{},
+		TrialWaitUntil:  clk.Now().Add(-time.Minute),
+		HealthLastCheck: clk.Now(),
+	}
+	_, _, _ = newRunner(o, fixedSecret(), addrs, []int{443}).Run(ctx, start) // the crash
+	_, _, err := newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), onDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 3 {
+		t.Fatalf("only %d looks: the run after the crash looked at nothing", n)
+	}
+	for a, ts := range looks {
+		for i := 1; i < len(ts); i++ {
+			if ts[i].Sub(ts[i-1]) < SilenceMin {
+				t.Fatalf("%v looked at twice within %v (%v apart)", a, SilenceMin, ts[i].Sub(ts[i-1]))
+			}
+		}
+	}
+}
+
+// TestCrashInSeedingNeverAsksACandidateTwice (S6, S2): the seeding marks
+// its candidates on disk before the first contact. The process dies after two
+// seeding contacts; the next run, seeding again and sweeping, contacts no
+// place twice.
+func TestCrashInSeedingNeverAsksACandidateTwice(t *testing.T) {
+	addrs := addrsN(10)
+	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
+	contacts := map[netip.Addr]int{}
+	var onDisk State
+	ctx, crash := context.WithCancel(context.Background())
+	n := 0
+	o := baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+		contacts[a]++
+		n++
+		if n == 2 {
+			crash()
+		}
+		return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
+	}, &obsSink{})
+	o.Save = func(st State) error { onDisk = st; return nil }
+	for _, a := range addrs[:4] {
+		o.HealthCandidates = append(o.HealthCandidates, Endpoint{Addr: a, Port: 443})
+	}
+	start := State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true}
+	_, _, _ = newRunner(o, fixedSecret(), addrs, []int{443}).Run(ctx, start) // the crash
+	if onDisk.Secret == [32]byte{} {
+		t.Fatal("nothing on disk before the first contact")
+	}
+	_, _, err := newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), onDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for a, c := range contacts {
+		if c > 1 {
+			t.Fatalf("place %v contacted %d times", a, c)
+		}
 	}
 }

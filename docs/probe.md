@@ -94,6 +94,9 @@ running one is kept, otherwise the one with the earliest `not_before`.
 - The position in `search.json` is written ahead, for the 1 % trial sample
   and for the search itself: before a place is contacted the file is already
   past it (64 places at a time), so after a crash up to 64 places are left out
-  and none is contacted twice.
+  and none is contacted twice. The health check's first contacts and the
+  trial's second looks are written down the same way before they are made, so
+  a crash never repeats a seeding contact and never brings a second look
+  within the same interval.
 
 Range search may connect a second time to an address that already answered, only for the health check (at most 50 addresses) and for the trial's second look (at most once per interval). It never retries an address that did not answer.

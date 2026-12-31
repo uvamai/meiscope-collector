@@ -575,7 +575,8 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 	// Phase 2: re-contact the addresses that answered, and mark those silent
 	// twice at least 30 seconds apart.
 	remaining := state.TrialAnswered[:0]
-	for _, a := range state.TrialAnswered {
+	reservedLook := map[netip.Addr]bool{}
+	for idx, a := range state.TrialAnswered {
 		if r.excluded(a, r.ports[0]) {
 			continue // taken out of the order: never contacted again
 		}
@@ -587,6 +588,11 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 		if last, looked := state.TrialLooked[a]; looked && at.Sub(last) < SilenceMin {
 			remaining = append(remaining, a) // at most one look per interval
 			continue
+		}
+		if r.o.Save != nil && !reservedLook[a] {
+			if err := r.reserveLooks(state, remaining, idx, at, reservedLook); err != nil {
+				return err
+			}
 		}
 		out, perr := r.probe(ctx, contactTrialLook, a, r.ports[0])
 		if perr != nil {
@@ -627,6 +633,35 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 	}
 	// Every address that answered has been re-contacted: apply the stop rule.
 	return r.finishTrial(state, rep)
+}
+
+// reserveLooks writes the second looks ahead: before the look at
+// state.TrialAnswered[idx], the position on disk already holds that look, and
+// the next ones up to ReserveAhead, as made at time at. After a crash those
+// addresses wait a full SilenceMin again, so none is looked at twice within
+// one interval. remaining holds the addresses before idx that stay in the
+// trial; the copy on disk lists them and every address from idx on.
+func (r *Runner) reserveLooks(state *State, remaining []netip.Addr, idx int, at time.Time, reserved map[netip.Addr]bool) error {
+	ahead := *state
+	ahead.TrialAnswered = append(slices.Clone(remaining), state.TrialAnswered[idx:]...)
+	ahead.TrialLooked = maps.Clone(state.TrialLooked)
+	if ahead.TrialLooked == nil {
+		ahead.TrialLooked = map[netip.Addr]time.Time{}
+	}
+	ahead.TrialSilent = maps.Clone(state.TrialSilent)
+	marked := 0
+	for _, b := range state.TrialAnswered[idx:] {
+		if marked == ReserveAhead {
+			break
+		}
+		if last, looked := state.TrialLooked[b]; looked && at.Sub(last) < SilenceMin {
+			continue
+		}
+		ahead.TrialLooked[b] = at
+		reserved[b] = true
+		marked++
+	}
+	return r.o.Save(ahead)
 }
 
 // finishTrial applies the trial's stop rule: with up to 20 answering addresses
@@ -680,12 +715,33 @@ func (r *Runner) seedHealth(ctx context.Context, h *Health, state *State, rep *R
 	if len(cands) > MaxPool {
 		cands = cands[:MaxPool]
 	}
+	if r.o.Save != nil {
+		// Write ahead: the position on disk marks every candidate about to be
+		// asked as seeded (with no result yet) before the first contact. After a
+		// crash those places are left out, never contacted a second time.
+		ahead := *state
+		ahead.Seeded = maps.Clone(state.Seeded)
+		if ahead.Seeded == nil {
+			ahead.Seeded = map[netip.AddrPort]string{}
+		}
+		for _, e := range cands {
+			if _, done := state.Seeded[placeOf(e.Addr, e.Port)]; !done && r.Contactable(e.Addr, e.Port) {
+				ahead.Seeded[placeOf(e.Addr, e.Port)] = ""
+			}
+		}
+		if err := r.o.Save(ahead); err != nil {
+			return false, err
+		}
+	}
 	answered := 0
 	ownErr := false
 	devices := map[netip.Addr]bool{}
 	for _, e := range cands {
 		if !r.Contactable(e.Addr, e.Port) {
 			continue // not in the current order, or taken out: never contacted
+		}
+		if _, done := state.Seeded[placeOf(e.Addr, e.Port)]; done {
+			continue // already asked in this search (or reserved before a crash)
 		}
 		devices[e.Addr] = true
 		out, err := r.probe(ctx, contactSeed, e.Addr, e.Port)
