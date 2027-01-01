@@ -24,7 +24,7 @@ func TestSearchCancelClosesOpenConnection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clock.System{},
 		Pacing:       runner.NewSharedPacer(clock.System{}),
 		MaxPerSecond: 1, // one pacer step is one second
@@ -83,7 +83,7 @@ func TestSearchPauseStopsNewDial(t *testing.T) {
 	l := newAcceptListener(t, nil)
 	addrs := addrsN(16)
 	var paused atomic.Bool
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clock.System{},
 		Pacing:       runner.NewSharedPacer(clock.System{}),
 		MaxPerSecond: 1,

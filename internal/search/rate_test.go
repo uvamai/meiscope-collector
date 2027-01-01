@@ -139,7 +139,7 @@ func TestSearchRateNeverExceedsPerSecond(t *testing.T) {
 			}, &obsSink{})
 			o.Pacing = runner.NewSharedPacer(clock.System{})
 			o.MaxPerSecond = rate
-			r := NewRunner(o, fixedSecret(), addrs, []int{443})
+			r := newRunner(o, fixedSecret(), addrs, []int{443})
 			_, rep, err := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true})
 			if err != nil {
 				t.Fatal(err)
@@ -176,7 +176,7 @@ func TestSearchAndScanShareOneRate(t *testing.T) {
 	}
 
 	addrs := addrsN(20)
-	sr := NewRunner(Options{
+	sr := newRunner(Options{
 		Clock:        clock.System{},
 		Pacing:       shared,
 		MaxPerSecond: 10,

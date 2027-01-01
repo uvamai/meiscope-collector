@@ -26,11 +26,12 @@ func TestSearchSizeLimitRefusedBeforeDial(t *testing.T) {
 		})
 	}
 	// A single /16 is exactly the maximum address total and passes the size
-	// checks; it is refused only because searches are not supported yet.
+	// checks: the order is accepted.
 	s := validSearchScope()
 	s.Search.Ranges = []string{"10.0.0.0/16"}
-	if _, err := Verify(sign(t, priv, s), pub, now); !errors.Is(err, ErrSearchNotSupported) {
-		t.Errorf("one /16: got %v, want ErrSearchNotSupported", err)
+	s.Search.Ports = []int{443}
+	if _, err := Verify(sign(t, priv, s), pub, now); err != nil {
+		t.Errorf("one /16: got %v, want it accepted", err)
 	}
 }
 
