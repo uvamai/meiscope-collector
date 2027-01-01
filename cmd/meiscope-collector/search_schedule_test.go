@@ -416,7 +416,7 @@ func TestSharedStateDirRunsNoSearch(t *testing.T) {
 	}
 	ss := newSearchSchedule(t, "", freshAnswer)
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o770); err != nil {
+	if err := os.Chmod(dir, 0o770); err != nil { //nolint:gosec // G302: the test needs a group-writable directory, the state the collector must refuse
 		t.Fatal(err)
 	}
 	ss.search.path = ""

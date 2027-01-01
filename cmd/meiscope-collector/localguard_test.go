@@ -1,10 +1,11 @@
 package main
 
 import (
-	"github.com/uvamai/meiscope-collector/internal/clock"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/uvamai/meiscope-collector/internal/clock"
 
 	"github.com/uvamai/meiscope-collector/internal/runner"
 )

@@ -32,7 +32,7 @@ type policyClock struct{ startClock }
 // /24 networks, all through one shared pacer.
 func mixedStarts(t *testing.T, seed uint64, n int, searchRate int) []time.Time {
 	t.Helper()
-	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)) //nolint:gosec // G404: a seeded generator on purpose, so a failing mix can be run again; it draws no secret
 	clk := &policyClock{startClock{t0: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}}
 	shared := NewSharedPacer(clk)
 	scan := newPacerShared(shared, scope.ScanPolicy{RatePer24: 1, Burst: 1}, func() bool { return false }, totalRatePerSecond)
@@ -81,7 +81,7 @@ func TestPolicyTotalRateSearchAndScans(t *testing.T) {
 // burst 1), because both book the same per-network slot.
 func TestPolicyPerNetworkRateSearchAndScans(t *testing.T) {
 	for seed := range uint64(40) {
-		rng := rand.New(rand.NewPCG(seed, 7))
+		rng := rand.New(rand.NewPCG(seed, 7)) //nolint:gosec // G404: a seeded generator on purpose, so a failing mix can be run again; it draws no secret
 		clk := &policyClock{startClock{t0: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}}
 		shared := NewSharedPacer(clk)
 		scan := newPacerShared(shared, scope.ScanPolicy{RatePer24: 1, Burst: 1}, func() bool { return false }, totalRatePerSecond)

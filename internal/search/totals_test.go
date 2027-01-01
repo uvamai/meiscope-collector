@@ -71,10 +71,13 @@ func TestTotalsCountEachResultPerRange(t *testing.T) {
 			name      string
 			got, want []int
 		}{
-			{"tried", got.Tried, want.Tried}, {"certificates", got.Certificates, want.Certificates},
+			{"tried", got.Tried, want.Tried},
+			{"certificates", got.Certificates, want.Certificates},
 			{"tls_without_certificate", got.TLSWithoutCertificate, want.TLSWithoutCertificate},
-			{"open_without_tls", got.OpenWithoutTLS, want.OpenWithoutTLS}, {"refused", got.Refused, want.Refused},
-			{"no_answer", got.NoAnswer, want.NoAnswer}, {"own_errors", got.OwnErrors, want.OwnErrors},
+			{"open_without_tls", got.OpenWithoutTLS, want.OpenWithoutTLS},
+			{"refused", got.Refused, want.Refused},
+			{"no_answer", got.NoAnswer, want.NoAnswer},
+			{"own_errors", got.OwnErrors, want.OwnErrors},
 		} {
 			if len(l.got) != len(l.want) {
 				t.Fatalf("%s: %s has %d numbers, want %d", what, l.name, len(l.got), len(l.want))

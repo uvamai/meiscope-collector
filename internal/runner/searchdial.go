@@ -129,8 +129,10 @@ func (d *SearchDialer) Probe(ctx context.Context, addr netip.Addr, port int, pac
 			out.Chain = append(out.Chain, c.Raw)
 		}
 		stapled := res.OCSPStapled
-		out.TLS = &submit.TLSParams{Protocol: protocolName(res.StartTLS, port), Plugin: PluginName,
-			Version: res.TLSVersion, CipherSuite: res.CipherSuite, ALPN: res.ALPN, OCSPStapled: &stapled}
+		out.TLS = &submit.TLSParams{
+			Protocol: protocolName(res.StartTLS, port), Plugin: PluginName,
+			Version: res.TLSVersion, CipherSuite: res.CipherSuite, ALPN: res.ALPN, OCSPStapled: &stapled,
+		}
 	}
 	return out, nil
 }

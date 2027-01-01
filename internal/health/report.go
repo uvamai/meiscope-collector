@@ -291,8 +291,12 @@ func checkParts(r Report) error {
 		name string
 		at   *time.Time
 	}{
-		{"sent_at", &r.SentAt}, {"sender.since", &r.Sender.Since}, {"scans.since", &r.Scans.Since},
-		{"scans.last_attempt", r.Scans.LastAttempt}, {"scans.last_success", r.Scans.LastSuccess}, {"scans.last_finished", r.Scans.LastFinished},
+		{"sent_at", &r.SentAt},
+		{"sender.since", &r.Sender.Since},
+		{"scans.since", &r.Scans.Since},
+		{"scans.last_attempt", r.Scans.LastAttempt},
+		{"scans.last_success", r.Scans.LastSuccess},
+		{"scans.last_finished", r.Scans.LastFinished},
 	} {
 		if err := inTime(t.name, t.at); err != nil {
 			return err
@@ -369,12 +373,20 @@ func checkCounts(c *Counts) error {
 		list []int
 		most int
 	}{
-		{"planned", c.Planned, maxAttempts}, {"tried", c.Tried, maxAttempts}, {"certificates", c.Certificates, maxAttempts},
-		{"tls_without_certificate", c.TLSWithoutCertificate, maxAttempts}, {"open_without_tls", c.OpenWithoutTLS, maxAttempts},
-		{"refused", c.Refused, maxAttempts}, {"no_answer", c.NoAnswer, maxAttempts}, {"own_errors", c.OwnErrors, maxAttempts},
-		{"name_attempts", c.NameAttempts, maxAttempts}, {"names_left_out", c.NamesLeftOut, maxNames},
-		{"addresses_answered", c.AddressesAnswered, maxAddresses}, {"addresses_excluded", c.AddressesExcluded, maxAddresses},
-		{"addresses_denied", c.AddressesDenied, maxAddresses}, {"known_silent", c.KnownSilent, maxAddresses},
+		{"planned", c.Planned, maxAttempts},
+		{"tried", c.Tried, maxAttempts},
+		{"certificates", c.Certificates, maxAttempts},
+		{"tls_without_certificate", c.TLSWithoutCertificate, maxAttempts},
+		{"open_without_tls", c.OpenWithoutTLS, maxAttempts},
+		{"refused", c.Refused, maxAttempts},
+		{"no_answer", c.NoAnswer, maxAttempts},
+		{"own_errors", c.OwnErrors, maxAttempts},
+		{"name_attempts", c.NameAttempts, maxAttempts},
+		{"names_left_out", c.NamesLeftOut, maxNames},
+		{"addresses_answered", c.AddressesAnswered, maxAddresses},
+		{"addresses_excluded", c.AddressesExcluded, maxAddresses},
+		{"addresses_denied", c.AddressesDenied, maxAddresses},
+		{"known_silent", c.KnownSilent, maxAddresses},
 	} {
 		if len(l.list) != length {
 			return fmt.Errorf("%s: must be as long as planned", l.name)
@@ -403,8 +415,10 @@ func checkCounts(c *Counts) error {
 		name string
 		list []int
 	}{
-		{"addresses_answered", c.AddressesAnswered}, {"addresses_excluded", c.AddressesExcluded},
-		{"addresses_denied", c.AddressesDenied}, {"known_silent", c.KnownSilent},
+		{"addresses_answered", c.AddressesAnswered},
+		{"addresses_excluded", c.AddressesExcluded},
+		{"addresses_denied", c.AddressesDenied},
+		{"known_silent", c.KnownSilent},
 	} {
 		if sum(l.list) > maxAddresses {
 			return fmt.Errorf("%s: more than %d in the whole search", l.name, maxAddresses)
