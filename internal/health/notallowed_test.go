@@ -44,9 +44,12 @@ func TestNotAllowedIsAbsentWhenNothingToSay(t *testing.T) {
 // total stays.
 func TestNotAllowedSortsReasonsIntoTheirLists(t *testing.T) {
 	sc := health.ScopeRefusals{ScopeID: scopeA, Version: 4, Total: 6, Refused: []health.Refused{
-		{Position: 5, Reason: health.ReasonNotInAllow}, {Position: 0, Reason: health.ReasonDenied},
-		{Position: 3, Reason: health.ReasonDenied}, {Position: 1, Reason: health.ReasonAlwaysRefused},
-		{Position: 3, Reason: health.ReasonNotInAllow}, {Position: 4, Reason: "other"},
+		{Position: 5, Reason: health.ReasonNotInAllow},
+		{Position: 0, Reason: health.ReasonDenied},
+		{Position: 3, Reason: health.ReasonDenied},
+		{Position: 1, Reason: health.ReasonAlwaysRefused},
+		{Position: 3, Reason: health.ReasonNotInAllow},
+		{Position: 4, Reason: "other"},
 	}}
 	n := health.BuildNotAllowed("ok", "ok", []health.ScopeRefusals{sc})
 	got := n.Scopes[0]
@@ -140,10 +143,14 @@ func TestLargestReportFitsWithinItsSize(t *testing.T) {
 	}
 	start, end := t0.Add(-999*time.Hour), t0.Add(-998*time.Hour)
 	r.Searches = []health.Search{
-		{ScopeID: scopeA, Version: 9007199254740991, State: "stopped", StopReason: "cannot_reach_network", StartedAt: &start, Counts: c,
-			BlocksTooSmall: 288, BlocksMostlySilent: 288, BlocksSkipped: 288, BlocksLeftOut: 288},
-		{ScopeID: scopeB, Version: 9007199254740991, State: "finished_incomplete", StartedAt: &start, EndedAt: &end, Counts: c,
-			BlocksTooSmall: 288, BlocksMostlySilent: 288, BlocksSkipped: 288, BlocksLeftOut: 288},
+		{
+			ScopeID: scopeA, Version: 9007199254740991, State: "stopped", StopReason: "cannot_reach_network", StartedAt: &start, Counts: c,
+			BlocksTooSmall: 288, BlocksMostlySilent: 288, BlocksSkipped: 288, BlocksLeftOut: 288,
+		},
+		{
+			ScopeID: scopeB, Version: 9007199254740991, State: "finished_incomplete", StartedAt: &start, EndedAt: &end, Counts: c,
+			BlocksTooSmall: 288, BlocksMostlySilent: 288, BlocksSkipped: 288, BlocksLeftOut: 288,
+		},
 	}
 	b, err := health.Encode(r)
 	if err != nil {

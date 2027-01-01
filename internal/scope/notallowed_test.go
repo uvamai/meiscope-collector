@@ -27,8 +27,10 @@ func lines(a netip.Addr) string {
 // its position with its reason; an allowed one and a name are not.
 func TestNotContactedTargets(t *testing.T) {
 	sc := Scope{ID: "s", Version: 7, Targets: []Target{
-		{Host: "10.20.0.5", Port: 443}, {Host: "10.9.9.9", Port: 443},
-		{Host: "ldap.example.test", Port: 636}, {Host: "10.30.0.1", Port: 443},
+		{Host: "10.20.0.5", Port: 443},
+		{Host: "10.9.9.9", Port: 443},
+		{Host: "ldap.example.test", Port: 636},
+		{Host: "10.30.0.1", Port: 443},
 	}}
 	got := sc.NotContacted(lines)
 	want := []health.Refused{{Position: 1, Reason: health.ReasonDenied}, {Position: 3, Reason: health.ReasonNotInAllow}}

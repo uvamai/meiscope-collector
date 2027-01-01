@@ -176,13 +176,19 @@ func TestReportStateWords(t *testing.T) {
 			s.TrialPassed, s.TrialWaitUntil = false, reportNow.Add(-time.Second)
 			return s
 		}, nil, wordTrial, ""},
-		{"outside window", func() State { s := base(); s.TrialPassed = false; return s },
-			func(i ReportInput) ReportInput { i.Policy = closed; return i }, wordOutsideWindow, ""},
+		{
+			"outside window", func() State { s := base(); s.TrialPassed = false; return s },
+			func(i ReportInput) ReportInput { i.Policy = closed; return i }, wordOutsideWindow, "",
+		},
 		{"person", base, func(i ReportInput) ReportInput { i.PausedByPerson, i.Policy = true, closed; return i }, wordStopped, stopPerson},
-		{"stopped", func() State { s := base(); s.stop(StopHealthCheck); return s },
-			func(i ReportInput) ReportInput { i.PausedByPerson = true; return i }, wordStopped, StopHealthCheck},
-		{"not allowed", func() State { s := base(); s.stop(StopTrialCheck); return s },
-			func(i ReportInput) ReportInput { i.NotAllowed = true; return i }, wordNotAllowed, ""},
+		{
+			"stopped", func() State { s := base(); s.stop(StopHealthCheck); return s },
+			func(i ReportInput) ReportInput { i.PausedByPerson = true; return i }, wordStopped, StopHealthCheck,
+		},
+		{
+			"not allowed", func() State { s := base(); s.stop(StopTrialCheck); return s },
+			func(i ReportInput) ReportInput { i.NotAllowed = true; return i }, wordNotAllowed, "",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			i := in
