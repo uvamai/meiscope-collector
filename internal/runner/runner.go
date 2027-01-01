@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/health"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/pkg/probe"
@@ -591,12 +592,21 @@ func (r *Runner) deniedOrForbidden(a netip.Addr) bool {
 // always-refused block, the internal deny list or the internal allow list, so a
 // dry run can say so for an IP target without connecting. It cannot judge a
 // name, which the dry run does not resolve.
-func (r *Runner) wouldRefuse(a netip.Addr) bool {
+func (r *Runner) wouldRefuse(a netip.Addr) bool { return r.Refusal(a) != "" }
+
+// Refusal names why the collector's own settings keep it from contacting the
+// literal address a, in the words of the health report (health.Reason*), or
+// returns "" when they allow it. The order is the probe's: the always-refused
+// block wins over both lists, and the deny list wins over the allow list.
+func (r *Runner) Refusal(a netip.Addr) string {
 	if _, forbidden := probe.ClassifyAddr(a); forbidden {
-		return true
+		return health.ReasonAlwaysRefused
 	}
 	if r.o.Deny.Contains(a) {
-		return true
+		return health.ReasonDenied
 	}
-	return !r.o.InternalAllow.Allows(a)
+	if !r.o.InternalAllow.Allows(a) {
+		return health.ReasonNotInAllow
+	}
+	return ""
 }

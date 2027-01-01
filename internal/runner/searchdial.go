@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/uvamai/meiscope-collector/internal/health"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
@@ -49,6 +50,16 @@ func (d *SearchDialer) Pacer() *SharedPacer {
 // Paused reports whether the runner that built d is paused. A dialer that was
 // not built by a runner counts as paused.
 func (d *SearchDialer) Paused() bool { return !d.Built() || d.r.Paused() }
+
+// Refusal is the runner's Refusal: why the local settings keep the search
+// from contacting a, or "". A dialer that was not built refuses everything,
+// as its Probe does.
+func (d *SearchDialer) Refusal(a netip.Addr) string {
+	if !d.Built() {
+		return health.ReasonDenied
+	}
+	return d.r.Refusal(a)
+}
 
 // SearchResult is what one search probe found. Outcome is a submit.Outcome*
 // value ("" when nothing was contacted); OwnError is a failure on the
