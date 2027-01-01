@@ -429,3 +429,36 @@ func TestSharedStateDirRunsNoSearch(t *testing.T) {
 		t.Fatal("the stop was kept in a group-writable directory")
 	}
 }
+
+// TestFinishedSearchIsKeptWithItsOrder: the piece that ends a search keeps
+// its report in the saved position, with the order's id and version, the
+// collector's deny line and its own address counted as denied, so the next
+// search still reports it.
+func TestFinishedSearchIsKeptWithItsOrder(t *testing.T) {
+	ss := newSearchSchedule(t, "10.20.0.3", freshAnswer)
+	ss.search.ownAddrs = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.20.0.2")}, nil }
+	ss.search.piece = func(_ context.Context, _ *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+		st.Totals = &search.Totals{
+			Tried: []int{2}, Certificates: []int{2}, TLSWithoutCertificate: []int{0}, OpenWithoutTLS: []int{0},
+			Refused: []int{0}, NoAnswer: []int{0}, OwnErrors: []int{0}, AddressesAnswered: []int{2}, KnownSilent: []int{0},
+			FirstContact: st.LastStart, Ended: st.LastStart.Add(time.Minute),
+		}
+		st.Secret = [32]byte{} // the search ended
+		return st, search.Report{}, nil
+	}
+	o := searchOrder(time.Now(), "search", time.Minute)
+	o.Version = 7
+	ss.runSearch(context.Background(), &o, time.Now())
+	st, err := search.Load(ss.search.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Finished == nil {
+		t.Fatal("the finished search was not kept")
+	}
+	r := st.Finished.Report
+	if r.ScopeID != "search" || r.Version != 7 || r.State != "finished" ||
+		!slices.Equal(r.Counts.Planned, []int{2}) || !slices.Equal(r.Counts.AddressesDenied, []int{2}) {
+		t.Fatalf("kept report = %+v", r)
+	}
+}

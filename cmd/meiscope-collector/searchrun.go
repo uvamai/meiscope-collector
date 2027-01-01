@@ -267,6 +267,12 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		s.mu.Unlock()
 		s.deliverPending(ctx, sc)
 	}
+	// A search that has just ended keeps its report under the order it ran
+	// for, so the health report still shows it while the next one runs.
+	if in, ierr := search.ReportInputFrom(sc); ierr == nil {
+		in.Refusal, in.Own, in.Now = d.Refusal, mine, s.clk.Now()
+		st.KeepFinished(in)
+	}
 	if serr := st.Save(s.search.path); serr != nil {
 		s.log.ErrorContext(ctx, "the search position could not be saved", "error", serr)
 	}

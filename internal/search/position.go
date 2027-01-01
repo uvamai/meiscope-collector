@@ -134,6 +134,10 @@ type State struct {
 	// new search starts without them.
 	Totals *Totals `json:"totals,omitempty"`
 
+	// Finished is the report of the last finished search (KeepFinished). A
+	// new search keeps it until it finishes itself.
+	Finished *FinishedSearch `json:"finished,omitempty"`
+
 	// index and known are lookups built from Addresses and Endpoints when
 	// first needed; they are never saved.
 	index map[netip.Addr]int
@@ -314,5 +318,6 @@ func fresh(prev State, ranges []netip.Prefix, ports []int, addrs []netip.Addr, n
 		OrderID:   orderID,
 		Baselines: prev.Baselines,
 		Endpoints: prev.Endpoints,
+		Finished:  prev.Finished,
 	}, nil
 }
