@@ -63,6 +63,7 @@ var list = map[string]string{
 	"MEISCOPE_LOG_FORMAT":             allowed,
 	"MEISCOPE_LOG_LEVEL":              allowed,
 	"MEISCOPE_NO_PROXY":               allowed,
+	"MEISCOPE_OWN_ADDRESSES":          allowed,
 	"MEISCOPE_PRIVACY_MODE":           allowed,
 	"MEISCOPE_PROXY_CREDENTIAL":       allowed,
 	"MEISCOPE_PROXY_URL":              allowed,

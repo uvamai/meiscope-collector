@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -199,11 +198,12 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 	// damaged file named) is taken out before any contact.
 	skipAddrs, skipPorts := notInOrder(st, addrs, ports)
 	// The collector never searches itself: its own addresses are taken out.
-	own := s.search.ownAddrs
-	if own == nil {
-		own = func() ([]netip.Addr, error) { return ownAddresses(os.Getenv) }
+	// The collector's own addresses come from the settings read at the start
+	// (runProbe); a schedule built without them knows none.
+	var mine []netip.Addr
+	if s.search.ownAddrs != nil {
+		mine, err = s.search.ownAddrs()
 	}
-	mine, err := own()
 	if err != nil {
 		s.log.ErrorContext(ctx, "search piece not started: the collector's own addresses cannot be read", "scope", sc.ID, "error", err)
 		return

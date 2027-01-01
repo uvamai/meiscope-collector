@@ -423,7 +423,10 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 		log.Warn(allowMissingMessage)
 	}
 	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log, deny, allow, allowUnreadable)
-	s.search.ownAddrs = func() ([]netip.Addr, error) { return ownAddresses(getenv) }
+	// Read once, here at the start, from the settings: a bad entry starts no
+	// search piece and is logged at each one.
+	own, ownErr := ownAddresses(getenv)
+	s.search.ownAddrs = func() ([]netip.Addr, error) { return own, ownErr }
 	if d := strings.TrimSpace(getenv(envStateDir)); d != "" {
 		s.keepStops(d) // a stop survives a restart
 	} else {
