@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/advice"
@@ -23,9 +26,62 @@ import (
 
 const envBufferKeyRef = "MEISCOPE_BUFFER_KEY_REF"
 
-// newVaultReader builds the reader for a vault setup; tests replace it. This
-// version has none, so no setup can be installed with it.
-var newVaultReader = func(*vault.Config) (vault.Reader, error) { return nil, vault.ErrNoReader }
+// newVaultReader builds the reader for a vault setup; tests replace it. Only a
+// HashiCorp Vault or OpenBao can be read in this version.
+var newVaultReader = func(conf *vault.Config, getenv func(string) string, own vault.OwnFunc, src credential.Source) (vault.Reader, error) {
+	if conf.HashiCorp == nil {
+		return nil, vault.ErrNoReader
+	}
+	o := vault.Options{StateDir: stateDir(getenv), Service: vaultService.Load(), Own: own, Note: vaultNote}
+	if conf.HashiCorp.Proxy == vault.ProxyCollector {
+		cfg := egress.LoadConfig(getenv)
+		cfg.CABundle = "" // the vault's CA comes from the setup only
+		t, err := egress.Transport(cfg, src, egress.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("the collector's proxy settings: %w", err)
+		}
+		o.ProxyBase = t
+	}
+	r, err := vault.NewHashiCorp(conf, o)
+	if err != nil {
+		return nil, err
+	}
+	openReaders.add(r)
+	return r, nil
+}
+
+// vaultService is set while this process is the collector's service: it counts
+// sign-ins in memory when the count file cannot be used.
+var vaultService atomic.Bool
+
+// vaultNote writes what the reader has to say to the log.
+var vaultNote = func(s string) { slog.Warn("vault", "detail", s) }
+
+// openReaders are the readers of this process; their tokens are revoked at its
+// end.
+var openReaders readers
+
+type readers struct {
+	mu   sync.Mutex
+	list []interface{ Close() }
+}
+
+func (r *readers) add(c interface{ Close() }) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list = append(r.list, c)
+}
+
+// closeAll revokes the tokens, each in at most two seconds.
+func (r *readers) closeAll() {
+	r.mu.Lock()
+	list := r.list
+	r.list = nil
+	r.mu.Unlock()
+	for _, c := range list {
+		c.Close()
+	}
+}
 
 // vaultEnv is what a vault setup must fit on this host.
 func vaultEnv(getenv func(string) string) vault.Env {
@@ -44,8 +100,22 @@ func vaultEnv(getenv func(string) string) vault.Env {
 // withVault puts the vault setup of this host, if there is one, in front of
 // the local source. file is nil when no credential file is set up.
 func withVault(getenv func(string) string, file *credential.FileSource, other credential.Source) credential.Source {
-	return vault.Open(stateDir(getenv), vaultEnv(getenv), file, other, nil)
+	var src *vault.Source
+	src = vault.OpenWith(stateDir(getenv), vaultEnv(getenv), file, other, func(c *vault.Config, own vault.OwnFunc) (vault.Reader, error) {
+		return newVaultReader(c, getenv, own, laterSource{&src})
+	})
+	return src
 }
+
+// laterSource is a source that exists only after the reader is built: the
+// proxy login is read when a connection is made.
+type laterSource struct{ p **vault.Source }
+
+func (l laterSource) Get(ctx context.Context, ref string) (credential.Secret, error) {
+	return (*l.p).Get(ctx, ref)
+}
+
+func (l laterSource) For(user string) credential.Source { return (*l.p).For(user) }
 
 const vaultUsage = "usage: credential vault use FILE [--remove-file-values] | off [--yes]"
 
@@ -98,7 +168,8 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	reader, err := newVaultReader(conf)
+	own := vault.OwnFunc(file.Get)
+	reader, err := newVaultReader(conf, getenv, own, file)
 	if err != nil {
 		return err
 	}

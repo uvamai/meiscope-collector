@@ -57,7 +57,9 @@ func newVaultHost(t *testing.T, r vault.Reader) *vaultHost {
 	}
 	if r != nil {
 		old := newVaultReader
-		newVaultReader = func(*vault.Config) (vault.Reader, error) { return r, nil }
+		newVaultReader = func(*vault.Config, func(string) string, vault.OwnFunc, credential.Source) (vault.Reader, error) {
+			return r, nil
+		}
 		t.Cleanup(func() { newVaultReader = old })
 	}
 	var err error
@@ -137,11 +139,20 @@ func (h *vaultHost) unchanged() {
 	}
 }
 
-// TestThisVersionInstallsNoVaultSetup: it could not read the vault, so it
-// must not remove anything from the credential file either.
-func TestThisVersionInstallsNoVaultSetup(t *testing.T) {
+// TestThisVersionInstallsNoAzureSetup: it cannot read an Azure Key Vault yet,
+// so it must not remove anything from the credential file either. A HashiCorp
+// setup without the secret id that opens the vault fails before anything is
+// sent, and changes nothing.
+func TestThisVersionInstallsNoAzureSetup(t *testing.T) {
 	h := newVaultHost(t, nil)
+	h.write(`{"version":1,"azure":{"vault":"kv-meiscope","auth":"managed_identity"},"credentials":{"api_token":{"secret":"api-token"}}}`)
 	h.wantErr("cannot read a vault yet", "vault", "use", h.setup, "--remove-file-values")
+	h.unchanged()
+	h.write(testSetup)
+	out, err := h.run("vault", "use", h.setup, "--remove-file-values")
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(out, "the sign-in secret vault_secret_id cannot be read") {
+		t.Errorf("%v: %s", err, out)
+	}
 	h.unchanged()
 }
 
@@ -186,8 +197,8 @@ func TestVaultUseAndOff(t *testing.T) {
 	if _, err := h.file.Get(context.Background(), "api_token"); !errors.Is(err, credential.ErrNotFound) {
 		t.Errorf("the old value is still in the file: %v", err)
 	}
-	if err := h.get("api_token"); !errors.Is(err, vault.ErrNoReader) {
-		t.Errorf("this version: %v", err)
+	if err := h.get("api_token"); err != nil {
+		t.Errorf("from the vault: %v", err)
 	}
 	if err := h.get("local_token"); err != nil {
 		t.Errorf("a name of the file: %v", err)
