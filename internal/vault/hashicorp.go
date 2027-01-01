@@ -888,3 +888,58 @@ func (r *HashiCorpReader) LastSignIn() SignInInfo {
 	defer r.mu.Unlock()
 	return r.last
 }
+
+// SignIn signs in, or keeps a token that may still be used, for credential
+// check.
+func (r *HashiCorpReader) SignIn(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, credentialTime)
+	defer cancel()
+	_, _, err := r.token(ctx)
+	return err
+}
+
+// ReadVersion is Read with the version of a KV version 2 value.
+func (r *HashiCorpReader) ReadVersion(ctx context.Context, name string, e Entry) (credential.Secret, int, error) {
+	return r.read(ctx, name, e)
+}
+
+// Capabilities asks the vault what the token may do on paths (API paths
+// without /v1/), with sys/capabilities-self, which the default policy allows.
+func (r *HashiCorpReader) Capabilities(ctx context.Context, paths []string) (map[string][]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, credentialTime)
+	defer cancel()
+	tok, _, err := r.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(map[string][]string{"paths": paths})
+	if err != nil {
+		return nil, err
+	}
+	resp, answer, err := r.do(ctx, http.MethodPost, "/v1/sys/capabilities-self", "", &tok, &gatedBody{data: body, set: true}, true) //nolint:bodyclose // do closes it
+	if err != nil {
+		return nil, r.connError(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, r.fail("answer", 0, false, "sys/capabilities-self: HTTP %d", resp.StatusCode)
+	}
+	var a struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(answer, &a); err != nil || a.Data == nil {
+		// Older servers answer without "data".
+		if err := json.Unmarshal(answer, &a.Data); err != nil {
+			return nil, r.fail("answer", 0, false, "sys/capabilities-self: unexpected answer")
+		}
+	}
+	out := make(map[string][]string, len(paths))
+	for _, p := range paths {
+		var caps []string
+		raw, ok := a.Data[p]
+		if !ok || json.Unmarshal(raw, &caps) != nil {
+			return nil, r.fail("answer", 0, false, "sys/capabilities-self: a path is missing in the answer")
+		}
+		out[p] = caps
+	}
+	return out, nil
+}

@@ -204,7 +204,7 @@ func TestVaultUseAndOff(t *testing.T) {
 		t.Errorf("a name of the file: %v", err)
 	}
 	h.wantErr("comes from the vault", "set", "api_token")
-	if out := h.ok("list"); strings.TrimSpace(out) != "local_token" {
+	if out := h.ok("list"); out != "vault  api_token\nvault  certspotter_api_key\nfile   local_token\n" {
 		t.Errorf("list: %q", out)
 	}
 	// A setup with fewer names: the one that was dropped is named.
@@ -538,7 +538,7 @@ func TestVaultCommandsControlNoTerminal(t *testing.T) {
 	}
 	clean(out)
 	// list: the mark itself is not a name.
-	if out := h.ok("list"); out != shown+"\nlocal_token\n" {
+	if out := h.ok("list"); out != "file   "+shown+"\nvault  api_token\nvault  certspotter_api_key\nfile   local_token\n" {
 		t.Errorf("list: %q", out)
 	}
 }

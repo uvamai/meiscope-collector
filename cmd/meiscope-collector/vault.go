@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -32,7 +33,7 @@ var newVaultReader = func(conf *vault.Config, getenv func(string) string, own va
 	if conf.HashiCorp == nil {
 		return nil, vault.ErrNoReader
 	}
-	o := vault.Options{StateDir: stateDir(getenv), Service: vaultService.Load(), Own: own, Note: vaultNote}
+	o := vault.Options{StateDir: stateDir(getenv), Service: vaultService.Load(), Own: own, Note: vaultNote, NoPause: vaultNoPause.Load()}
 	if conf.HashiCorp.Proxy == vault.ProxyCollector {
 		cfg := egress.LoadConfig(getenv)
 		cfg.CABundle = "" // the vault's CA comes from the setup only
@@ -47,6 +48,7 @@ var newVaultReader = func(conf *vault.Config, getenv func(string) string, own va
 		return nil, err
 	}
 	openReaders.add(r)
+	openReaders.track(conf.HashiCorp.Address, conf.Names(), r)
 	return r, nil
 }
 
@@ -62,8 +64,89 @@ var vaultNote = func(s string) { slog.Warn("vault", "detail", s) }
 var openReaders readers
 
 type readers struct {
-	mu   sync.Mutex
-	list []interface{ Close() }
+	mu      sync.Mutex
+	list    []interface{ Close() }
+	tracked []trackedReader
+}
+
+// trackedReader is a reader whose names /status shows.
+type trackedReader struct {
+	address string
+	names   []string
+	r       interface {
+		Status() (map[string]vault.NameStatus, bool)
+	}
+}
+
+func (r *readers) track(address string, names []string, s interface {
+	Status() (map[string]vault.NameStatus, bool)
+},
+) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tracked = append(r.tracked, trackedReader{address: address, names: names, r: s})
+}
+
+// credentialStatus is the part of GET /status about credentials from a vault:
+// per name its source, last success and the class of the last error; never a
+// value, path or the vault's text.
+type credentialStatus struct {
+	Vault string `json:"vault"`
+	// SignInCount is file, or memory when the count file cannot be used.
+	SignInCount string                     `json:"signin_count"`
+	Names       map[string]credentialState `json:"names"`
+}
+
+type credentialState struct {
+	Source      string    `json:"source"`
+	LastSuccess time.Time `json:"last_success,omitzero"`
+	LastError   time.Time `json:"last_error,omitzero"`
+	ErrorClass  string    `json:"error_class,omitempty"`
+}
+
+// status merges what every reader of this process saw; nil without a vault.
+func (r *readers) status() *credentialStatus {
+	r.mu.Lock()
+	tracked := slices.Clone(r.tracked)
+	r.mu.Unlock()
+	if len(tracked) == 0 {
+		return nil
+	}
+	out := &credentialStatus{SignInCount: "file", Names: map[string]credentialState{}}
+	for _, t := range tracked {
+		out.Vault = vaultOrigin(t.address)
+		st, memory := t.r.Status()
+		if memory {
+			out.SignInCount = "memory"
+		}
+		for _, n := range t.names {
+			cur := out.Names[n]
+			cur.Source = "vault"
+			s := st[n]
+			if s.LastSuccess.After(cur.LastSuccess) {
+				cur.LastSuccess = s.LastSuccess
+			}
+			if s.LastError.After(cur.LastError) {
+				cur.LastError, cur.ErrorClass = s.LastError, s.ErrorClass
+			}
+			out.Names[n] = cur
+		}
+	}
+	for n, c := range out.Names {
+		if c.LastSuccess.After(c.LastError) {
+			c.ErrorClass = "" // it works again
+			out.Names[n] = c
+		}
+	}
+	return out
+}
+
+// vaultOrigin is the scheme and host of a vault's address.
+func vaultOrigin(address string) string {
+	if u, err := url.Parse(address); err == nil && u.Host != "" {
+		return u.Scheme + "://" + u.Host
+	}
+	return ""
 }
 
 func (r *readers) add(c interface{ Close() }) {

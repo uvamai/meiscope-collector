@@ -54,7 +54,8 @@ type fakeVault struct {
 	health     int             // status of sys/health
 	healthOf   func(n int) int // status of the n-th health check, when set
 	checks     int
-	refuseWith int // the answer to a refused token: 403, or 401
+	refuseWith int      // the answer to a refused token: 403, or 401
+	caps       []string // the answer of sys/capabilities-self; nil: 403
 	refused    map[string]bool
 	revoked    []string
 	seen       []*http.Request
@@ -114,6 +115,22 @@ func (f *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		policies, lease := f.policies, f.lease
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": tok, "lease_duration": lease, "policies": policies}})
+	case r.URL.Path == "/v1/sys/capabilities-self":
+		var body struct {
+			Paths []string `json:"paths"`
+		}
+		f.mu.Lock()
+		caps := f.caps
+		f.mu.Unlock()
+		if caps == nil || json.NewDecoder(r.Body).Decode(&body) != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		data := map[string]any{}
+		for _, p := range body.Paths {
+			data[p] = caps
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	case r.URL.Path == "/v1/auth/token/revoke-self":
 		f.mu.Lock()
 		f.revoked = append(f.revoked, r.Header.Get("X-Vault-Token"))
@@ -844,5 +861,51 @@ func TestHealthNeedsTwoReadyInARow(t *testing.T) {
 	}
 	if !r.lim.early.Load() {
 		t.Fatal("two ready answers in a row did not bring it forward")
+	}
+}
+
+// Steps: credential check signs in, reads with the version, asks for the
+// token's rights; once allowed, once refused. Expected: the issuer and the
+// lifetime of the token are known; version 7; the rights for the KV 2 path;
+// a refusal is an error (the command says "rights not checked").
+func TestCheckCalls(t *testing.T) {
+	f := newFakeVault(t)
+	f.caps = []string{"read", "update"}
+	r := newTestReader(t, f, func(_ *Config, o *Options) { o.NoPause = true })
+	if err := r.SignIn(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if info := r.LastSignIn(); info.TokenTTL != 300*time.Second || info.Issuer == "" {
+		t.Fatalf("sign-in info %+v", info)
+	}
+	if _, v, err := r.ReadVersion(context.Background(), "db", kv2()); err != nil || v != 7 {
+		t.Fatalf("version %d %v", v, err)
+	}
+	caps, err := r.Capabilities(context.Background(), []string{"secret/data/x"})
+	if err != nil || strings.Join(caps["secret/data/x"], ",") != "read,update" {
+		t.Fatalf("caps %v %v", caps, err)
+	}
+	f.mu.Lock()
+	f.caps = nil
+	f.mu.Unlock()
+	if _, err := r.Capabilities(context.Background(), []string{"secret/data/x"}); err == nil {
+		t.Fatal("refused rights check gave no error")
+	}
+	if n, _ := f.count(); n != 1 {
+		t.Fatalf("%d sign-ins", n)
+	}
+}
+
+// Steps: with NoPause (credential check), a 404 and then a second read.
+// Expected: the second read asks the vault again.
+func TestNoPauseAsksAgain(t *testing.T) {
+	f := newFakeVault(t)
+	f.read = func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(404); return true }
+	r := newTestReader(t, f, func(_ *Config, o *Options) { o.NoPause = true })
+	_, _ = r.Read(context.Background(), "db", kv2())
+	_, before := f.count()
+	_, _ = r.Read(context.Background(), "db", kv2())
+	if _, after := f.count(); len(after) != len(before)+1 {
+		t.Fatalf("%d requests, want one more", len(after)-len(before))
 	}
 }
