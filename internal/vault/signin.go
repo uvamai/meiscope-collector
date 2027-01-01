@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
@@ -108,7 +109,9 @@ func describeCountError(err error) string {
 	case errors.Is(err, fsutil.ErrUnsupported):
 		return "written by a newer version of the collector"
 	case errors.Is(err, errWrongOwner):
-		return "it belongs to another user than the state directory"
+		return errWrongOwner.Error()
+	case errors.Is(err, syscall.EROFS):
+		return "it cannot be written: the file system is read-only"
 	case fsutil.IsDiskFull(err):
 		return "the disk is full"
 	case errors.Is(err, fs.ErrPermission):

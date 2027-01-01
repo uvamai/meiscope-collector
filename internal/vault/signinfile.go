@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,9 +29,10 @@ type countStore interface {
 	where() string
 }
 
-// errWrongOwner is a count file that belongs to another user than the state
-// directory: a root command made it, and the service could not use it.
-var errWrongOwner = errors.New("it belongs to another user than the state directory")
+// errWrongOwner is a count file that the collector may read but not write:
+// it belongs to another user than the state directory (a root command made it,
+// or a restore with sudo cp), or its rights allow no writing.
+var errWrongOwner = errors.New("it belongs to another user than the state directory, or may not be written")
 
 // fileStore is CountFile in the state directory.
 type fileStore struct {
@@ -59,14 +61,25 @@ func (f *fileStore) lock(ctx context.Context) (func(), error) {
 }
 
 func (f *fileStore) load() (signInState, error) {
-	b, _, err := f.d.Read(CountFile, countSize)
+	// Opened for writing, although only read here: a file that can be read but
+	// not written (root's after a restore with sudo cp, or on a read-only
+	// mount) has to be found now, so that the service counts in memory and a
+	// root command gives the file back. Found only when count saves, it would
+	// block every sign-in with nothing to get out of that.
+	file, err := f.d.OpenFile(CountFile, os.O_RDWR, 0)
 	switch {
-	case errors.Is(err, statedir.ErrTooLarge):
-		return signInState{}, errCountDamaged
 	case errors.Is(err, statedir.ErrRefused) || errors.Is(err, fs.ErrPermission):
 		return signInState{}, fmt.Errorf("%w (%w)", errWrongOwner, err)
 	case err != nil:
 		return signInState{}, err
+	}
+	defer func() { _ = file.Close() }()
+	b, err := io.ReadAll(io.NewSectionReader(file, 0, countSize+1))
+	switch {
+	case err != nil:
+		return signInState{}, err
+	case len(b) > countSize:
+		return signInState{}, errCountDamaged
 	}
 	return decodeState(b)
 }
