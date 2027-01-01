@@ -1128,10 +1128,11 @@ If the credential file "cannot be decrypted with the identity file", put both
 files back from the same backup. Without a backup, start again: move both files
 away, run `credential init`, and store the credentials again. Data that waits on
 the host under the old `buffer_key` is then lost. If this collector was set up
-for metadata-only mode, or that setup was interrupted, its hostname key is lost
-too: do not start the service before `privacy rotate --key-lost` has worked, or
-`privacy init` if the setup was never finished. No version offers these two yet,
-so a collector that was never set up for the mode needs neither.
+for metadata-only mode, or that setup was interrupted, its hostname key may be
+lost too: do not start the service before `privacy init` has worked. It finishes
+a setup that was never finished, takes the key from the state directory when a
+copy is there, and otherwise names the way on. A collector that was never set up
+for the mode needs neither.
 
 Keep the identity file and the credential file apart in backups. The values
 never appear in arguments, logs or errors. Typed at a terminal, the value is

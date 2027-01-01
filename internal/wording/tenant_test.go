@@ -22,11 +22,16 @@ import (
 const root = "../.."
 
 var (
-	tenantWord = regexp.MustCompile(`(?i)\btenants?\b`)
+	// tenantWord matches the stem anywhere, in any case: tenant, tenants,
+	// tenancy, multi-tenancy, TenantAdmin.
+	tenantWord = regexp.MustCompile(`(?i)tenan`)
 	// tenant_id is the name of a setting or a field (Microsoft Entra's tenant
 	// id for the Azure sources, the scope's tenant_id on the wire). It is
 	// code, not a word, and is taken out before the check.
 	fieldName = regexp.MustCompile(`\btenant_id\b`)
+	// otherWords hold the letters of the stem without being the word:
+	// "main-tenan-ce". Each is taken out before the check.
+	otherWords = regexp.MustCompile(`(?i)\bmaintenance\b`)
 )
 
 // allowedText lists Go literals that keep the word, each with its reason.
@@ -53,7 +58,7 @@ var goDirs = []string{"cmd", "internal", "pkg"}
 var pageDirs = []string{"docs", "packaging", "deploy", "packs", "scripts"}
 
 func hasWord(text string) bool {
-	return tenantWord.MatchString(fieldName.ReplaceAllString(text, ""))
+	return tenantWord.MatchString(otherWords.ReplaceAllString(fieldName.ReplaceAllString(text, ""), ""))
 }
 
 // TestNoTenantInCollectorText: no string literal in the collector's code says
@@ -109,25 +114,52 @@ func scanGo(t *testing.T, file string, seen map[string]bool) {
 			// A struct field: its tag is a wire name. Literals inside a
 			// function type's parameters do not exist, so nothing is lost.
 			return false
-		case *ast.BasicLit:
-			if v.Kind != token.STRING {
+		case *ast.BinaryExpr, *ast.BasicLit:
+			// A text split into literals joined with + is read as one.
+			text, ok := literalText(t, v.(ast.Expr))
+			if !ok {
 				return true
 			}
-			text, err := strconv.Unquote(v.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// The whole text is checked here, so its parts are not read again.
 			if !hasWord(text) {
-				return true
+				return false
 			}
 			if _, ok := allowedText[text]; ok {
 				seen[text] = true
-				return true
+				return false
 			}
 			t.Errorf("%s: text a customer reads says %q", fset.Position(v.Pos()), text)
+			return false
 		}
 		return true
 	})
+}
+
+// literalText is the text of a string literal, or of string literals joined
+// with +; ok is false for anything else.
+func literalText(t *testing.T, e ast.Expr) (string, bool) {
+	t.Helper()
+	switch v := e.(type) {
+	case *ast.ParenExpr:
+		return literalText(t, v.X)
+	case *ast.BasicLit:
+		if v.Kind != token.STRING {
+			return "", false
+		}
+		text, err := strconv.Unquote(v.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text, true
+	case *ast.BinaryExpr:
+		if v.Op != token.ADD {
+			return "", false
+		}
+		x, okX := literalText(t, v.X)
+		y, okY := literalText(t, v.Y)
+		return x + y, okX && okY
+	}
+	return "", false
 }
 
 // TestNoTenantInShippedPages: the pages and files shipped with the collector
