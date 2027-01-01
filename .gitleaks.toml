@@ -42,3 +42,12 @@ paths = ['''^internal/(submit/guard_test|buffer/hardening_test)\.go$''']
 regexes = [
   '''^\s*for _, armour := range \[\]string\{"-----BEGIN PRIVATE KEY-----", "-----BEGIN (EC|RSA) PRIVATE KEY-----", "-----BEGIN ENCRYPTED PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----"\} \{$''',
 ]
+
+[[allowlists]]
+description = "A made-up AppRole secret ID that the vault reader tests search for in errors and logs (internal/vault/hashicorp_test.go)"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^internal/vault/hashicorp_test\.go$''']
+regexes = [
+  '''^\s*testSecretID = "SECRETID-7d1f" //nolint:gosec // a word to search for, not a secret$''',
+]
