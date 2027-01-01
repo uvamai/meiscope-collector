@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
@@ -22,6 +24,12 @@ import (
 // searchFile is the search's position file in the state directory.
 const searchFile = "search.json"
 
+// searchPieceMaxBytes bounds the results one piece keeps in memory before they
+// are sent (M-R3): when the kept results reach it, the piece takes no new
+// contact, the contacts already open finish and are kept, and the search goes
+// on in the next piece from the saved position. Nothing is left out.
+const searchPieceMaxBytes = 32 << 20
+
 // searchGap is how long the schedule waits between two pieces of a search, so
 // that ordinary scans that are due run first, and how soon it looks again when
 // a piece could not start.
@@ -32,7 +40,14 @@ type searchState struct {
 	path string // <state>/search.json; empty: no search runs
 	// off: MEISCOPE_NETWORK_SEARCH is not true, so no search order runs on
 	// this collector whatever the core sends (the switch is off by default).
-	off     bool
+	off bool
+	// hashed reports whether this collector hashes host names now (its own
+	// mode, not the core's word). nil or an unknown mode counts as hashed:
+	// the smallest-block rule and one number per list then apply.
+	hashed func() bool
+	// maxKept is the byte limit of one piece's results; 0 means
+	// searchPieceMaxBytes. Tests set it.
+	maxKept int
 	order   string // the order the position file belongs to
 	last    search.Report
 	lastAt  time.Time
@@ -121,6 +136,8 @@ func (s *probeSchedule) pickSearches(ctx context.Context, runnable []*scope.Scop
 		switch {
 		case off:
 			s.tellOnce(ctx, sc, "search order not run: network search is off on this collector ("+envNetworkSearch+")")
+		case sc == keep && sc.CheckHashedSearch(s.isHashed()) != nil:
+			s.tellOnce(ctx, sc, "search order not run: "+sc.CheckHashedSearch(true).Error())
 		case !can:
 			s.tellOnce(ctx, sc, "search order not run: only an enrolled collector with a state directory runs searches")
 		case sc != keep:
@@ -130,6 +147,15 @@ func (s *probeSchedule) pickSearches(ctx context.Context, runnable []*scope.Scop
 		}
 	}
 	return out
+}
+
+// isHashed is the collector's own mode for a search: hashed unless it is known
+// that host names are sent as they are.
+func (s *probeSchedule) isHashed() bool {
+	s.mu.Lock()
+	hashed := s.search.hashed
+	s.mu.Unlock()
+	return hashed == nil || hashed()
 }
 
 func (s *probeSchedule) tellOnce(ctx context.Context, sc *scope.Scope, msg string) {
@@ -226,27 +252,39 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 	d := s.run.SearchDialer(time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second)
 	var mu sync.Mutex
 	var obs []submit.Observation
+	var kept int
+	var full atomic.Bool
+	limit := s.search.maxKept
+	if limit <= 0 {
+		limit = searchPieceMaxBytes
+	}
+	keep := func(o submit.Observation) error {
+		mu.Lock()
+		defer mu.Unlock()
+		obs = append(obs, o)
+		kept += observationBytes(o)
+		if kept >= limit {
+			full.Store(true)
+		}
+		return nil
+	}
 	r, err := search.NewGuarded(search.Options{
 		Clock:        s.clk,
 		Pacing:       d.Pacer(),
 		Policy:       sc.Policy,
 		MaxPerSecond: sc.Search.MaxPerSecond,
-		Emit: func(o submit.Observation) error {
-			mu.Lock()
-			defer mu.Unlock()
-			obs = append(obs, o)
-			return nil
-		},
-		Logger:    s.log,
-		NotAfter:  sc.NotAfter,
-		SkipAddrs: skipAddrs,
-		SkipPorts: skipPorts,
+		Emit:         keep,
+		Logger:       s.log,
+		NotAfter:     sc.NotAfter,
+		SkipAddrs:    skipAddrs,
+		SkipPorts:    skipPorts,
 		// The endpoints earlier searches found seed the health check; the
 		// runner asks at most MaxPool of them, spread over the blocks, and only
 		// those the current order still allows.
 		HealthCandidates: st.Endpoints,
 		Save:             func(st search.State) error { return st.Save(s.search.path) },
-		Paused:           func() bool { return !s.gate.MaySearch(searchFresh) },
+		// A piece whose kept results reached the limit ends like a pause.
+		Paused: func() bool { return full.Load() || !s.gate.MaySearch(searchFresh) },
 	}, d, st.Secret, st.Addresses, st.Ports)
 	if err != nil {
 		s.log.ErrorContext(ctx, "search not run", "error", err)
@@ -258,14 +296,15 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 			return r.Run(ctx, st)
 		}
 	}
-	st, rep, err := piece(ctx, r, st, func(o submit.Observation) error {
-		mu.Lock()
-		defer mu.Unlock()
-		obs = append(obs, o)
-		return nil
-	})
+	st, rep, err := piece(ctx, r, st, keep)
 	if err != nil && ctx.Err() == nil {
 		s.log.ErrorContext(ctx, "search piece ended", "scope", sc.ID, "error", err)
+	}
+	if full.Load() {
+		mu.Lock()
+		n, b := len(obs), kept
+		mu.Unlock()
+		s.log.InfoContext(ctx, "search piece ended at its result limit; the search goes on in the next piece", "scope", sc.ID, "results", n, "bytes", b)
 	}
 	// The results first, then the position. A place is never contacted
 	// again, so results the core did not take are kept and offered again
@@ -281,7 +320,7 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 	}
 	// A search that has just ended keeps its report under the order it ran
 	// for, so the health report still shows it while the next one runs.
-	if in, ierr := search.ReportInputFrom(sc); ierr == nil {
+	if in, ierr := search.ReportInputFrom(sc, s.isHashed()); ierr == nil {
 		in.Refusal, in.Own, in.Now = d.Refusal, mine, s.clk.Now()
 		st.KeepFinished(in)
 	}
@@ -371,4 +410,14 @@ func networkSearch(getenv func(string) string) (bool, error) {
 		return false, fmt.Errorf("%s: want true or false, got %q", envNetworkSearch, v)
 	}
 	return on, nil
+}
+
+// observationBytes is what one result weighs in memory, as it is sent; a
+// result that cannot be encoded counts as a whole piece, so it ends the piece.
+func observationBytes(o submit.Observation) int {
+	b, err := json.Marshal(o)
+	if err != nil {
+		return searchPieceMaxBytes
+	}
+	return len(b)
 }

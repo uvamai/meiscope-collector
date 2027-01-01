@@ -69,6 +69,10 @@ func (p Policy) Valid() bool { return p.mode == full || p.mode == metadataOnly }
 // be compared by host. It is empty for the zero Policy.
 func (p Policy) Epoch() string { return p.epoch }
 
+// Hashed reports whether host names are hashed (metadata-only mode). The zero
+// Policy is not hashed; a caller that must fail closed checks Valid too.
+func (p Policy) Hashed() bool { return p.mode == metadataOnly }
+
 // KeyID is the ID of the key that names are hashed with, or empty.
 func (p Policy) KeyID() string {
 	id, _ := strings.CutPrefix(p.epoch, hashedEpoch)

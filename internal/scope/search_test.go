@@ -456,10 +456,7 @@ func TestSearchUnmapsExclusions(t *testing.T) {
 	sc := validSearchScope()
 	sc.Search.Ranges = []string{"10.20.0.0/28"}
 	sc.Policy.Deny = []string{"::ffff:10.20.0.0/125"}
-	old := hashing
-	hashing = true
-	defer func() { hashing = old }()
-	if err := sc.validate(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
+	if err := validateAs(&sc, true); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
 		t.Fatalf("mapped exclusion had no effect: %v", err)
 	}
 }
@@ -530,17 +527,33 @@ func TestSearchHashedRemainderNotFirstBlock(t *testing.T) {
 	}
 }
 
-// TestSearchHashingOffInShippedCode: the shipped default is hashing off, and
-// a block that hashing would refuse is still accepted.
-func TestSearchHashingOffInShippedCode(t *testing.T) {
-	if hashing {
-		t.Fatal("hashing check must stay off in this release step")
+// TestSearchHashedCollectorRefusesSmallBlock (M-R1): a signed /29 or /30 is
+// valid for a collector that sends host names, and refused by one that hashes
+// them; an order that is not a search is never refused by the rule.
+func TestSearchHashedCollectorRefusesSmallBlock(t *testing.T) {
+	for _, r := range []string{"10.20.0.0/29", "10.20.0.0/30"} {
+		sc := validSearchScope()
+		sc.Search.Ranges = []string{r}
+		if err := validateAs(&sc, false); err != nil {
+			t.Fatalf("%s refused by a collector that does not hash: %v", r, err)
+		}
+		if err := validateAs(&sc, true); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
+			t.Fatalf("%s accepted by a hashing collector: %v", r, err)
+		}
 	}
-	sc := validSearchScope()
-	sc.Search.Ranges = []string{"10.20.0.0/29"}
+	plain := Scope{}
+	if err := plain.CheckHashedSearch(true); err != nil {
+		t.Fatalf("an order without a search: %v", err)
+	}
+}
+
+// validateAs checks sc as the collector does before a search runs: the order
+// itself, then the smallest-block rule in the collector's own mode.
+func validateAs(sc *Scope, hashed bool) error {
 	if err := sc.validate(); err != nil {
-		t.Fatalf("a /29 refused with hashing off: %v", err)
+		return err
 	}
+	return sc.CheckHashedSearch(hashed)
 }
 
 // TestSearchUnmapsSingleMappedAddress: a single IPv4-mapped address exclusion
@@ -549,10 +562,7 @@ func TestSearchUnmapsSingleMappedAddress(t *testing.T) {
 	sc := validSearchScope()
 	sc.Search.Ranges = []string{"10.20.0.0/28"}
 	sc.Policy.Deny = []string{"::ffff:10.20.0.5", "::ffff:10.20.0.6", "::ffff:10.20.0.7"}
-	old := hashing
-	hashing = true
-	defer func() { hashing = old }()
-	if err := sc.validate(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
+	if err := validateAs(&sc, true); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fewer than 14") {
 		t.Fatalf("mapped single-address exclusions had no effect: %v", err)
 	}
 }

@@ -334,3 +334,31 @@ func TestSearchesKeepTheLastFinished(t *testing.T) {
 		t.Fatal("a running search replaced the kept one")
 	}
 }
+
+// TestReportInputFromTakesTheMode (M-R2): the input built from an order takes
+// OneNumber from the collector's mode, so a hashing collector's report has
+// exactly one number in every list, and a collector that sends names keeps one
+// per range.
+func TestReportInputFromTakesTheMode(t *testing.T) {
+	sc := &scope.Scope{ID: reportScope, Version: 3, Search: &scope.Search{Ranges: []string{"10.0.0.0/30", "10.0.1.0/30"}, Ports: []int{443}}}
+	ranges := []netip.Prefix{pfx("10.0.0.0/30"), pfx("10.0.1.0/30")}
+	st := State{Ranges: ranges, Ports: []int{443}, Addresses: Addresses(ranges, nil), Secret: fixedSecret(), LastStart: reportNow, Totals: zeros(2)}
+	for hashed, want := range map[bool]int{true: 1, false: 2} {
+		in, err := ReportInputFrom(sc, hashed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Now = reportNow
+		c := st.Report(in).Counts
+		for name, list := range map[string][]int{
+			"planned": c.Planned, "tried": c.Tried, "certificates": c.Certificates, "tls_without_certificate": c.TLSWithoutCertificate,
+			"open_without_tls": c.OpenWithoutTLS, "refused": c.Refused, "no_answer": c.NoAnswer, "own_errors": c.OwnErrors,
+			"name_attempts": c.NameAttempts, "names_left_out": c.NamesLeftOut, "addresses_answered": c.AddressesAnswered,
+			"addresses_excluded": c.AddressesExcluded, "addresses_denied": c.AddressesDenied, "known_silent": c.KnownSilent,
+		} {
+			if len(list) != want {
+				t.Errorf("hashed %v: %s has %d numbers, want %d", hashed, name, len(list), want)
+			}
+		}
+	}
+}

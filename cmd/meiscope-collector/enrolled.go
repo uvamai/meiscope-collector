@@ -439,6 +439,10 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	rt.sched.clk = deps.clk
 	rt.sched.keepStops(dir)
 	rt.sched.keepSearch(dir, searchOn)
+	rt.sched.search.hashed = func() bool {
+		p := rt.currentMode()
+		return !p.Valid() || p.Hashed()
+	}
 	rt.sched.scanState = func(ctx context.Context, known, searchKnown uint64) (submit.ScanState, error) {
 		// No call to the core before the mode lock and the mode are in hand,
 		// nor from a collector that may not collect: that is no answer.

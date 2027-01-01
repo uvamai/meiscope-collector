@@ -38,9 +38,11 @@ type ReportInput struct {
 	OneNumber bool
 }
 
-// ReportInputFrom takes the order's id, version, plan and windows from sc. The
+// ReportInputFrom takes the order's id, version, plan and windows from sc, and
+// OneNumber from hashed, the collector's own mode (true when the mode is not
+// known: a hashing collector sends one number for the whole search, M-R2). The
 // caller adds the local settings, the time and the pause.
-func ReportInputFrom(sc *scope.Scope) (ReportInput, error) {
+func ReportInputFrom(sc *scope.Scope, hashed bool) (ReportInput, error) {
 	ranges, exclusions, ports, err := sc.SearchPlan()
 	if err != nil {
 		return ReportInput{}, err
@@ -48,6 +50,7 @@ func ReportInputFrom(sc *scope.Scope) (ReportInput, error) {
 	return ReportInput{
 		ScopeID: sc.ID, Version: sc.Version,
 		Ranges: ranges, Exclusions: exclusions, Ports: ports, Policy: sc.Policy,
+		OneNumber: hashed,
 	}, nil
 }
 

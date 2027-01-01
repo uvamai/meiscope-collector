@@ -106,6 +106,7 @@ func newSearchSchedule(t *testing.T, deny string, answer func() (submit.ScanStat
 	ss.probeSchedule = newSchedule(src, keys, tr, quietLog(), d, allow, false)
 	ss.keepStops(dir)
 	ss.keepSearch(dir, true)
+	ss.search.hashed = func() bool { return false } // the test orders are /30s
 	ss.scanState = func(context.Context, uint64, uint64) (submit.ScanState, error) {
 		ss.asked.Add(1)
 		return answer()
@@ -507,5 +508,82 @@ func TestNetworkSearchSetting(t *testing.T) {
 		return ""
 	}); err == nil {
 		t.Error("checkSettings took MEISCOPE_NETWORK_SEARCH=maybe")
+	}
+}
+
+// TestHashingCollectorHoldsSmallBlockSearch (M-R1): a hashing collector, and
+// one whose mode is not known, does not run a signed search of a /30 (a block
+// that keeps fewer than 14 addresses); the same order runs when names are sent
+// as they are.
+func TestHashingCollectorHoldsSmallBlockSearch(t *testing.T) {
+	for name, hashed := range map[string]func() bool{"hashed": func() bool { return true }, "mode unknown": nil} {
+		t.Run(name, func(t *testing.T) {
+			ss := newSearchSchedule(t, "10.20.0.0/24", freshAnswer)
+			ss.search.hashed = hashed
+			ss.runOnce(t)
+			if _, ok := ss.next["search"]; ok || ss.search.lastAt != (time.Time{}) {
+				t.Fatal("a /30 search was scheduled on a hashing collector")
+			}
+			if !slices.Contains(ss.ran, "normal") {
+				t.Fatalf("schedule ran %v, want the normal order", ss.ran)
+			}
+		})
+	}
+	ss := newSearchSchedule(t, "10.20.0.0/24", freshAnswer)
+	ss.runOnce(t)
+	if _, ok := ss.next["search"]; !ok {
+		t.Fatal("the /30 search was not scheduled on a collector that does not hash")
+	}
+}
+
+// TestSearchPieceEndsAtResultLimit (M-R3): a piece whose kept results reach
+// the byte limit takes no new contact (the runner reports paused), keeps every
+// result it already has, sends them all and saves the position; the next piece
+// goes on from there. Below the limit the runner is not paused.
+func TestSearchPieceEndsAtResultLimit(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	big := submit.Observation{
+		Method: submit.MethodProbe, Outcome: submit.OutcomeCertSeen, Origin: submit.OriginSearch,
+		ObservedAt: time.Unix(1, 0).UTC(), ServedChain: [][]byte{make([]byte, 64<<10)},
+	}
+	ss.search.maxKept = 3 * observationBytes(big)
+	var pausedAfter []bool
+	var emitted int
+	ss.search.piece = func(_ context.Context, r *search.Runner, st search.State, emit func(submit.Observation) error) (search.State, search.Report, error) {
+		pausedAfter = nil
+		for !r.Paused() {
+			if err := emit(big); err != nil {
+				return st, search.Report{}, err
+			}
+			emitted++
+			st.Step++
+			pausedAfter = append(pausedAfter, r.Paused())
+			if emitted > 10 {
+				t.Fatal("the piece did not end at its result limit")
+			}
+		}
+		return st, search.Report{Attempts: len(pausedAfter)}, nil
+	}
+	var delivered int
+	ss.submit = func(_ context.Context, obs []submit.Observation) error {
+		delivered += len(obs)
+		return nil
+	}
+	sc := searchOrder(time.Now(), "search", time.Minute)
+	ss.runSearch(context.Background(), &sc, time.Now())
+	if !slices.Equal(pausedAfter, []bool{false, false, true}) {
+		t.Fatalf("runner paused after each result: %v, want [false false true]", pausedAfter)
+	}
+	if delivered != 3 || len(ss.search.pending) != 0 {
+		t.Fatalf("%d of 3 results sent, %d pending", delivered, len(ss.search.pending))
+	}
+	saved, err := search.Load(ss.search.path)
+	if err != nil || saved.Step != 3 {
+		t.Fatalf("position step %d (%v), want 3", saved.Step, err)
+	}
+	// The next piece starts with an empty count and goes on.
+	ss.runSearch(context.Background(), &sc, time.Now())
+	if delivered != 6 {
+		t.Fatalf("the next piece sent %d results in all, want 6", delivered)
 	}
 }

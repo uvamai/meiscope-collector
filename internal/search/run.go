@@ -216,6 +216,11 @@ func (r *Runner) HealthCandidates() int { return len(r.o.HealthCandidates) }
 // function was given).
 func (r *Runner) paused() bool { return r.o.Paused != nil && r.o.Paused() }
 
+// Paused reports whether the runner takes no new contact now because the
+// collector is paused or the caller asked the piece to end (Options.Paused).
+// Contacts already open finish and their results are emitted.
+func (r *Runner) Paused() bool { return r.paused() }
+
 // ReserveAhead is how many places of the sweep the position on disk is moved
 // past before they are contacted: at most this many are left out after a
 // crash (6.4 s at 10 per second), and the file is written once per that many.
@@ -1222,12 +1227,14 @@ func (r *Runner) probe(ctx context.Context, k contact, addr netip.Addr, port int
 	return out, nil
 }
 
-// pace waits for the start of a connection to a. A search with no health
-// check (no candidates) backs off on silence like an ordinary scan: each
-// timeout in a row in a's network doubles that network's interval. With a
-// health check, the check stops a search that meets silence instead.
+// pace waits for the start of a connection to a. While the health check has
+// no address to ask (no candidates were given, none answered, or none lies in
+// the current order, S-R1) the search backs off on silence like an ordinary
+// scan: each timeout in a row in a's network doubles that network's interval.
+// With addresses in the pool, the check stops a search that meets silence
+// instead.
 func (r *Runner) pace(ctx context.Context, a netip.Addr) error {
-	if len(r.o.HealthCandidates) == 0 {
+	if r.h == nil || len(r.h.pool) == 0 {
 		return r.o.Pacing.WaitBackedOff(ctx, r.o.Policy, r.totalRate, r.paused, a, r.silences[runner.NetworkOf(a)])
 	}
 	return r.o.Pacing.Wait(ctx, r.o.Policy, r.totalRate, r.paused, a)

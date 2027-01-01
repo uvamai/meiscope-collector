@@ -61,17 +61,13 @@ func TestCollectorCasesSearchLimits(t *testing.T) {
 	}
 	for _, c := range cases.SearchLimits {
 		t.Run(c.Name, func(t *testing.T) {
-			old := hashing
-			hashing = c.MetadataOnly
-			defer func() { hashing = old }()
-
 			sc := Scope{
 				ID: "case", TenantID: "tenant", Version: 1,
 				Search:        &Search{Ranges: c.Ranges, Ports: c.Ports, MaxPerSecond: 1},
 				Policy:        ScanPolicy{RatePer24: 1, Burst: 1, Deny: c.Deny},
 				Authorisation: Authorisation{By: "a@example.test", At: now, Document: "d"},
 			}
-			err := sc.validate()
+			err := validateAs(&sc, c.MetadataOnly)
 			if c.Valid {
 				if err != nil {
 					t.Fatalf("valid case: got %v, want it accepted", err)

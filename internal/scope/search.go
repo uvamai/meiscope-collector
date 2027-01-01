@@ -75,11 +75,6 @@ func isBlockedSearchPort(p int) bool {
 // ordinary target may still list such a port: the run then logs the override.
 func BlockedSearchPort(p int) bool { return isBlockedSearchPort(p) }
 
-// hashing is false until host-name hashing is released; the smallest-size rule
-// below is checked only when it is true. Tests set it to true to exercise the
-// rule.
-var hashing = false
-
 // minHashedRemainderPerBlock is how many addresses must stay in a /24 block
 // after exclusions when host-name hashing is on (a /28 has 16).
 const minHashedRemainderPerBlock = 14
@@ -106,7 +101,7 @@ func validateSearch(sc *Scope) error {
 	if sc.RescanIntervalSeconds < MinSearchInterval {
 		return bad("rescan_interval_seconds must be at least %d for a search", MinSearchInterval)
 	}
-	prefixes, addresses, err := searchRanges(sc.Search.Ranges)
+	_, addresses, err := searchRanges(sc.Search.Ranges)
 	if err != nil {
 		return err
 	}
@@ -116,14 +111,31 @@ func validateSearch(sc *Scope) error {
 	if addresses*uint64(len(sc.Search.Ports)) > MaxSearchAttempts {
 		return bad("more than %d attempts", MaxSearchAttempts)
 	}
+	if _, err := sc.searchExclusions(); err != nil {
+		return err
+	}
+	return sc.validateSearchPolicy()
+}
+
+// CheckHashedSearch applies the smallest-block rule (rule 5) of a verified
+// search order for a collector that hashes host names: every /24 block must
+// keep at least 14 addresses after the exclusions, so that a hashed result
+// cannot name one device. hashed is the collector's own mode at the time the
+// order is to run, not what the core says; a collector whose mode is not known
+// passes true. An order that is not a search passes.
+func (sc *Scope) CheckHashedSearch(hashed bool) error {
+	if sc.Search == nil || !hashed {
+		return nil
+	}
+	prefixes, _, err := searchRanges(sc.Search.Ranges)
+	if err != nil {
+		return err
+	}
 	exclusions, err := sc.searchExclusions()
 	if err != nil {
 		return err
 	}
-	if err := sc.validateSearchPolicy(); err != nil {
-		return err
-	}
-	if checkHashedRemainder(prefixes, exclusions, hashing) {
+	if checkHashedRemainder(prefixes, exclusions, true) {
 		return bad("a block would keep fewer than %d addresses to hash; leave it out, or search more of it", minHashedRemainderPerBlock)
 	}
 	return nil
