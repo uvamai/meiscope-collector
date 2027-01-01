@@ -297,6 +297,7 @@ var knownErrors = []struct {
 	{err: submit.ErrPrivateKeyMaterial},
 	{err: submit.ErrBadOrigin},
 	{err: submit.ErrScanStateInvalid},
+	{err: submit.ErrHealthTooLarge},
 	{err: scanstate.ErrNotSaved},
 	{err: runner.ErrNoSearchDialer},
 	{err: search.ErrDamaged},
