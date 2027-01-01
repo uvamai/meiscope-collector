@@ -34,6 +34,8 @@ jobs:
           version: v2.15.0
       - name: golangci-lint with the development tag
         run: golangci-lint run --build-tags devcredentials ./...
+      - name: golangci-lint of the real-vault tests
+        run: golangci-lint run --build-tags vaultreal ./test/vault/
       # The runs above leave out the files that are built only for Windows.
       - name: golangci-lint for Windows
         env:
@@ -153,6 +155,32 @@ jobs:
           name: zoo-packet-capture
           path: ${{ runner.temp }}/zoo.pcap
           retention-days: 14
+
+  vault:
+    name: vault reader (OpenBao)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      # OpenBao only, pinned by digest in test/vault/server_test.go. HashiCorp
+      # Vault is not run here (test/vault/README.md says how to run it).
+      - name: real OpenBao (raft, TLS, init, unseal, AppRole)
+        run: |
+          out="$RUNNER_TEMP/vault.txt"
+          task test:vault 2>&1 | tee "$out"
+          test "${PIPESTATUS[0]}" -eq 0
+          # A test that skips would pass silently: every case must have run.
+          for t in TestKVOneAndTwo TestNamespace TestRefusalsAndRights TestSealAndUnseal TestSecretIDs TestConnectionRules TestTokenLife TestStandby; do
+            grep -q -e "^--- PASS: $t " "$out" || { echo "::error::$t did not pass"; exit 1; }
+          done
+          # Nor may a subtest, or a test that is not in the list above, skip.
+          if grep -nE -e '--- SKIP' "$out"; then echo "::error::a test skipped"; exit 1; fi
 
   recall:
     name: seeded-estate recall

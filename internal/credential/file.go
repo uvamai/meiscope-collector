@@ -3,6 +3,8 @@ package credential
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,8 +118,12 @@ func (c Contents) Get(ref string) (Secret, bool) { v, ok := c.values[ref]; retur
 // written again.
 var ErrVaultNames = errors.New(`credential file: the list of names that come from the vault is damaged: run "credential vault use" again, or "credential vault off" to stop using the vault`)
 
-// Refs returns the names that have a value, sorted.
-func (c Contents) Refs() []string { return slices.Sorted(maps.Keys(c.values)) }
+// Refs returns the names that have a value, sorted, without the collector's
+// own key of the sign-in marks, which nobody sets.
+func (c Contents) Refs() []string {
+	out := slices.Sorted(maps.Keys(c.values))
+	return slices.DeleteFunc(out, func(k string) bool { return k == RefSignInMarkKey })
+}
 
 // Raw returns the bytes of the credential file as they are on the disk,
 // without decrypting them, for a check whether the file changed.
@@ -152,7 +158,7 @@ func contents(m map[string]string) (Contents, error) {
 }
 
 // Refs lists the names the file holds (never the values), without the mark
-// for the vault. A name that is not a valid reference is listed too, so that
+// for the vault and without the key of the sign-in marks. A name that is not a valid reference is listed too, so that
 // the admin sees it: whoever prints the list must not print it as it is.
 func (f FileSource) Refs() ([]string, error) {
 	m, err := f.load()
@@ -161,7 +167,7 @@ func (f FileSource) Refs() ([]string, error) {
 	}
 	out := make([]string, 0, len(m))
 	for k := range m {
-		if k != vaultNamesEntry {
+		if k != vaultNamesEntry && k != RefSignInMarkKey {
 			out = append(out, k)
 		}
 	}
@@ -450,6 +456,22 @@ func (l *Locked) SetVaultNames(names []string) error {
 	})
 }
 
+// addSignInMarkKey adds the key that the count of vault sign-ins uses to
+// recognise the same secret id without holding it, if it is missing. Every
+// write of the file makes it, so that it is there before the first sign-in.
+func addSignInMarkKey(m map[string]string) error {
+	if m[RefSignInMarkKey] != "" {
+		return nil
+	}
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		return err
+	}
+	m[RefSignInMarkKey] = base64.StdEncoding.EncodeToString(k)
+	clear(k)
+	return nil
+}
+
 // Contents is FileSource.Contents under the lock.
 func (l *Locked) Contents() (Contents, error) {
 	m, err := l.load()
@@ -476,6 +498,9 @@ func (l *Locked) change(create bool, edit func(m map[string]string) error) error
 		return err
 	}
 	if err := edit(m); err != nil {
+		return err
+	}
+	if err := addSignInMarkKey(m); err != nil {
 		return err
 	}
 	ids, err := l.file.identities()

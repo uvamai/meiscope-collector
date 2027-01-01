@@ -82,7 +82,7 @@ func TestRootSetsUpCredentialsForTheService(t *testing.T) {
 			t.Errorf("%s: %d:%d %v", name, s.Uid, s.Gid, st.Mode())
 		}
 	}
-	if out, err := call("", "list"); err != nil || strings.TrimSpace(out) != "api_token" {
+	if out, err := call("", "list"); err != nil || strings.TrimSpace(out) != "file   api_token" {
 		t.Errorf("list as root: %v, %q", err, out)
 	}
 }

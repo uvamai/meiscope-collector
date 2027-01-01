@@ -844,6 +844,8 @@ type enrolledStatus struct {
 	Scopes        scopesync.Status `json:"scopes"`
 	Probing       scheduleStatus   `json:"probing"`
 	CT            ctPollState      `json:"ct"`
+	// Credentials is there when credentials come from a vault.
+	Credentials *credentialStatus `json:"credentials,omitempty"`
 }
 
 // blockedByLock: the service does not hold statedir.PrivacyLock (waitForMode).
@@ -994,6 +996,7 @@ func (rt *enrolledRuntime) status() enrolledStatus {
 	if rt.ctPoll != nil {
 		st.CT.Interval = rt.ctEvery.String()
 	}
+	st.Credentials = openReaders.status()
 	return st
 }
 

@@ -95,7 +95,7 @@ func TestCredentialCommandInReleaseBuild(t *testing.T) {
 		t.Fatalf("set: %d %s %s", code, o, e)
 	}
 	out, _, code := runBinary(t, bin, env, "", "credential", "list")
-	if code != 0 || strings.TrimSpace(out) != "fleet_api_token" {
+	if code != 0 || strings.TrimSpace(out) != "file   fleet_api_token" {
 		t.Fatalf("list: %d %q", code, out)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "c.age")) //nolint:gosec // test-only

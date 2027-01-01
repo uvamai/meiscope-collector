@@ -50,7 +50,7 @@ func TestCredentialCmdInProcess(t *testing.T) {
 	if err := call("synthetic-value-1\r\n", "set", "fleet_api_token"); err != nil || strings.Contains(out.String(), "synthetic-value-1") {
 		t.Fatalf("set: %v %s", err, out.String())
 	}
-	if err := call("", "list"); err != nil || strings.TrimSpace(out.String()) != "fleet_api_token" {
+	if err := call("", "list"); err != nil || strings.TrimSpace(out.String()) != "file   fleet_api_token" {
 		t.Fatalf("list: %v %q", err, out.String())
 	}
 	src, ok, err := fileSource(getenv)
@@ -348,7 +348,7 @@ func TestCredentialListControlsNoTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if len(lines) != len(names) || !slices.Contains(lines, "api_token") || !slices.Contains(lines, `"\x1b]0;title\a" (not a credential name)`) {
+	if len(lines) != len(names) || !slices.Contains(lines, "file   api_token") || !slices.Contains(lines, `file   "\x1b]0;title\a" (not a credential name)`) {
 		t.Errorf("%q", lines)
 	}
 	for _, l := range lines {
