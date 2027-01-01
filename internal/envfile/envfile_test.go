@@ -62,6 +62,7 @@ func TestParseCollectorEnvSwitchedOn(t *testing.T) {
 		"MEISCOPE_STATUS_REMOTE":  "false",
 		"MEISCOPE_LOG_LEVEL":      "info",
 		"MEISCOPE_LOG_FORMAT":     "json",
+		"MEISCOPE_NETWORK_SEARCH": "false",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
