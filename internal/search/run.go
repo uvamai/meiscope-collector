@@ -210,6 +210,10 @@ func (r *Runner) trialSize() int {
 
 // paused reports whether the collector is paused (always false when no pause
 // function was given).
+// HealthCandidates is how many candidates the runner was given to seed the
+// health check (before the MaxPool cap and the order's own checks).
+func (r *Runner) HealthCandidates() int { return len(r.o.HealthCandidates) }
+
 func (r *Runner) paused() bool { return r.o.Paused != nil && r.o.Paused() }
 
 // ReserveAhead is how many places of the sweep the position on disk is moved

@@ -229,8 +229,12 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		NotAfter:  sc.NotAfter,
 		SkipAddrs: skipAddrs,
 		SkipPorts: skipPorts,
-		Save:      func(st search.State) error { return st.Save(s.search.path) },
-		Paused:    func() bool { return !s.gate.MaySearch(searchFresh) },
+		// The endpoints earlier searches found seed the health check; the
+		// runner asks at most MaxPool of them, spread over the blocks, and only
+		// those the current order still allows.
+		HealthCandidates: st.Endpoints,
+		Save:             func(st search.State) error { return st.Save(s.search.path) },
+		Paused:           func() bool { return !s.gate.MaySearch(searchFresh) },
 	}, d, st.Secret, st.Addresses, st.Ports)
 	if err != nil {
 		s.log.ErrorContext(ctx, "search not run", "error", err)

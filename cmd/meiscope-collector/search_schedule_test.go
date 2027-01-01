@@ -382,6 +382,32 @@ func TestSearchNeverContactsOwnAddress(t *testing.T) {
 	}
 }
 
+// TestSearchSeedsHealthCheckFromFoundEndpoints: the first piece has no
+// endpoints, so no health candidates; the endpoints it found are saved and
+// seed the health check of the next piece.
+func TestSearchSeedsHealthCheckFromFoundEndpoints(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	var seen []int
+	found := []search.Endpoint{
+		{Addr: netip.MustParseAddr("10.20.0.1"), Port: 443},
+		{Addr: netip.MustParseAddr("10.20.0.3"), Port: 443},
+	}
+	ss.search.piece = func(_ context.Context, r *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+		seen = append(seen, r.HealthCandidates())
+		if len(st.Endpoints) == 0 {
+			st.Endpoints = found
+		}
+		return st, search.Report{}, nil
+	}
+	ctx := context.Background()
+	o := searchOrder(time.Now(), "search", time.Minute)
+	ss.runSearch(ctx, &o, time.Now())
+	ss.runSearch(ctx, &o, time.Now())
+	if len(seen) != 2 || seen[0] != 0 || seen[1] != len(found) {
+		t.Fatalf("health candidates per piece %v, want [0 %d]", seen, len(found))
+	}
+}
+
 // TestSharedStateDirRunsNoSearch: a state directory other users could change
 // holds no search position, so no search runs.
 func TestSharedStateDirRunsNoSearch(t *testing.T) {
