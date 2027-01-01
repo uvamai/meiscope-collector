@@ -167,7 +167,7 @@ func TestSearchAndScanShareOneRate(t *testing.T) {
 	shared := ordinary.SharedPacer()
 
 	var tgts []scope.Target
-	for range 20 {
+	for range 40 {
 		tgts = append(tgts, scope.Target{Host: "127.0.0.1", Port: l.port()})
 	}
 	sc := &scope.Scope{
@@ -199,9 +199,9 @@ func TestSearchAndScanShareOneRate(t *testing.T) {
 	}()
 	wg.Wait()
 
-	l.waitAccepts(t, 40)
-	if got := l.acceptsN(); got != 40 {
-		t.Fatalf("combined run made %d connections, want 40 (20 scan + 20 search)", got)
+	l.waitAccepts(t, 60)
+	if got := l.acceptsN(); got != 60 {
+		t.Fatalf("combined run made %d connections, want 60 (40 scan + 20 search)", got)
 	}
 	if m := l.maxInWindow(time.Second); m > 11 {
 		t.Fatalf("combined rate: %d connections in a one-second window, want at most 11", m)

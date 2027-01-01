@@ -19,6 +19,7 @@ func TestSearchSizeLimitRefusedBeforeDial(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := validSearchScope()
 			s.Search.Ranges = ranges
+			s.Search.Ports = []int{443} // one port, so only the address limit can fire
 			if _, err := Verify(sign(t, priv, s), pub, now); !errors.Is(err, ErrInvalid) {
 				t.Errorf("got %v, want refused", err)
 			}
