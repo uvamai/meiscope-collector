@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,7 +82,7 @@ func TestSearchCancelClosesOpenConnection(t *testing.T) {
 func TestSearchPauseStopsNewDial(t *testing.T) {
 	l := newAcceptListener(t, nil)
 	addrs := addrsN(16)
-	paused := false
+	var paused atomic.Bool
 	r := NewRunner(Options{
 		Clock:        clock.System{},
 		Pacing:       runner.NewSharedPacer(clock.System{}),
@@ -89,7 +90,7 @@ func TestSearchPauseStopsNewDial(t *testing.T) {
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1, ConnectTimeoutSeconds: 5},
 		Probe:        func(ctx context.Context, _ netip.Addr, _ int) ProbeOutcome { return l.dialOnce(ctx) },
 		Emit:         (&obsSink{}).emit,
-		Paused:       func() bool { return paused },
+		Paused:       paused.Load,
 	}, fixedSecret(), addrs, []int{443})
 
 	done := make(chan struct{})
@@ -105,7 +106,7 @@ func TestSearchPauseStopsNewDial(t *testing.T) {
 	if l.acceptsN() == 0 {
 		t.Fatal("no connection opened")
 	}
-	paused = true
+	paused.Store(true)
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
