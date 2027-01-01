@@ -73,6 +73,8 @@ func TestCoreLinkNegotiatesHybridKeyExchange(t *testing.T) {
 
 // A curve list that leaves the hybrid group out turns post-quantum key
 // exchange off without any error, so the code of the core link sets none.
+// The check walks the fixed list of folders below; a new package on the link
+// has to be added to it.
 // Scanning code is not covered: it has its own rules for targets.
 func TestNoCurveListOnCoreLink(t *testing.T) {
 	files := 0
