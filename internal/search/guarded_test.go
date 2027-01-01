@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -224,4 +225,59 @@ func mustAllow(t *testing.T, s string) *probe.InternalAllow {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// TestWiredSearchPauseClosesOpenConnection (S-R2, I7): a pause of the
+// collector's runner closes a search connection that is already open. The
+// listener accepts and never answers the TLS handshake; the connection timeout
+// is 5 s, and the pause must close it within 1 s.
+func TestWiredSearchPauseClosesOpenConnection(t *testing.T) {
+	loopbackPrivate(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted, closed := make(chan struct{}, 1), make(chan struct{}, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		accepted <- struct{}{}
+		_, _ = io.Copy(io.Discard, conn) // returns when the collector closes its side
+		closed <- struct{}{}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	rr := runner.New(runner.Options{InternalAllow: mustAllow(t, "127.0.0.0/8")})
+	d := rr.SearchDialer(5 * time.Second)
+	addrs := []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	r, err := NewGuarded(Options{Clock: clock.System{}, MaxPerSecond: 10, Policy: scope.ScanPolicy{RatePer24: 1, Burst: 1, ConnectTimeoutSeconds: 5}, Pacing: d.Pacer(), Emit: (&obsSink{}).emit}, d, fixedSecret(), addrs, []int{port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true})
+	}()
+	select {
+	case <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the search did not connect")
+	}
+	paused := time.Now()
+	rr.Pause()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("the open search connection was not closed within 1 s of the pause")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the search piece did not end within 1 s of the pause")
+	}
+	t.Logf("closed %v after the pause", time.Since(paused))
 }
