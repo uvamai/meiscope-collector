@@ -16,6 +16,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/runner"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/scopesync"
+	"github.com/uvamai/meiscope-collector/internal/search"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
@@ -217,5 +218,33 @@ func TestHealthReportFromRuntime(t *testing.T) {
 	}
 	if _, err := rt.healthReport(&healthSince{}); !errors.Is(err, errNotMeasured) {
 		t.Fatalf("a report was built under the old contract: %v", err)
+	}
+}
+
+// TestHealthSearchesFromTheKeptPosition: the searches part is the search the
+// collector keeps, judged against the order it holds; one number per list
+// when it hashes; nothing without a search.
+func TestHealthSearchesFromTheKeptPosition(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	const id = "0b6f3a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b" // the core issues uuids
+	sc := searchOrder(time.Now(), id, time.Minute)
+	if got := ss.searchReports([]*scope.Scope{&sc}); got != nil {
+		t.Fatalf("searches before any search: %+v", got)
+	}
+	ss.search.piece = func(_ context.Context, _ *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+		st.Step++
+		return st, search.Report{Attempts: 1}, nil
+	}
+	ss.runSearch(context.Background(), &sc, time.Now())
+	got := ss.searchReports([]*scope.Scope{&sc})
+	if len(got) != 1 || got[0].ScopeID != id || got[0].Version != 1 || len(got[0].Counts.Planned) != 1 {
+		t.Fatalf("searches %+v", got)
+	}
+	if err := health.CheckSearch(got[0]); err != nil {
+		t.Fatalf("the search report breaks the contract: %v", err)
+	}
+	ss.search.hashed = func() bool { return true }
+	if got := ss.searchReports([]*scope.Scope{&sc}); len(got) != 1 || got[0].State != "not_allowed" {
+		t.Fatalf("a /30 search on a hashing collector: %+v", got)
 	}
 }
