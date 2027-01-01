@@ -85,6 +85,13 @@ tasks:
         docker compose -f test/zoo/compose.yml exec -T mail setup email add zoo@zoo.example.test "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
       - go test -tags zoo -count=1 -v ./test/zoo/
 
+  test:vault:
+    desc: Vault reader against a real OpenBao (Docker; raft, TLS, init, unseal, AppRole; image pinned by digest in test/vault/server_test.go)
+    env:
+      MEISCOPE_VAULT_TEST: openbao
+    cmds:
+      - go test -tags vaultreal -count=1 -v ./test/vault/
+
   test:embeddedzoo:
     desc: Probe tests against the embedded TLS zoo and OT simulators (Docker; test/embedded-zoo/compose.yml)
     env:

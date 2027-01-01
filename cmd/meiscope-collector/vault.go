@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/advice"
@@ -23,9 +27,144 @@ import (
 
 const envBufferKeyRef = "MEISCOPE_BUFFER_KEY_REF"
 
-// newVaultReader builds the reader for a vault setup; tests replace it. This
-// version has none, so no setup can be installed with it.
-var newVaultReader = func(*vault.Config) (vault.Reader, error) { return nil, vault.ErrNoReader }
+// newVaultReader builds the reader for a vault setup; tests replace it. Only a
+// HashiCorp Vault or OpenBao can be read in this version.
+var newVaultReader = func(conf *vault.Config, getenv func(string) string, own vault.OwnFunc, src credential.Source) (vault.Reader, error) {
+	if conf.HashiCorp == nil {
+		return nil, vault.ErrNoReader
+	}
+	o := vault.Options{StateDir: stateDir(getenv), Service: vaultService.Load(), Own: own, Note: vaultNote, NoPause: vaultNoPause.Load()}
+	if conf.HashiCorp.Proxy == vault.ProxyCollector {
+		cfg := egress.LoadConfig(getenv)
+		cfg.CABundle = "" // the vault's CA comes from the setup only
+		t, err := egress.Transport(cfg, src, egress.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("the collector's proxy settings: %w", err)
+		}
+		o.ProxyBase = t
+	}
+	r, err := vault.NewHashiCorp(conf, o)
+	if err != nil {
+		return nil, err
+	}
+	openReaders.add(r)
+	openReaders.track(conf.HashiCorp.Address, conf.Names(), r)
+	return r, nil
+}
+
+// vaultService is set while this process is the collector's service: it counts
+// sign-ins in memory when the count file cannot be used.
+var vaultService atomic.Bool
+
+// vaultNote writes what the reader has to say to the log.
+var vaultNote = func(s string) { slog.Warn("vault", "detail", s) }
+
+// openReaders are the readers of this process; their tokens are revoked at its
+// end.
+var openReaders readers
+
+type readers struct {
+	mu      sync.Mutex
+	list    []interface{ Close() }
+	tracked []trackedReader
+}
+
+// trackedReader is a reader whose names /status shows.
+type trackedReader struct {
+	address string
+	names   []string
+	r       interface {
+		Status() (map[string]vault.NameStatus, bool)
+	}
+}
+
+func (r *readers) track(address string, names []string, s interface {
+	Status() (map[string]vault.NameStatus, bool)
+},
+) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tracked = append(r.tracked, trackedReader{address: address, names: names, r: s})
+}
+
+// credentialStatus is the part of GET /status about credentials from a vault:
+// per name its source, last success and the class of the last error; never a
+// value, path or the vault's text.
+type credentialStatus struct {
+	Vault string `json:"vault"`
+	// SignInCount is file, or memory when the count file cannot be used.
+	SignInCount string                     `json:"signin_count"`
+	Names       map[string]credentialState `json:"names"`
+}
+
+type credentialState struct {
+	Source      string    `json:"source"`
+	LastSuccess time.Time `json:"last_success,omitzero"`
+	LastError   time.Time `json:"last_error,omitzero"`
+	ErrorClass  string    `json:"error_class,omitempty"`
+}
+
+// status merges what every reader of this process saw; nil without a vault.
+func (r *readers) status() *credentialStatus {
+	r.mu.Lock()
+	tracked := slices.Clone(r.tracked)
+	r.mu.Unlock()
+	if len(tracked) == 0 {
+		return nil
+	}
+	out := &credentialStatus{SignInCount: "file", Names: map[string]credentialState{}}
+	for _, t := range tracked {
+		out.Vault = vaultOrigin(t.address)
+		st, memory := t.r.Status()
+		if memory {
+			out.SignInCount = "memory"
+		}
+		for _, n := range t.names {
+			cur := out.Names[n]
+			cur.Source = "vault"
+			s := st[n]
+			if s.LastSuccess.After(cur.LastSuccess) {
+				cur.LastSuccess = s.LastSuccess
+			}
+			if s.LastError.After(cur.LastError) {
+				cur.LastError, cur.ErrorClass = s.LastError, s.ErrorClass
+			}
+			out.Names[n] = cur
+		}
+	}
+	for n, c := range out.Names {
+		if c.LastSuccess.After(c.LastError) {
+			c.ErrorClass = "" // it works again
+			out.Names[n] = c
+		}
+	}
+	return out
+}
+
+// vaultOrigin is the scheme and host of a vault's address.
+func vaultOrigin(address string) string {
+	if u, err := url.Parse(address); err == nil && u.Host != "" {
+		return u.Scheme + "://" + u.Host
+	}
+	return ""
+}
+
+func (r *readers) add(c interface{ Close() }) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list = append(r.list, c)
+}
+
+// closeAll revokes the tokens, each in at most two seconds.
+func (r *readers) closeAll() {
+	r.mu.Lock()
+	list := r.list
+	r.list = nil
+	r.mu.Unlock()
+	for _, c := range list {
+		c.Close()
+	}
+}
 
 // vaultEnv is what a vault setup must fit on this host.
 func vaultEnv(getenv func(string) string) vault.Env {
@@ -44,8 +183,22 @@ func vaultEnv(getenv func(string) string) vault.Env {
 // withVault puts the vault setup of this host, if there is one, in front of
 // the local source. file is nil when no credential file is set up.
 func withVault(getenv func(string) string, file *credential.FileSource, other credential.Source) credential.Source {
-	return vault.Open(stateDir(getenv), vaultEnv(getenv), file, other, nil)
+	var src *vault.Source
+	src = vault.OpenWith(stateDir(getenv), vaultEnv(getenv), file, other, func(c *vault.Config, own vault.OwnFunc) (vault.Reader, error) {
+		return newVaultReader(c, getenv, own, laterSource{&src})
+	})
+	return src
 }
+
+// laterSource is a source that exists only after the reader is built: the
+// proxy login is read when a connection is made.
+type laterSource struct{ p **vault.Source }
+
+func (l laterSource) Get(ctx context.Context, ref string) (credential.Secret, error) {
+	return (*l.p).Get(ctx, ref)
+}
+
+func (l laterSource) For(user string) credential.Source { return (*l.p).For(user) }
 
 const vaultUsage = "usage: credential vault use FILE [--remove-file-values] | off [--yes]"
 
@@ -98,7 +251,8 @@ func vaultUse(ctx context.Context, path string, remove bool, stdout io.Writer, g
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	reader, err := newVaultReader(conf)
+	own := vault.OwnFunc(file.Get)
+	reader, err := newVaultReader(conf, getenv, own, file)
 	if err != nil {
 		return err
 	}

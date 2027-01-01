@@ -199,10 +199,10 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	flags := flag.NewFlagSet("credential", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	if len(args) == 0 {
-		return errors.New("usage: credential init | set REF (value on stdin) | delete REF | list")
+		return errors.New("usage: credential init | set REF (value on stdin) | delete REF | list | check [NAME...] [--json] | vault")
 	}
 	sub, rest := args[0], args[1:]
-	if sub != "vault" { // it has flags of its own
+	if sub != "vault" && sub != "check" { // they have flags of their own
 		if err := flags.Parse(rest); err != nil {
 			return err
 		}
@@ -266,14 +266,12 @@ func credentialCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	case "vault":
 		return vaultCmd(ctx, rest, stdout, stderr, getenv, src)
 	case "list":
-		refs, err := src.Refs()
-		if err != nil {
-			return err
+		if flags.NArg() != 0 {
+			return errors.New("usage: credential list")
 		}
-		for _, r := range refs {
-			fmt.Fprintln(stdout, showRef(r))
-		}
-		return nil
+		return listCredentials(stdout, stderr, getenv, src)
+	case "check":
+		return vaultCheck(ctx, rest, stdout, stderr, getenv, src)
 	default:
 		return fmt.Errorf("unknown credential subcommand %q", sub)
 	}

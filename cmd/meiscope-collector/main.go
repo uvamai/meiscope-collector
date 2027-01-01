@@ -91,6 +91,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 			fmt.Fprintf(stderr, "meiscope-collector: warning: %s\n", w)
 		}
 	}
+	defer openReaders.closeAll() // the vault's tokens end with the process
 	var err error
 	switch args[0] {
 	case "version":
@@ -148,6 +149,11 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 		return err
 	}
 	shown = m
+	vaultService.Store(true)
+	defer vaultService.Store(false)
+	oldNote := vaultNote
+	vaultNote = func(s string) { log.Warn("vault", "detail", s) }
+	defer func() { vaultNote = oldNote }()
 	dir := stateDir(getenv)
 	// Waits for an enrol that is under way.
 	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)

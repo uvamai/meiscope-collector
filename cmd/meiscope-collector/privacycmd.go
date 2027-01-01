@@ -162,6 +162,10 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 	}
 	if !marked {
 		mark = identity.Mark{}
+	} else if _, err := placeOf(src); err != nil && !errors.Is(err, credential.ErrVaultNames) {
+		// No command can use that file; the way on says whether the state
+		// directory still has the key.
+		return withWay(keyNotSetUp(err), wayOn(getenv, mark.KeyID))
 	} else if rotationBegun(getenv, mark.KeyID) {
 		return plain("the change of the hostname key was begun and not finished: run privacy rotate again to finish it, or privacy disable to go on without this mode; nothing was changed")
 	}
@@ -171,7 +175,7 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 			return keyNotSetUp(err)
 		}
 	}
-	key, err := setUpKey(ctx, src, mark.KeyID, given, waiting)
+	key, err := setUpKey(ctx, src, mark.KeyID, wayOn(getenv, mark.KeyID), given, waiting)
 	if err != nil {
 		return keyNotSetUp(err)
 	}
@@ -248,7 +252,7 @@ func lockSetup(ctx context.Context, dir string) (*statedir.Lock, error) {
 // The caller holds statedir.PrivacyLock. The lock of the credential file is given
 // back before this returns, because the lock for the mark comes before it. The
 // errors can name files: only keyNotSetUp makes a text of them.
-func setUpKey(ctx context.Context, src credential.FileSource, markID string, given privacy.Key, waiting credential.Secret) (key privacy.Key, err error) {
+func setUpKey(ctx context.Context, src credential.FileSource, markID string, way error, given privacy.Key, waiting credential.Secret) (key privacy.Key, err error) {
 	choose := func() (withFile bool, err error) {
 		stored, none, err := keyIn(src)
 		if err != nil {
@@ -261,7 +265,7 @@ func setUpKey(ctx context.Context, src credential.FileSource, markID string, giv
 		} else {
 			withFile = true
 		}
-		key, err = chooseKey(markID, stored, given, waiting)
+		key, err = chooseKey(markID, way, stored, given, waiting)
 		return withFile, err
 	}
 	// First without the lock, whose directory and file would be made for it.
@@ -289,8 +293,9 @@ func setUpKey(ctx context.Context, src credential.FileSource, markID string, giv
 // chooseKey returns the stored key, or else the given one, the one that waits in
 // the state directory although settings name another place, or a new one. A stored
 // key is never replaced. With markID, the id of the key in a mark that is there,
-// no key is made and no other one is taken: every host would get a new name.
-func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiting credential.Secret) (privacy.Key, error) {
+// no key is made and no other one is taken: every host would get a new name. The
+// refusal then ends with way (wayOn).
+func chooseKey(markID string, way error, stored credential.Secret, given privacy.Key, waiting credential.Secret) (privacy.Key, error) {
 	key := given
 	if stored.Empty() && !given.Valid() {
 		stored = waiting
@@ -301,7 +306,7 @@ func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiti
 			if markID == "" {
 				return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup, or run privacy disable, which removes the damaged key, and then this command again", err)
 			}
-			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+orKeyLost, err)
+			return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+way.Error(), err)
 		}
 		if given.Valid() && given.ID() != key.ID() {
 			return privacy.Key{}, credential.ErrOtherHostnameKey
@@ -309,9 +314,9 @@ func chooseKey(markID string, stored credential.Secret, given privacy.Key, waiti
 	}
 	switch {
 	case markID != "" && !key.Valid():
-		return privacy.Key{}, plain("this collector is set up for metadata-only mode, but its key is gone: put the credential file and its key file back from your backup, or give the key with --key-file -" + orKeyLost)
+		return privacy.Key{}, withWay(plain("this collector is set up for metadata-only mode, but its key is gone: put the credential file and its key file back from your backup, or give the key with --key-file -"), way)
 	case markID != "" && key.ID() != markID:
-		return privacy.Key{}, plain("this is not the hostname key that this collector was set up with: put the right one back from your backup" + orKeyLost)
+		return privacy.Key{}, withWay(plain("this is not the hostname key that this collector was set up with: put the right one back from your backup"), way)
 	case !key.Valid():
 		return privacy.NewKey(), nil
 	}

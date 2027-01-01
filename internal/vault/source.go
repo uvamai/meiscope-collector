@@ -113,18 +113,37 @@ type Source struct {
 	conf   *Config // nil: none, or not usable
 	broken error   // why conf is nil although a setup is there
 	reader Reader  // nil: this program has none
+	noRead error   // why reader is nil
 	user   string
 }
+
+// ReaderMaker builds the reader for a setup. own reads the collector's own
+// secrets, such as the secret id that opens the vault.
+type ReaderMaker func(c *Config, own OwnFunc) (Reader, error)
 
 // Open returns the source for the setup in dir, which is read once, here. A
 // setup that cannot be used is not an error of Open: it stops the credentials
 // that come from the vault, and nothing else.
 func Open(dir string, env Env, file *credential.FileSource, other credential.Source, reader Reader) *Source {
-	s := &Source{file: file, other: other, env: env, reader: reader}
+	return OpenWith(dir, env, file, other, func(*Config, OwnFunc) (Reader, error) {
+		if reader == nil {
+			return nil, ErrNoReader
+		}
+		return reader, nil
+	})
+}
+
+// OpenWith is Open with a reader that build makes when there is a setup.
+func OpenWith(dir string, env Env, file *credential.FileSource, other credential.Source, build ReaderMaker) *Source {
+	s := &Source{file: file, other: other, env: env}
 	conf, err := Load(dir, env)
 	switch {
 	case err == nil:
 		s.conf = conf
+		s.reader, s.noRead = build(conf, s.Own)
+		if s.reader == nil && s.noRead == nil {
+			s.noRead = ErrNoReader
+		}
 	case !errors.Is(err, fs.ErrNotExist):
 		s.broken = err
 	}
@@ -213,7 +232,7 @@ func (s *Source) read(ctx context.Context, ref string, e Entry) (credential.Secr
 		return credential.Secret{}, fmt.Errorf("%w: %s is for %s only", ErrOtherUse, ref, e.For)
 	}
 	if s.reader == nil {
-		return credential.Secret{}, ErrNoReader
+		return credential.Secret{}, fmt.Errorf("vault: %w", s.noRead)
 	}
 	v, err := s.reader.Read(ctx, ref, e)
 	if err != nil {
