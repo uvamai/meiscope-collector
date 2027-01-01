@@ -796,10 +796,12 @@ The command changes nothing in these three cases:
   key, see above.
 - **A credential file is there and cannot be read.** It may hold the hostname key.
   Put it and its key file back from the same backup. Without a backup, move both
-  files away and run the command again, with `--key-lost` if the service has no
-  `MEISCOPE_CREDENTIAL_FILE`. Then run `credential init` and store the
-  credentials again. The names that were sent with the key can then no longer be
-  looked up.
+  files away and run the command that the message names: `privacy init` when the
+  state directory still has a copy of the key (no host gets a new name),
+  `privacy rotate` when a change of the key was begun, or `privacy rotate
+  --key-lost` when the key is lost for good (the names that were sent with it
+  can then no longer be looked up). The command makes a new credential file and
+  key file; store the other credentials again with `credential set`.
 
 ### Locks in the state directory
 

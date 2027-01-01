@@ -126,27 +126,46 @@ const orKeyLost = ", or, if it is lost for good, run \"meiscope-collector privac
 // the file that the service uses has none that can be used: the end of a sentence
 // about that backup (withWay). "privacy rotate --key-lost" refuses while the key is
 // still in the state directory, where a command without the settings of the service
-// stores it.
+// stores it. Every command also refuses a credential file that is there and cannot
+// be read, so without a backup that file and its key file are moved away first.
 func wayOn(getenv func(string) string, markID string) error {
 	src, elsewhere, err := credentialFiles(getenv)
-	if err != nil || !elsewhere {
+	if err != nil {
 		return plain(orKeyLost)
 	}
 	used, err := placeOf(src)
-	if err != nil && !errors.Is(err, credential.ErrVaultNames) {
+	unread := err != nil && !errors.Is(err, credential.ErrVaultNames)
+	if !elsewhere {
+		if unread {
+			return plain(orMoveKeyLost)
+		}
 		return plain(orKeyLost)
 	}
 	other, _ := placeOf(defaultFiles(getenv))
 	switch {
+	case other.begun(markID) && unread:
+		return plain(orMoveAway + "\"meiscope-collector privacy rotate\" again: it finishes the change of the key that was begun, with the keys in the state directory." + storeAgain)
 	case other.begun(markID):
 		return plain(", or run \"meiscope-collector privacy rotate\" again: a change of the key was begun and not finished")
 	case !other.key.Valid() || other.key.ID() != markID:
+		if unread {
+			return plain(orMoveKeyLost)
+		}
 		return plain(orKeyLost)
+	case unread:
+		return plain(orMoveAway + "\"meiscope-collector privacy init\" without --key-file: it takes the right key from " + credential.DefaultFile + " in the state directory, and no host gets a new name." + storeAgain)
 	case used.stored: // "privacy init" never replaces a key, also not a damaged one
 		return plain(", or run \"meiscope-collector privacy rotate\": the right key is still in " + credential.DefaultFile + " in the state directory, but every host can get a new name")
 	}
 	return plain(", or run \"meiscope-collector privacy init\" without --key-file: it takes the right key from " + credential.DefaultFile + " in the state directory, and no host gets a new name")
 }
+
+// The ways on when the file that the service uses is there and cannot be read.
+const (
+	orMoveAway    = ", or, without a backup, move both away and run "
+	storeAgain    = " Then store the other credentials of that file again with \"meiscope-collector credential set\""
+	orMoveKeyLost = ", or, without a backup, move both away and, if the key is lost for good, run \"meiscope-collector privacy rotate --key-lost\": every host then gets a new name." + storeAgain
+)
 
 // withWay returns err, made by plain or tell, with the text of way behind it. Both
 // texts stay constant where they are written: TestLogTextsAreConstant looks at each.
