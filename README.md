@@ -45,6 +45,14 @@ See [docs/review.md](docs/review.md) for how to read the source and verify a rel
 | **Never sends** | **Private keys** - they are generated on the host or platform that uses them and never leave it. One option for Azure Key Vault, off by default, reads secrets that can contain a key; the collector takes only the certificate's details from them and never stores or sends the key. **Credentials** - when a data source needs a login, the collector reads it from an encrypted file on its own host. Credentials are not written to logs or observations and are never sent to Meiscope. **Raw device configurations.** |
 | **Never does** | Authenticate to a scanned target: the TLS handshake stops after the server's Certificate message. Probe outside the signed scan scope it was given. Change anything on a target or on your systems: this version only reads. |
 
+**What Meiscope's service supports today.** Release 1 of Meiscope's service is
+built and tested with three sources: network checks of the addresses you
+approve, public Certificate Transparency logs, and an AD CS export you upload.
+The optional sources above (certificate files, operating-system stores through
+osquery, Azure, Entra ID and Microsoft Defender) are off by default, and
+Meiscope supports them from Release 2. Until then, please talk to us before
+you switch one on.
+
 Scanning obeys a signed `ScanPolicy`: allow and deny lists, a rate limit per
 /24, at most one connection per target:port at a time, back-off, maintenance
 windows, a canary on new scopes, and a global pause.
