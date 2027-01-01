@@ -86,3 +86,13 @@ func TestPostHealthRefusesALargeBody(t *testing.T) {
 		t.Errorf("exactly 16 KiB: %v", err)
 	}
 }
+
+// TestPostHealthTooSoonIsNotRetried (0.13.0): 429 is asked once and is an
+// error; the collector reports again at its next interval, not at Retry-After.
+func TestPostHealthTooSoonIsNotRetried(t *testing.T) {
+	cl, calls, _, _ := healthCore(t, http.StatusTooManyRequests)
+	err := cl.PostHealth(context.Background(), []byte(`{}`))
+	if err == nil || calls.Load() != 1 {
+		t.Errorf("%d calls, %v", calls.Load(), err)
+	}
+}

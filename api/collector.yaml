@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.12.1
+  version: 0.13.0
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -11,9 +11,16 @@ info:
     core first, and a collector sends it only after that core is live.
     Otherwise renewal fails and the collector's certificate runs out.
     Every request is authenticated by the collector's mTLS client certificate,
-    which identifies its tenant and collector record; no request body names a
-    tenant. The one exception is POST /enrol, which a collector calls before
+    which identifies its customer and collector record; no request body names a
+    customer. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.13.0 (RW4): the core keeps the latest health report of each collector.
+    POST /health answers 204 for a valid report: stored when its sent_at is
+    later than the stored one, and nothing of it kept when it is late or
+    equal. A report less than a minute after the collector's last one is 429
+    with Retry-After; the collector stays quiet and reports at its next
+    interval. 503 not_in_use is no longer an answer of POST /health; GET
+    /scan-state keeps it. Shared cases: collector-cases.json health_store.
     0.12.1 (additive, WP-windows-msi-device-type): EnrolmentPlatform's os and
     package enums grow to windows and msi, and the core now enrols a Windows
     collector (.msi, amd64) against a windows_msi request. An older core
@@ -21,11 +28,11 @@ info:
     refusal against the code. Nothing changes for Linux and container
     collectors.
     0.12.0 (additive): every answer to an authenticated collector, and the
-    201 of POST /enrol, carries the header Meiscope-Data-Mode: the tenant's
+    201 of POST /enrol, carries the header Meiscope-Data-Mode: the customer's
     data mode, which a collector reads before it sends anything (see
     components/headers/DataMode). In metadata-only mode more than host and
     sni must be hashed or left out (Target, AdapterEvidence, TLSParams), and
-    this is checked before anything else that depends on the tenant or this
+    this is checked before anything else that depends on the customer or this
     core.
     POST /enrol refuses a collector older than 0.5.0, which does not read the
     header, and a test build; the refusal does not use up the code.
@@ -42,9 +49,9 @@ info:
     0.10.0 (V1-30, ONB-V1 design.md r5 §5.4; Board item B1, breaking): the
     enrolment request carries the collector's configured name and its
     platform (os, arch, package, version), both required. A code is bound to
-    tenant + collector name + device type + arch, and every refusal after
+    customer + collector name + device type + arch, and every refusal after
     the token is recognised is a generic 403 enrolment_refused (the reason
-    is shown to the tenant admin and audited, never to the installer).
+    is shown to the customer admin and audited, never to the installer).
     Collectors before v0.4.0 cannot enrol with v1 codes.
     0.10.1 (P247-2, additive): 503 is listed on /owned-domains and
     /observations, and on every mTLS route it also means the collector could
@@ -102,7 +109,7 @@ paths:
         lifetime with POST /certificate.
         The token is single use and expires 24 hours after it was created; an
         invalid, expired or used token is 401 whatever the reason (the reason
-        is in the tenant's audit log). A refused CSR or a failed issuance
+        is in the customer's audit log). A refused CSR or a failed issuance
         leaves the token unused. Every redemption and refusal is audited.
         From 0.10.0 the token is a code Meiscope issued for one approved
         collector request. The request names the collector, its device type
@@ -147,7 +154,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "409":
-          description: The tenant already has a collector of the token's name; the token stays unused.
+          description: The customer already has a collector of the token's name; the token stays unused.
           content:
             application/json:
               schema:
@@ -247,7 +254,7 @@ paths:
       tags: [scopes]
       responses:
         "200":
-          description: The tenant's current scopes (possibly none).
+          description: The customer's current scopes (possibly none).
           headers:
             Meiscope-Data-Mode:
               $ref: "#/components/headers/DataMode"
@@ -288,7 +295,7 @@ paths:
   /owned-domains:
     get:
       operationId: listCollectorOwnedDomains
-      summary: The tenant's owned domains, for Certificate Transparency polling
+      summary: The customer's owned domains, for Certificate Transparency polling
       description: |
         The domains the CT poller queries issuance for (FR-DISC-020). Each
         domain covers itself and every name below it.
@@ -357,7 +364,7 @@ paths:
         observed_at as one already stored from this collector is counted as a
         duplicate and changes nothing, so a batch can be retried safely.
         Observations that fail validation are listed in `rejected`; the rest
-        of the batch is still accepted. In a metadata-only tenant every
+        of the batch is still accepted. In a metadata-only customer every
         observation is checked for clear values first (message
         "host_not_masked:"), so that one is never answered
         "local_store_disabled:", which would mean: keep it and send it again.
@@ -419,7 +426,7 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "429":
           description: |
-            The tenant reached its ingest rate limit (observations per minute)
+            The customer reached its ingest rate limit (observations per minute)
             or its daily observation quota (per UTC day). Nothing of the batch
             was stored; resubmit it unchanged after Retry-After seconds. The
             detail names the limit.
@@ -461,11 +468,15 @@ paths:
         The body is read strictly: an unknown field, a field given twice, a
         null, a value outside its list or limit is 400, and nothing of the
         report is taken. A report holds numbers, times, ids the core issued
-        and words from fixed lists, the same whether the tenant is in full or
+        and words from fixed lists, the same whether the customer is in full or
         metadata-only mode: no host name, no address, no path, no error text
         and no key material (400). A lost report does no harm, because the
         next one holds the same totals. A report is about the calling
         collector only.
+        The core keeps the latest report of each collector, the checked
+        report and not the bytes sent. A report replaces it only when its
+        sent_at is later; a late or equal one is answered 204 and nothing of
+        it is kept. At most one report a minute (429).
       tags: [status]
       requestBody:
         required: true
@@ -475,7 +486,7 @@ paths:
               $ref: "#/components/schemas/HealthReport"
       responses:
         "204":
-          description: The report was taken.
+          description: The report is valid. It is stored, or, when a report sent at the same time or later is stored already, nothing of it is kept.
           headers:
             Meiscope-Data-Mode:
               $ref: "#/components/headers/DataMode"
@@ -518,8 +529,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "429":
+          description: The collector reported less than a minute ago. Nothing of this report is kept; send the next one at the next interval.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+            Retry-After:
+              description: Seconds until a report is taken again.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The report could not be stored. Nothing is lost, the next report holds the same totals.
+          headers:
+            Meiscope-Data-Mode:
+              $ref: "#/components/headers/DataMode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "503":
-          description: Code not_in_use, this core takes no reports (the report was valid and nothing of it is kept); or code authentication_unavailable, the collector could not be authenticated just now (the check itself failed), retry with backoff.
+          description: Code authentication_unavailable, the collector could not be authenticated just now (the check itself failed), retry with backoff; or the data mode could not be read.
           headers:
             Meiscope-Data-Mode:
               $ref: "#/components/headers/DataMode"
@@ -640,7 +674,7 @@ components:
   headers:
     DataMode:
       description: |
-        0.12.0. The tenant's data mode. full: host names may be sent in
+        0.12.0. The customer's data mode. full: host names may be sent in
         clear or hashed. metadata_only: only hashed (Target.host); a
         collector that is not set up to hash sends nothing. unknown: the core
         cannot say, so a collector that does not hash sends nothing, keeps
@@ -648,8 +682,8 @@ components:
         as unknown. The core never tells a collector to stop hashing. Absent
         from a successful answer: the core is older than 0.12.0 and nothing
         may be sent. Absent from any other answer (401, 403, 429 or 5xx): it
-        says nothing about the mode. The header is the tenant's mode also
-        while the tenant is suspended or being closed; whether the core
+        says nothing about the mode. The header is the customer's mode also
+        while the customer is suspended or being closed; whether the core
         still takes results then is not said by this header.
       schema:
         type: string
@@ -941,7 +975,7 @@ components:
             Host name or IP address that was connected to; for ct_log the host
             name of the log or service (e.g. its API host).
 
-            Metadata-only mode (NFR-DATA-004): when the tenant is in
+            Metadata-only mode (NFR-DATA-004): when the customer is in
             metadata-only mode, host (and sni) must be the hashed form
             "h1:" + base32(HMAC-SHA-256(key, canonical host)), where the
             base32 is RFC 4648 with the lower-case alphabet a-z2-7 and no
@@ -949,7 +983,7 @@ components:
             canonical form: the 4 bits after the 256 hash bits are zero). The
             canonical host is an IP address in canonical text form (IPv4
             dotted decimal; IPv6 per RFC 5952, lower case) or a name in lower
-            case without a trailing dot. key is the tenant's masking key, at
+            case without a trailing dot. key is the customer's masking key, at
             least 32 random bytes, kept only in the collector configuration;
             the core never receives it. Observations with a host or sni not
             in this form are rejected with code invalid_target and a message
@@ -1440,7 +1474,7 @@ components:
           type: string
           enum: [ok, retrying, stopped, blocked, metadata_only, mode_unknown, server_too_old, hashes_refused]
           description: |
-            blocked: see blocked_reason. metadata_only: the tenant wants
+            blocked: see blocked_reason. metadata_only: the customer wants
             hashed host names and the collector does not hash. mode_unknown:
             the core did not name its mode. server_too_old: the core sent no
             mode at all. hashes_refused: the core refused hashed names.
@@ -1942,5 +1976,5 @@ components:
           type: string
           description: |
             A fixed word for a refusal that a program must tell from others
-            with the same status: source_ip_not_allowed (403), not_in_use and
-            authentication_unavailable (503). Absent otherwise.
+            with the same status: source_ip_not_allowed (403), not_in_use (503, GET /scan-state)
+            and authentication_unavailable (503). Absent otherwise.
