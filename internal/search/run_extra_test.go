@@ -168,6 +168,7 @@ func TestSeedHealthNoneAnswerStops(t *testing.T) {
 	if !stop {
 		t.Fatal("seed did not stop")
 	}
+	wantStopReason(t, st, StopNoKnownServer)
 	if !st.Stopped || rep.Text != noKnownServersText {
 		t.Fatalf("stop text wrong: %+v", rep)
 	}
@@ -276,6 +277,7 @@ func TestReaskPoolAfterBreak(t *testing.T) {
 	if !stop {
 		t.Fatal("two silent pool addresses did not stop")
 	}
+	wantStopReason(t, st, StopHealthCheck)
 	if !st.Stopped {
 		t.Fatalf("not stopped: %+v", rep)
 	}
@@ -368,6 +370,7 @@ func TestThreeStartsWithoutProgressStop(t *testing.T) {
 	if st.StartsWithoutProgress < 3 {
 		t.Fatalf("three starts without persisted progress: count %d on disk", st.StartsWithoutProgress)
 	}
+	wantStopReason(t, st, StopRepeatedRestarts)
 	if !st.Stopped {
 		t.Fatalf("three starts without persisted progress did not stop")
 	}

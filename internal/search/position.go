@@ -95,6 +95,10 @@ type State struct {
 	// not start again by itself at the next interval.
 	Stopped bool `json:"stopped"`
 
+	// StopReason says why the search stopped, in the contract's words
+	// (SearchReport.stop_reason); it is cleared when a person continues.
+	StopReason string `json:"stop_reason,omitempty"`
+
 	// StartsWithoutProgress counts consecutive starts that made no attempt.
 	// Three of them stop the search until a person continues it.
 	StartsWithoutProgress int `json:"starts_without_progress"`
@@ -254,7 +258,7 @@ func (s State) IntervalPassed(now time.Time) bool {
 func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time, orderID string) (State, error) {
 	switch {
 	case errors.Is(loadErr, ErrDamaged):
-		return State{Stopped: true}, nil
+		return State{Stopped: true, StopReason: StopStateDamaged}, nil
 	case errors.Is(loadErr, ErrMissing):
 		return fresh(loaded, ranges, ports, addrs, now, orderID)
 	}

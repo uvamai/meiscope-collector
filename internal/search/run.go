@@ -321,7 +321,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 	if !onlyWaits {
 		state.StartsWithoutProgress++
 		if state.StartsWithoutProgress >= 3 {
-			state.Stopped = true
+			state.stop(StopRepeatedRestarts)
 			rep.Stopped = true
 		}
 		if r.o.Save != nil {
@@ -452,7 +452,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			if ownErrs >= OwnErrorLimit {
 				rep.Stopped = true
 				rep.Text = ownErrorText
-				state.Stopped = true
+				state.stop(StopCannotReachNetwork)
 				rep.NotRun = len(r.attemptSeq) - i - 1
 				return state, rep, nil
 			}
@@ -552,7 +552,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 				ownErrs++
 				rep.OwnErrors++
 				if ownErrs >= OwnErrorLimit || ownErrs*2 > n {
-					state.Stopped = true
+					state.stop(StopCannotReachNetwork)
 					rep.Stopped = true
 					rep.Text = ownErrorText
 					return nil
@@ -615,7 +615,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			rep.OwnErrors++ // an own error is not a silence
 			state.TrialOwnErrors++
 			if state.TrialOwnErrors >= OwnErrorLimit {
-				state.Stopped = true
+				state.stop(StopCannotReachNetwork)
 				rep.Stopped = true
 				rep.Text = ownErrorText
 				return nil
@@ -689,7 +689,7 @@ func (r *Runner) finishTrial(state *State, rep *Report) error {
 		stop = silent*20 > total
 	}
 	if stop {
-		state.Stopped = true
+		state.stop(StopTrialCheck)
 		rep.Stopped = true
 		return nil
 	}
@@ -781,7 +781,7 @@ func (r *Runner) seedHealth(ctx context.Context, h *Health, state *State, rep *R
 	// search; two ports of one device are one device. An own error is not a
 	// silence, so it keeps the search from stopping.
 	if !ownErr && len(devices) >= 2 && answered == 0 {
-		state.Stopped = true
+		state.stop(StopNoKnownServer)
 		rep.Stopped = true
 		rep.Text = noKnownServersText
 		return true, nil
@@ -833,12 +833,12 @@ func (r *Runner) reaskPool(ctx context.Context, h *Health, state *State, rep *Re
 	}
 	h.MarkChecked(now)
 	if len(pool) >= 2 && len(pool) <= 3 && silent == len(pool) {
-		state.Stopped = true
+		state.stop(StopHealthCheck)
 		rep.Stopped = true
 		return true, nil
 	}
 	if len(pool) >= 4 && silent*2 >= len(pool) {
-		state.Stopped = true
+		state.stop(StopHealthCheck)
 		rep.Stopped = true
 		return true, nil
 	}
@@ -915,7 +915,7 @@ func (r *Runner) healthTick(ctx context.Context, h *Health, state *State, rep *R
 	}
 	h.MarkChecked(now)
 	if h.Stopped(now) || h.TooManySkips(now) {
-		state.Stopped = true
+		state.stop(StopHealthCheck)
 		rep.Stopped = true
 		return true, nil
 	}
@@ -1266,6 +1266,7 @@ func (r *Runner) sendSeeded(rep *Report, e Endpoint, out ProbeOutcome) error {
 // next search.
 func Continue(state *State) {
 	state.Stopped = false
+	state.StopReason = ""
 	state.StartsWithoutProgress = 0
 	state.SkippedAt = nil
 	// The trial's stop rule must not fire again at once: drop the failures it

@@ -65,3 +65,19 @@ func (s *State) countAttempt(a netip.Addr, out ProbeOutcome) {
 		t.NoAnswer[i]++
 	}
 }
+
+// The reasons a search stops until a person continues it, in the contract's
+// words (SearchReport.stop_reason).
+const (
+	StopHealthCheck        = "health_check"
+	StopNoKnownServer      = "no_known_server"
+	StopTrialCheck         = "trial_check"
+	StopCannotReachNetwork = "cannot_reach_network"
+	StopRepeatedRestarts   = "repeated_restarts"
+	StopStateDamaged       = "state_damaged"
+)
+
+// stop stops the search until a person continues it, for the reason given.
+func (s *State) stop(reason string) {
+	s.Stopped, s.StopReason = true, reason
+}

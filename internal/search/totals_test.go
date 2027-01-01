@@ -129,3 +129,28 @@ func TestTotalsLeaveOutAddressesOutsideTheRanges(t *testing.T) {
 		t.Fatalf("totals %+v", st.Totals)
 	}
 }
+
+// wantStopReason fails unless the search stopped for the reason given.
+func wantStopReason(t *testing.T, st State, reason string) {
+	t.Helper()
+	if !st.Stopped || st.StopReason != reason {
+		t.Fatalf("stopped %v for %q, want stopped for %q", st.Stopped, st.StopReason, reason)
+	}
+}
+
+// TestTrialCheckStopsWithItsReason: one silent address among few that
+// answered stops the search for the trial check; a person's continue clears
+// the reason with the stop.
+func TestTrialCheckStopsWithItsReason(t *testing.T) {
+	addrs := addrsN(4)
+	r := newRunner(baseOptions(clock.NewFake(t0()), nil, &obsSink{}), fixedSecret(), addrs, []int{443})
+	st := State{TrialAnsweredTotal: 4, TrialFailed: addrs[:1]}
+	if err := r.finishTrial(&st, &Report{}); err != nil {
+		t.Fatal(err)
+	}
+	wantStopReason(t, st, StopTrialCheck)
+	Continue(&st)
+	if st.Stopped || st.StopReason != "" {
+		t.Fatalf("after continue: stopped %v, reason %q", st.Stopped, st.StopReason)
+	}
+}

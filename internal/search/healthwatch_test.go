@@ -114,6 +114,7 @@ func TestTrialHalfOwnErrorsStop(t *testing.T) {
 	g := newRig(10)
 	g.o.Probe = func(context.Context, netip.Addr, int) ProbeOutcome { return ProbeOutcome{OwnError: true} }
 	st, rep := g.run(t, st0(zblock(0, 254), 443, 636, 8443, 3389)) // sample 11
+	wantStopReason(t, st, StopCannotReachNetwork)
 	if !st.Stopped {
 		t.Errorf("all %d attempts of the trial are own errors: not stopped", rep.OwnErrors)
 	}
@@ -202,6 +203,7 @@ func TestOwnErrorsInSecondContactStop(t *testing.T) {
 		st, _ = g.run(t, st)
 		g.clk.Advance(time.Minute)
 	}
+	wantStopReason(t, st, StopCannotReachNetwork)
 	if !st.Stopped {
 		t.Errorf("%d own errors in a row in the second contact: not stopped", n)
 	}

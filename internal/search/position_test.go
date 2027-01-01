@@ -205,6 +205,7 @@ func TestStartDamagedStaysStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStopReason(t, st, StopStateDamaged)
 	if !st.Stopped {
 		t.Fatalf("a damaged file did not stop the search: %+v", st)
 	}

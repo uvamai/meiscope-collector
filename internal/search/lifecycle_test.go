@@ -102,6 +102,7 @@ func TestTrialStopsWhenHalfAreOwnErrors(t *testing.T) {
 	clk := clock.NewFake(t0())
 	r := newRunner(mk(clk, func(context.Context, netip.Addr, int) ProbeOutcome { return ProbeOutcome{OwnError: true} }), fixedSecret(), addrs, []int{443, 636, 8443, 9443, 5061})
 	st, rep, _ := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs})
+	wantStopReason(t, st, StopCannotReachNetwork)
 	if !st.Stopped {
 		t.Errorf("trial of %d, own errors %d: not stopped, wait begins %v", r.trialSize(), rep.OwnErrors, !st.TrialWaitUntil.IsZero())
 	}
@@ -119,6 +120,7 @@ func TestRecontactOwnErrorsStop(t *testing.T) {
 		st, _, _ = r.Run(context.Background(), st)
 		clk.Advance(30 * time.Second)
 	}
+	wantStopReason(t, st, StopCannotReachNetwork)
 	if !st.Stopped {
 		t.Errorf("re-contact: %d own errors in a row, not stopped", n)
 	}

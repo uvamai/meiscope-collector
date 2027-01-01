@@ -113,6 +113,7 @@ func TestRunOwnErrorsStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStopReason(t, state, StopCannotReachNetwork)
 	if !rep.Stopped || !state.Stopped {
 		t.Fatalf("20 own-side errors did not stop the search: %+v", rep)
 	}
@@ -139,6 +140,7 @@ func TestRunTrialOwnErrorsStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStopReason(t, state, StopCannotReachNetwork)
 	if !rep.Stopped || !state.Stopped {
 		t.Fatalf("twenty own-side errors in a row did not stop the trial: %+v", rep)
 	}
