@@ -105,7 +105,7 @@ func TestAFileThatCannotBeDecryptedSaysTheWayOut(t *testing.T) {
 		}
 		// The steps take the hostname key away. Only this sentence keeps a
 		// collector that had one from sending host names afterwards.
-		if !strings.Contains(err.Error(), `If this collector was set up for metadata-only mode, or that setup was interrupted, its hostname key is lost too: do not start the service before "privacy rotate --key-lost" has worked, or "privacy init"`) {
+		if !strings.Contains(err.Error(), `If this collector was set up for metadata-only mode, or that setup was interrupted, its hostname key may be lost too: do not start the service before "privacy init" has worked.`) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}

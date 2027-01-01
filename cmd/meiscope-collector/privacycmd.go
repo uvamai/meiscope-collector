@@ -162,6 +162,10 @@ func privacyInit(ctx context.Context, readKey bool, stdin io.Reader, stdout, std
 	}
 	if !marked {
 		mark = identity.Mark{}
+	} else if _, err := placeOf(src); err != nil && !errors.Is(err, credential.ErrVaultNames) {
+		// No command can use that file; the way on says whether the state
+		// directory still has the key.
+		return withWay(keyNotSetUp(err), wayOn(getenv, mark.KeyID))
 	} else if rotationBegun(getenv, mark.KeyID) {
 		return plain("the change of the hostname key was begun and not finished: run privacy rotate again to finish it, or privacy disable to go on without this mode; nothing was changed")
 	}

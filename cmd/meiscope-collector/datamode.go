@@ -20,7 +20,7 @@ import (
 // collector that sends clear names stops when the core is not "full".
 
 // privacyStopFile is written when a clear-mode collector's observations were
-// refused as not masked: the tenant is in metadata-only mode on the core. A
+// refused as not masked: the customer is in metadata-only mode on the core. A
 // later run reads it and sends nothing.
 const privacyStopFile = "privacy-stop.json"
 
@@ -56,7 +56,7 @@ func (s coreModeState) status() string {
 // when the state changes, and are the errors with which a submission that the
 // core's answer does not allow is refused.
 const (
-	modeMetadataOnlyMessage  = "this tenant is in metadata-only mode. Run privacy init on this collector. Nothing is sent."
+	modeMetadataOnlyMessage  = "This customer is in metadata-only mode. Run privacy init on this collector. Nothing is sent."
 	modeCheckedMessage       = "Meiscope is being checked. The collector goes on working and keeps its results on this server for up to 72 hours. You do not need to do anything."
 	modeServerTooOldMessage  = "This Meiscope server is too old to report its data mode. Nothing is sent. Update the Meiscope server first."
 	modeHashesRefusedMessage = "The core refused correctly hashed names. Do not turn hashing off. Contact Meiscope."

@@ -40,7 +40,7 @@ var matrix = []row{
 	{scope.ProtocolPostgres, "host_port_sni", "listed endpoint, PostgreSQL", "the SSLRequest, then the TLS handshake", "current", "TestProtocolHandshakes", toBeWritten},
 	{scope.ProtocolMySQL, "host_port_sni", "listed endpoint, MySQL", "the SSLRequest, then the TLS handshake", "current", "TestProtocolHandshakes", toBeWritten},
 	{scope.ProtocolMSSQL, "host_port_sni", "listed endpoint, MSSQL", "the TDS PRELOGIN, then the TLS handshake", "current", "TestProtocolHandshakes", toBeWritten},
-	{"", "ct_log", "CT", "the poller reads public logs and search services for the tenant's domains", "current", "TestObservationsSubmittedToFakeCore", toBeWritten},
+	{"", "ct_log", "CT", "the poller reads public logs and search services for the customer's domains", "current", "TestObservationsSubmittedToFakeCore", toBeWritten},
 	{"", "store", "osquery", "the adapter maps certificate rows to store targets", "current", "TestLogSinkRecordedLinux", toBeWritten},
 	{"", "file", "file keystores", "the adapter maps keystore rows to file targets", "current", "TestFileMetadataAndEncryptedStoreFinding", toBeWritten},
 	{"", "cloud_resource", "Azure", "the adapters read Key Vault, App Gateway, App Service, Entra and Defender", "current", "TestKeyVault", toBeWritten},

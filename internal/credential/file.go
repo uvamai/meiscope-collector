@@ -64,7 +64,7 @@ var ErrIdentityPermissions = errors.New("the identity file must not be accessibl
 // The last sentence is for a collector whose hostname key was in the file. Without
 // the mark of the mode, which only the end of its setup writes, nothing else stops
 // such a collector from sending host names.
-const startAgain = ` Put both files back from the same backup. Without one, start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault. If this collector was set up for metadata-only mode, or that setup was interrupted, its hostname key is lost too: do not start the service before "privacy rotate --key-lost" has worked, or "privacy init" if the setup was never finished`
+const startAgain = ` Put both files back from the same backup. Without one, start again: move both away, run "credential init", store the credentials again, and repeat "credential vault use" if you use a vault. If this collector was set up for metadata-only mode, or that setup was interrupted, its hostname key may be lost too: do not start the service before "privacy init" has worked. It finishes a setup that was never finished, takes the key from the state directory when a copy is there, and otherwise names the way on`
 
 var (
 	// ErrNoKeyFile is returned when the credential file is there and its key file is not.
