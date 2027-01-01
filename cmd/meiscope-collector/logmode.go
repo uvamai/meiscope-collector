@@ -26,6 +26,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/health"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
@@ -298,6 +299,7 @@ var knownErrors = []struct {
 	{err: submit.ErrBadOrigin},
 	{err: submit.ErrScanStateInvalid},
 	{err: submit.ErrHealthTooLarge},
+	{err: health.ErrInvalid},
 	{err: scanstate.ErrNotSaved},
 	{err: runner.ErrNoSearchDialer},
 	{err: search.ErrDamaged},
