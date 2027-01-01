@@ -123,11 +123,11 @@ func TestTotalsCountTheTrial(t *testing.T) {
 // never counted, and the lists stay one per range.
 func TestTotalsLeaveOutAddressesOutsideTheRanges(t *testing.T) {
 	st := State{Ranges: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}}
-	st.countAttempt(netip.MustParseAddr("192.0.2.1"), ProbeOutcome{Outcome: submit.OutcomeCertSeen})
+	st.countAttempt(netip.MustParseAddr("192.0.2.1"), 443, ProbeOutcome{Outcome: submit.OutcomeCertSeen}, t0())
 	if st.Totals != nil {
 		t.Fatalf("an address outside the ranges was counted: %+v", st.Totals)
 	}
-	st.countAttempt(netip.MustParseAddr("10.0.0.9"), ProbeOutcome{Outcome: submit.OutcomeTimeout})
+	st.countAttempt(netip.MustParseAddr("10.0.0.9"), 443, ProbeOutcome{Outcome: submit.OutcomeTimeout}, t0())
 	if st.Totals == nil || len(st.Totals.Tried) != 1 || st.Totals.Tried[0] != 1 || st.Totals.NoAnswer[0] != 1 {
 		t.Fatalf("totals %+v", st.Totals)
 	}
@@ -155,5 +155,43 @@ func TestTrialCheckStopsWithItsReason(t *testing.T) {
 	Continue(&st)
 	if st.Stopped || st.StopReason != "" {
 		t.Fatalf("after continue: stopped %v, reason %q", st.Stopped, st.StopReason)
+	}
+}
+
+// TestTotalsAnsweredAndKnownSilent: an address that answers on two ports is
+// one answered address; a failed handshake is an answer; an endpoint found
+// earlier that does not respond now is known silent, one that answers is
+// not. The first contact and the end are set, in that order.
+func TestTotalsAnsweredAndKnownSilent(t *testing.T) {
+	addrs := addrsN(8)
+	ranges := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	clk := clock.NewFake(t0())
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+		switch a.As4()[1] % 4 {
+		case 0:
+			return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
+		case 1:
+			return ProbeOutcome{Outcome: submit.OutcomeTLSFailed}
+		default:
+			return ProbeOutcome{Outcome: submit.OutcomeTimeout}
+		}
+	}, &obsSink{}), fixedSecret(), addrs, []int{443, 636})
+	earlier := []Endpoint{{Addr: addrs[0], Port: 443}, {Addr: addrs[2], Port: 443}, {Addr: addrs[3], Port: 636}}
+	st, _, err := r.Run(context.Background(), State{Secret: fixedSecret(), Ranges: ranges, Addresses: addrs, Ports: []int{443, 636}, TrialPassed: true, Endpoints: earlier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := st.Totals
+	if tt == nil || tt.Tried[0] != 16 {
+		t.Fatalf("totals %+v", tt)
+	}
+	if tt.AddressesAnswered[0] != 4 {
+		t.Fatalf("addresses answered %d, want 4 (two with a certificate, two with a failed handshake, each on two ports)", tt.AddressesAnswered[0])
+	}
+	if tt.KnownSilent[0] != 2 {
+		t.Fatalf("known silent %d, want 2 (%v answers, %v and %v do not)", tt.KnownSilent[0], earlier[0], earlier[1], earlier[2])
+	}
+	if tt.FirstContact.Before(t0()) || tt.FirstContact.IsZero() || tt.Ended.Before(tt.FirstContact) || st.Secret != [32]byte{} {
+		t.Fatalf("first contact %v, ended %v: want both set, from %v on, in that order", tt.FirstContact, tt.Ended, t0())
 	}
 }

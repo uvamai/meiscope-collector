@@ -446,7 +446,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			continue
 		}
 		if out.OwnError {
-			state.countAttempt(a.addr, out)
+			state.countAttempt(a.addr, a.port, out, r.o.Clock.Now())
 			ownErrs++
 			rep.OwnErrors++
 			if ownErrs >= OwnErrorLimit {
@@ -461,7 +461,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 		}
 		ownErrs = 0
 		state.StartsWithoutProgress = 0
-		state.countAttempt(a.addr, out)
+		state.countAttempt(a.addr, a.port, out, r.o.Clock.Now())
 		rep.Attempts++
 		rep.Outcomes[out.Outcome]++
 		if out.Outcome != "" {
@@ -482,6 +482,9 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 	// The search finished: every (port, address) place was attempted. Delete the
 	// secret so the search is over and the next one can start.
 	state.Secret = [32]byte{}
+	if state.Totals != nil {
+		state.Totals.Ended = r.o.Clock.Now()
+	}
 	return state, rep, nil
 }
 
@@ -548,7 +551,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			if out.OwnError {
 				// Own errors are not silence. Twenty in a row, or more than half
 				// of the trial's attempts, stop the search.
-				state.countAttempt(a.addr, out)
+				state.countAttempt(a.addr, a.port, out, r.o.Clock.Now())
 				ownErrs++
 				rep.OwnErrors++
 				if ownErrs >= OwnErrorLimit || ownErrs*2 > n {
@@ -561,7 +564,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			}
 			ownErrs = 0
 			state.StartsWithoutProgress = 0
-			state.countAttempt(a.addr, out)
+			state.countAttempt(a.addr, a.port, out, r.o.Clock.Now())
 			rep.Attempts++
 			rep.Outcomes[out.Outcome]++
 			if out.Outcome != "" {
@@ -1253,7 +1256,7 @@ func (r *Runner) sendSeeded(rep *Report, e Endpoint, out ProbeOutcome) error {
 	if !r.addrs[e.Addr] || !slices.Contains(r.ports, e.Port) || out.Outcome == "" {
 		return nil
 	}
-	r.st.countAttempt(e.Addr, out)
+	r.st.countAttempt(e.Addr, e.Port, out, r.o.Clock.Now())
 	rep.Attempts++
 	rep.Outcomes[out.Outcome]++
 	return r.o.Emit(observation(e.Addr, e.Port, r.o.Clock.Now(), out))

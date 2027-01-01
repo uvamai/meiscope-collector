@@ -133,6 +133,11 @@ type State struct {
 	// Totals are this search's results per range, for the health report. A
 	// new search starts without them.
 	Totals *Totals `json:"totals,omitempty"`
+
+	// index and known are lookups built from Addresses and Endpoints when
+	// first needed; they are never saved.
+	index map[netip.Addr]int
+	known map[netip.AddrPort]bool
 }
 
 // Endpoint is one endpoint found earlier: an address, a port and the names its
