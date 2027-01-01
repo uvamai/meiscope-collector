@@ -62,6 +62,7 @@ var list = map[string]string{
 	"MEISCOPE_INTERNAL_DENY":          allowed,
 	"MEISCOPE_LOG_FORMAT":             allowed,
 	"MEISCOPE_LOG_LEVEL":              allowed,
+	"MEISCOPE_NETWORK_SEARCH":         allowed,
 	"MEISCOPE_NO_PROXY":               allowed,
 	"MEISCOPE_OWN_ADDRESSES":          allowed,
 	"MEISCOPE_PRIVACY_MODE":           allowed,

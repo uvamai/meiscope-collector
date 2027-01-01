@@ -85,6 +85,9 @@ func checkSettings(getenv func(string) string) error {
 		_, err = ct.LoadConfig(getenv)
 	}
 	if err == nil {
+		_, err = networkSearch(getenv)
+	}
+	if err == nil {
 		_, err = egress.Transport(egress.Config{ProxyURL: egress.LoadConfig(getenv).ProxyURL}, nil, egress.Options{})
 	}
 	return badSetting(err)
@@ -324,6 +327,10 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	if err != nil {
 		return nil, err
 	}
+	searchOn, err := networkSearch(getenv)
+	if err != nil {
+		return nil, badSetting(err)
+	}
 	creds, err := deps.creds(getenv)
 	if err != nil {
 		return nil, err
@@ -431,7 +438,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 	rt.sched.deadline = store.NotAfter
 	rt.sched.clk = deps.clk
 	rt.sched.keepStops(dir)
-	rt.sched.keepSearch(dir)
+	rt.sched.keepSearch(dir, searchOn)
 	rt.sched.scanState = func(ctx context.Context, known, searchKnown uint64) (submit.ScanState, error) {
 		// No call to the core before the mode lock and the mode are in hand,
 		// nor from a collector that may not collect: that is no answer.

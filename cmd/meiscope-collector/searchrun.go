@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +29,10 @@ const searchGap = time.Minute
 
 // searchState is what the schedule remembers about the search between pieces.
 type searchState struct {
-	path    string // <state>/search.json; empty: no search runs
+	path string // <state>/search.json; empty: no search runs
+	// off: MEISCOPE_NETWORK_SEARCH is not true, so no search order runs on
+	// this collector whatever the core sends (the switch is off by default).
+	off     bool
 	order   string // the order the position file belongs to
 	last    search.Report
 	lastAt  time.Time
@@ -71,9 +75,14 @@ func (s *probeSchedule) deliverPending(ctx context.Context, sc *scope.Scope) boo
 	return true
 }
 
-// keepSearch lets the schedule run search orders, with the position in dir.
-// Only an enrolled collector runs searches: it alone has a scan state.
-func (s *probeSchedule) keepSearch(dir string) {
+// keepSearch lets the schedule run search orders, with the position in dir,
+// when on (MEISCOPE_NETWORK_SEARCH=true). Only an enrolled collector runs
+// searches: it alone has a scan state.
+func (s *probeSchedule) keepSearch(dir string, on bool) {
+	if !on {
+		s.search.off = true
+		return
+	}
 	if err := fsutil.CheckPrivateDir(dir); errors.Is(err, fsutil.ErrDirNotPrivate) {
 		// Somebody else could change the position: no search runs. The
 		// stop's own check logs the reason.
@@ -105,10 +114,13 @@ func (s *probeSchedule) pickSearches(ctx context.Context, runnable []*scope.Scop
 	s.mu.Lock()
 	running := s.search.order
 	can := s.search.path != "" && s.scanState != nil
+	off := s.search.off
 	s.mu.Unlock()
 	keep := scope.KeepSearch(running, searches)
 	for _, sc := range searches {
 		switch {
+		case off:
+			s.tellOnce(ctx, sc, "search order not run: network search is off on this collector ("+envNetworkSearch+")")
 		case !can:
 			s.tellOnce(ctx, sc, "search order not run: only an enrolled collector with a state directory runs searches")
 		case sc != keep:
@@ -342,4 +354,21 @@ func ownAddresses(getenv func(string) string) ([]netip.Addr, error) {
 		out = append(out, a.Unmap())
 	}
 	return out, nil
+}
+
+// envNetworkSearch switches range search on for this collector. Off unless it
+// is true: an order with a search from the core is then held, not run.
+const envNetworkSearch = "MEISCOPE_NETWORK_SEARCH"
+
+// networkSearch reads envNetworkSearch: empty is off.
+func networkSearch(getenv func(string) string) (bool, error) {
+	v := strings.TrimSpace(getenv(envNetworkSearch))
+	if v == "" {
+		return false, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s: want true or false, got %q", envNetworkSearch, v)
+	}
+	return on, nil
 }

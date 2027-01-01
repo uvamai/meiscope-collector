@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -104,7 +105,7 @@ func newSearchSchedule(t *testing.T, deny string, answer func() (submit.ScanStat
 	dir := t.TempDir()
 	ss.probeSchedule = newSchedule(src, keys, tr, quietLog(), d, allow, false)
 	ss.keepStops(dir)
-	ss.keepSearch(dir)
+	ss.keepSearch(dir, true)
 	ss.scanState = func(context.Context, uint64, uint64) (submit.ScanState, error) {
 		ss.asked.Add(1)
 		return answer()
@@ -420,7 +421,7 @@ func TestSharedStateDirRunsNoSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	ss.search.path = ""
-	ss.keepSearch(dir)
+	ss.keepSearch(dir, true)
 	if ss.search.path != "" {
 		t.Fatalf("search position kept in a group-writable directory: %s", ss.search.path)
 	}
@@ -460,5 +461,51 @@ func TestFinishedSearchIsKeptWithItsOrder(t *testing.T) {
 	if r.ScopeID != "search" || r.Version != 7 || r.State != "finished" ||
 		!slices.Equal(r.Counts.Planned, []int{2}) || !slices.Equal(r.Counts.AddressesDenied, []int{2}) {
 		t.Fatalf("kept report = %+v", r)
+	}
+}
+
+// TestSearchSwitchOffRunsNoSearch: with MEISCOPE_NETWORK_SEARCH not true the
+// search order is held and not scheduled; the normal order beside it still
+// runs.
+func TestSearchSwitchOffRunsNoSearch(t *testing.T) {
+	ss := newSearchSchedule(t, "10.20.0.0/24", freshAnswer)
+	ss.search.path, ss.search.off = "", false
+	ss.keepSearch(t.TempDir(), false)
+	ss.runOnce(t)
+	if !ss.search.off || ss.search.path != "" {
+		t.Fatalf("switch off, search state %+v", ss.search)
+	}
+	if _, ok := ss.next["search"]; ok {
+		t.Fatal("the search order was scheduled with the switch off")
+	}
+	if ss.search.lastAt != (time.Time{}) || slices.Contains(ss.ran, "search") {
+		t.Fatal("a search piece ran with the switch off")
+	}
+	if !slices.Contains(ss.ran, "normal") {
+		t.Fatalf("schedule ran %v, want the normal order", ss.ran)
+	}
+}
+
+// TestNetworkSearchSetting: empty is off, true and false are read, anything
+// else is refused with the setting's name.
+func TestNetworkSearchSetting(t *testing.T) {
+	for v, want := range map[string]bool{"": false, " ": false, "false": false, "0": false, "true": true, "1": true} {
+		got, err := networkSearch(func(string) string { return v })
+		if err != nil || got != want {
+			t.Errorf("%q: %v %v, want %v", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"on", "yes", "2"} {
+		if _, err := networkSearch(func(string) string { return v }); err == nil || !strings.HasPrefix(err.Error(), envNetworkSearch+":") {
+			t.Errorf("%q: %v, want a refusal naming the setting", v, err)
+		}
+	}
+	if err := checkSettings(func(n string) string {
+		if n == envNetworkSearch {
+			return "maybe"
+		}
+		return ""
+	}); err == nil {
+		t.Error("checkSettings took MEISCOPE_NETWORK_SEARCH=maybe")
 	}
 }
