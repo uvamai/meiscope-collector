@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -35,10 +37,15 @@ type checkReader interface {
 // It holds no value, token, secret id or role id. The admin sees mount, path
 // and field, which the service log never shows.
 type checkResult struct {
-	Vault  checkVault  `json:"vault"`
-	Rights string      `json:"rights"` // ok, not_checked, more_than_read, or empty without a sign-in
-	Extra  []string    `json:"more_than_read,omitempty"`
-	Names  []checkName `json:"names"`
+	Vault checkVault `json:"vault"`
+	// Rights is ok, not_checked, more_than_read, reads_unlisted (a path that
+	// is not listed can be read), cannot_read (no listed path can be read),
+	// or empty without a sign-in.
+	Rights      string      `json:"rights"`
+	RightsError string      `json:"rights_error,omitempty"` // why not_checked
+	Extra       []string    `json:"more_than_read,omitempty"`
+	Unlisted    []string    `json:"reads_unlisted,omitempty"` // mounts
+	Names       []checkName `json:"names"`
 }
 
 type checkVault struct {
@@ -74,12 +81,13 @@ func vaultCheck(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	names := flags.Args()
-	if len(names) > 0 { // flags after the names, too
-		if err := flags.Parse(names[1:]); err != nil {
+	// Flags may also stand between and after the names.
+	var names []string
+	for rest := flags.Args(); len(rest) > 0; rest = flags.Args() {
+		names = append(names, rest[0])
+		if err := flags.Parse(rest[1:]); err != nil {
 			return err
 		}
-		names = append(names[:1:1], flags.Args()...)
 	}
 	conf, err := vault.Load(stateDir(getenv), vaultEnv(getenv))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -146,6 +154,7 @@ func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkRe
 			inFile[n] = true
 		}
 	}
+	var kvHint map[string]string
 	signIn := r.SignIn(ctx)
 	info := r.LastSignIn()
 	res.Vault.Issuer = info.Issuer
@@ -153,7 +162,7 @@ func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkRe
 		res.Vault.SignIn, res.Vault.Error = "failed", signIn.Error()
 	} else {
 		res.Vault.SignIn, res.Vault.TokenTTL = "ok", int64(info.TokenTTL/time.Second)
-		res.Rights, res.Extra = rights(ctx, conf, names, r)
+		res.Rights, res.RightsError, res.Extra, res.Unlisted, kvHint = rights(ctx, conf, names, r)
 	}
 	for _, n := range names {
 		e := conf.Credentials[n]
@@ -167,6 +176,9 @@ func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkRe
 			v, version, err := r.ReadVersion(ctx, n, e)
 			if err != nil {
 				cn.Result, cn.Error = "failed", err.Error()
+				if h := kvHint[n]; h != "" {
+					cn.Error += "; " + h
+				}
 			} else {
 				cn.Result, cn.Version = "works", version
 			}
@@ -177,38 +189,103 @@ func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkRe
 	return res
 }
 
-// rights asks the vault what the token may do on the listed paths. Anything
-// but read (and list) is more than the collector needs.
-func rights(ctx context.Context, conf *vault.Config, names []string, r checkReader) (string, []string) {
-	paths := make([]string, 0, len(names))
+// rights asks the vault what the token may do, in one request (design
+// section 9):
+//   - on the listed paths: anything but read (and list) is more than the
+//     collector needs;
+//   - on the other kv form of a listed path that is denied: if that form can
+//     be read, the kv version of the entry looks wrong (hint, by name);
+//   - on one random path per mount that is not listed: if it can be read, the
+//     policy reads more than the listed secrets.
+//
+// When every listed path is denied the answer is cannot_read, never ok.
+func rights(ctx context.Context, conf *vault.Config, names []string, r checkReader) (verdict, why string, extra, unlisted []string, kvHint map[string]string) {
+	form := func(mount, path string, kv int) string {
+		if kv == 2 {
+			return mount + "/data/" + path
+		}
+		return mount + "/" + path
+	}
+	var ask []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			ask = append(ask, p)
+		}
+	}
+	listed := make([]string, 0, len(names))
 	byPath := map[string]string{}
+	other := map[string]string{} // listed path: the same entry in the other kv form
+	probe := map[string]string{} // random path: its mount
 	for _, n := range names {
 		e := conf.Credentials[n]
-		p := e.Mount + "/" + e.Path
-		if e.KV == 2 {
-			p = e.Mount + "/data/" + e.Path
-		}
-		paths = append(paths, p)
+		p := form(e.Mount, e.Path, e.KV)
+		listed = append(listed, p)
 		byPath[p] = n
+		other[p] = form(e.Mount, e.Path, 3-e.KV)
+		add(p)
 	}
-	caps, err := r.Capabilities(ctx, paths)
+	for _, n := range names {
+		e := conf.Credentials[n]
+		add(other[form(e.Mount, e.Path, e.KV)])
+		key := fmt.Sprintf("%s kv%d", e.Mount, e.KV)
+		if !seen[key] {
+			seen[key] = true
+			p := form(e.Mount, randomName(), e.KV)
+			probe[p] = e.Mount
+			add(p)
+		}
+	}
+	caps, err := r.Capabilities(ctx, ask)
 	if err != nil {
-		return "not_checked", nil
+		return "not_checked", err.Error(), nil, nil, nil
 	}
-	var extra []string
-	for _, p := range paths {
+	denied := 0
+	for _, p := range listed {
+		if slices.Contains(caps[p], "deny") {
+			denied++
+			if slices.Contains(caps[other[p]], "read") {
+				if kvHint == nil {
+					kvHint = map[string]string{}
+				}
+				kvHint[byPath[p]] = fmt.Sprintf("kv looks wrong: the path can be read as kv %d", 3-conf.Credentials[byPath[p]].KV)
+			}
+			continue // the read itself then fails
+		}
 		for _, c := range caps[p] {
-			if c != "read" && c != "list" && c != "deny" { // deny: the read itself then fails
+			if c != "read" && c != "list" {
 				extra = append(extra, fmt.Sprintf("%s: %s", byPath[p], c))
 			}
 		}
 	}
+	for p, m := range probe {
+		if slices.Contains(caps[p], "read") {
+			unlisted = append(unlisted, m)
+		}
+	}
 	slices.Sort(extra)
 	extra = slices.Compact(extra)
-	if len(extra) > 0 {
-		return "more_than_read", extra
+	slices.Sort(unlisted)
+	unlisted = slices.Compact(unlisted)
+	switch {
+	case len(extra) > 0:
+		verdict = "more_than_read"
+	case len(unlisted) > 0:
+		verdict = "reads_unlisted"
+	case denied == len(listed) && denied > 0:
+		verdict = "cannot_read"
+	default:
+		verdict = "ok"
 	}
-	return "ok", nil
+	return verdict, "", extra, unlisted, kvHint
+}
+
+// randomName is a path that no setup lists.
+func randomName() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b) // never fails
+	return "meiscope-check-" + hex.EncodeToString(b)
 }
 
 func printCheck(w io.Writer, res checkResult) {
@@ -221,9 +298,15 @@ func printCheck(w io.Writer, res checkResult) {
 		fmt.Fprintf(w, "vault %s: certificate ok%s, sign-in ok, token valid %s\n", host, issuer, time.Duration(res.Vault.TokenTTL)*time.Second)
 		switch res.Rights {
 		case "not_checked":
-			fmt.Fprintln(w, "rights not checked: the vault does not allow sys/capabilities-self")
-		case "more_than_read":
+			fmt.Fprintf(w, "rights not checked (sys/capabilities-self): %s\n", res.RightsError)
+		case "cannot_read":
+			fmt.Fprintln(w, "WARNING: the sign-in may read none of the listed secrets")
+		}
+		if len(res.Extra) > 0 {
 			fmt.Fprintf(w, "WARNING: the sign-in may do more than read: %s. Give the role a policy that only reads the listed secrets\n", strings.Join(res.Extra, ", "))
+		}
+		if len(res.Unlisted) > 0 {
+			fmt.Fprintf(w, "WARNING: the sign-in may read secrets that are not listed, in mount %s. Give the role a policy that only reads the listed secrets\n", strings.Join(res.Unlisted, ", "))
 		}
 	} else {
 		fmt.Fprintf(w, "vault %s: sign-in FAILED: %s\n", host, res.Vault.Error)

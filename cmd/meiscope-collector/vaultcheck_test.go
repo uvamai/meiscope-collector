@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,12 @@ import (
 type checkFake struct {
 	mapReader
 	signIn error
-	caps   []string // nil: the rights check is refused
+	caps   []string // on every path asked about; nil: the rights check is refused
+	// paths overrides caps for one path; a random path of the check
+	// (meiscope-check-...) is denied unless probe is set.
+	paths  map[string][]string
+	probe  []string
+	asked  []string
 	closed bool
 }
 
@@ -42,9 +48,20 @@ func (c *checkFake) Capabilities(_ context.Context, paths []string) (map[string]
 	if c.caps == nil {
 		return nil, errors.New("HTTP 403")
 	}
+	c.asked = append(c.asked[:0], paths...)
 	out := map[string][]string{}
 	for _, p := range paths {
-		out[p] = c.caps
+		switch v, ok := c.paths[p]; {
+		case ok:
+			out[p] = v
+		case strings.Contains(p, "/meiscope-check-"):
+			out[p] = []string{"deny"}
+			if c.probe != nil {
+				out[p] = c.probe
+			}
+		default:
+			out[p] = c.caps
+		}
 	}
 	return out, nil
 }
@@ -127,8 +144,92 @@ func TestCheckRights(t *testing.T) {
 		t.Fatalf("check:\n%s", out)
 	}
 	f.caps = nil
-	if out := h.ok("check"); !strings.Contains(out, "rights not checked") {
+	if out := h.ok("check"); !strings.Contains(out, "rights not checked (sys/capabilities-self): HTTP 403") {
 		t.Fatalf("check:\n%s", out)
+	}
+	out = h.ok("check", "--json")
+	var res checkResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Rights != "not_checked" || res.RightsError != "HTTP 403" {
+		t.Fatalf("json %+v %v", res, err)
+	}
+}
+
+// Steps (S1): the listed kv 2 path is denied, its kv 1 form can be read.
+// Expected: the name fails with "kv looks wrong" and the kv to set; with
+// both forms denied there is no such hint.
+func TestCheckKVLooksWrong(t *testing.T) {
+	f := &checkFake{mapReader: fullVault, caps: []string{"deny"}}
+	h := installedCheckHost(t, f)
+	f.mapReader = mapReader{"certspotter_api_key": "k"} // api_token refused
+	f.paths = map[string][]string{"secret/data/meiscope/ct": {"read"}, "secret/meiscope/api": {"read"}}
+	out, err := h.run("check")
+	if !errors.Is(err, errCheckFailed) || !strings.Contains(out, "api_token            FAILED  refused; kv looks wrong: the path can be read as kv 1 (") {
+		t.Fatalf("check: %v\n%s", err, out)
+	}
+	delete(f.paths, "secret/meiscope/api")
+	if out, _ := h.run("check"); strings.Contains(out, "kv looks wrong") {
+		t.Fatalf("hint without a readable other form:\n%s", out)
+	}
+}
+
+// Steps (S2): the policy also reads a random path of the mount that is not
+// listed; then it does not. Expected: a warning that names the mount and
+// rights "reads_unlisted"; none after. The random path is asked about in the
+// same request as the listed ones, and differs between two checks.
+func TestCheckReadsUnlisted(t *testing.T) {
+	f := &checkFake{mapReader: fullVault, caps: []string{"read"}, probe: []string{"read"}}
+	h := installedCheckHost(t, f)
+	out := h.ok("check")
+	if !strings.Contains(out, "WARNING: the sign-in may read secrets that are not listed, in mount secret.") {
+		t.Fatalf("check:\n%s", out)
+	}
+	first := slices.IndexFunc(f.asked, func(p string) bool { return strings.HasPrefix(p, "secret/data/meiscope-check-") })
+	if first < 0 || !slices.Contains(f.asked, "secret/data/meiscope/api") {
+		t.Fatalf("asked %v", f.asked)
+	}
+	probe := f.asked[first]
+	var res checkResult
+	if err := json.Unmarshal([]byte(h.ok("check", "--json")), &res); err != nil || res.Rights != "reads_unlisted" || !slices.Equal(res.Unlisted, []string{"secret"}) {
+		t.Fatalf("json %+v %v", res, err)
+	}
+	if slices.Contains(f.asked, probe) {
+		t.Fatal("the same random path twice")
+	}
+	f.probe = nil
+	if out := h.ok("check"); strings.Contains(out, "not listed") {
+		t.Fatalf("check:\n%s", out)
+	}
+}
+
+// Steps: every listed path is denied. Expected: rights "cannot_read" and a
+// warning, never "ok".
+func TestCheckNothingReadable(t *testing.T) {
+	f := &checkFake{mapReader: fullVault, caps: []string{"deny"}}
+	h := installedCheckHost(t, f)
+	out, _ := h.run("check", "--json")
+	var res checkResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Rights != "cannot_read" {
+		t.Fatalf("json %+v %v", res, err)
+	}
+	if out := h.ok("check"); !strings.Contains(out, "WARNING: the sign-in may read none of the listed secrets") {
+		t.Fatalf("check:\n%s", out)
+	}
+}
+
+// Steps: flags between and after names: "check a b --json", "check a --json b".
+// Expected: JSON, and only the named credentials; --json is never taken for a
+// name.
+func TestCheckFlagsAfterNames(t *testing.T) {
+	f := &checkFake{mapReader: fullVault, caps: []string{"read"}}
+	h := installedCheckHost(t, f)
+	for _, args := range [][]string{{"check", "api_token", "certspotter_api_key", "--json"}, {"check", "api_token", "--json", "certspotter_api_key"}, {"check", "api_token", "--json"}} {
+		var res checkResult
+		if err := json.Unmarshal([]byte(h.ok(args...)), &res); err != nil {
+			t.Fatalf("%v: not JSON: %v", args, err)
+		}
+		if len(res.Names) != len(args)-2 {
+			t.Fatalf("%v: %d names", args, len(res.Names))
+		}
 	}
 }
 

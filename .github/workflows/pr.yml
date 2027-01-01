@@ -179,6 +179,8 @@ jobs:
           for t in TestKVOneAndTwo TestNamespace TestRefusalsAndRights TestSealAndUnseal TestSecretIDs TestConnectionRules TestTokenLife TestStandby; do
             grep -q -e "^--- PASS: $t " "$out" || { echo "::error::$t did not pass"; exit 1; }
           done
+          # Nor may a subtest, or a test that is not in the list above, skip.
+          if grep -nE -e '--- SKIP' "$out"; then echo "::error::a test skipped"; exit 1; fi
 
   recall:
     name: seeded-estate recall
