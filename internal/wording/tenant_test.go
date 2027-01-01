@@ -39,7 +39,7 @@ var allowedText = map[string]string{
 var allowedLines = map[string]map[string]string{
 	"docs/azure.md": {
 		`  "settings": {"tenant_id": "<tenant GUID>", "client_id": "<app GUID>", "vaults": "kv-contoso-prod"},`: "Microsoft Entra's tenant GUID",
-		"what must be re-recorded against a test tenant.": "a Microsoft Entra test tenant",
+		"what must be re-recorded against a test tenant.":                                                       "a Microsoft Entra test tenant",
 	},
 }
 
