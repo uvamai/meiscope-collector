@@ -145,7 +145,9 @@ func TestLookupUnreadableCredentialFileIsANote(t *testing.T) {
 func TestLookupLineCountLimit(t *testing.T) {
 	dir := newEnrolledFixture(t, clock.System{}, 0).dir
 	storeCredentials(t, dir, fmt.Sprintf(`{"hostname_key":%q}`, privacy.NewKey().Text()))
-	list := strings.Repeat("a\n", 1_000_001)
+	// Lines that are no host name are skipped without hashing and still count,
+	// so the limit is reached without two million hashes.
+	list := strings.Repeat("!\n", 1_000_001)
 	_, _, err := lookup(t, dir, list)
 	if err == nil || !strings.Contains(err.Error(), "more than 1000000 lines") {
 		t.Errorf("line limit: %v", err)
