@@ -1,17 +1,17 @@
-kind            place                           how found                                                                  release  test that proves it                       what it does not see
---------------  ------------------------------  -------------------------------------------------------------------------  -------  ----------------------------------------  --------------------
-host_port_sni   listed endpoint, implicit TLS   the probe dials the listed host and port and reads the served chain        current  TestProbeVerifiedChain                    to be written       
-host_port_sni   listed endpoint, SMTP STARTTLS  EHLO, then STARTTLS, then the TLS handshake                                current  TestSTARTTLSSMTP                          to be written       
-host_port_sni   listed endpoint, IMAP STARTTLS  the STARTTLS command, then the TLS handshake                               current  TestSTARTTLSIMAPAndPOP3                   to be written       
-host_port_sni   listed endpoint, POP3 STARTTLS  the STLS command, then the TLS handshake                                   current  TestSTARTTLSIMAPAndPOP3                   to be written       
-host_port_sni   listed endpoint, LDAP StartTLS  the StartTLS extended operation, then the TLS handshake                    current  TestSTARTTLSLDAP                          to be written       
-host_port_sni   listed endpoint, RDP            the X.224 negotiation, then the TLS handshake                              current  TestProtocolHandshakes                    to be written       
-host_port_sni   listed endpoint, PostgreSQL     the SSLRequest, then the TLS handshake                                     current  TestProtocolHandshakes                    to be written       
-host_port_sni   listed endpoint, MySQL          the SSLRequest, then the TLS handshake                                     current  TestProtocolHandshakes                    to be written       
-host_port_sni   listed endpoint, MSSQL          the TDS PRELOGIN, then the TLS handshake                                   current  TestProtocolHandshakes                    to be written       
-ct_log          CT                              the poller reads public logs and search services for the tenant's domains  current  TestObservationsSubmittedToFakeCore       to be written       
-store           osquery                         the adapter maps certificate rows to store targets                         current  TestLogSinkRecordedLinux                  to be written       
-file            file keystores                  the adapter maps keystore rows to file targets                             current  TestFileMetadataAndEncryptedStoreFinding  to be written       
-cloud_resource  Azure                           the adapters read Key Vault, App Gateway, App Service, Entra and Defender  current  TestKeyVault                              to be written       
-—             range search                    a search order is checked and refused; it is not switched on               not yet  TestSearchRefusedAfterChecksPass          to be written       
-—             AD CS upload                    a reserved credential; no upload is built                                  not yet  —                                       to be written       
+kind            place                           how found                                                                    release  test that proves it                       what it does not see
+--------------  ------------------------------  ---------------------------------------------------------------------------  -------  ----------------------------------------  --------------------
+host_port_sni   listed endpoint, implicit TLS   the probe dials the listed host and port and reads the served chain          current  TestProbeVerifiedChain                    to be written       
+host_port_sni   listed endpoint, SMTP STARTTLS  EHLO, then STARTTLS, then the TLS handshake                                  current  TestSTARTTLSSMTP                          to be written       
+host_port_sni   listed endpoint, IMAP STARTTLS  the STARTTLS command, then the TLS handshake                                 current  TestSTARTTLSIMAPAndPOP3                   to be written       
+host_port_sni   listed endpoint, POP3 STARTTLS  the STLS command, then the TLS handshake                                     current  TestSTARTTLSIMAPAndPOP3                   to be written       
+host_port_sni   listed endpoint, LDAP StartTLS  the StartTLS extended operation, then the TLS handshake                      current  TestSTARTTLSLDAP                          to be written       
+host_port_sni   listed endpoint, RDP            the X.224 negotiation, then the TLS handshake                                current  TestProtocolHandshakes                    to be written       
+host_port_sni   listed endpoint, PostgreSQL     the SSLRequest, then the TLS handshake                                       current  TestProtocolHandshakes                    to be written       
+host_port_sni   listed endpoint, MySQL          the SSLRequest, then the TLS handshake                                       current  TestProtocolHandshakes                    to be written       
+host_port_sni   listed endpoint, MSSQL          the TDS PRELOGIN, then the TLS handshake                                     current  TestProtocolHandshakes                    to be written       
+ct_log          CT                              the poller reads public logs and search services for the customer's domains  current  TestObservationsSubmittedToFakeCore       to be written       
+store           osquery                         the adapter maps certificate rows to store targets                           current  TestLogSinkRecordedLinux                  to be written       
+file            file keystores                  the adapter maps keystore rows to file targets                               current  TestFileMetadataAndEncryptedStoreFinding  to be written       
+cloud_resource  Azure                           the adapters read Key Vault, App Gateway, App Service, Entra and Defender    current  TestKeyVault                              to be written       
+—             range search                    a search order is checked and refused; it is not switched on                 not yet  TestSearchRefusedAfterChecksPass          to be written       
+—             AD CS upload                    a reserved credential; no upload is built                                    not yet  —                                       to be written       

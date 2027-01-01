@@ -32,17 +32,17 @@ const (
 )
 
 // ErrTokenRefused is the core's 401 on POST /enrol: the token is invalid,
-// expired or already used (the reason is only in the tenant's audit log).
+// expired or already used (the reason is only in the customer's audit log).
 var ErrTokenRefused = errors.New("the enrolment token is invalid, expired or already used: ask for a new one")
 
-// ErrNameTaken is the core's 409 on POST /enrol: the tenant already has a
+// ErrNameTaken is the core's 409 on POST /enrol: the customer already has a
 // collector of the token's name. The token stays unused.
-var ErrNameTaken = errors.New("the tenant already has a collector of this token's name (the token is still unused)")
+var ErrNameTaken = errors.New("this customer already has a collector of this token's name (the token is still unused)")
 
 // ErrEnrolmentRefused is the core's 403 enrolment_refused (contract 0.10.0):
 // the device does not match the approved request. The core gives no detail
-// to the installer; the tenant admin sees the reason. The code stays usable.
-var ErrEnrolmentRefused = errors.New("the core refused this enrolment: the device does not match the approved request (name, operating system, architecture or package); the tenant admin can see why")
+// to the installer; the customer's admin sees the reason. The code stays usable.
+var ErrEnrolmentRefused = errors.New("the core refused this enrolment: the device does not match the approved request (name, operating system, architecture or package); an admin of this customer can see why in the portal")
 
 // ErrRedirected is any 3xx answer. The collector never follows a redirect,
 // so the token is never sent to another address. It is redirect.ErrRefused:
