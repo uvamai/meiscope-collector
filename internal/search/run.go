@@ -446,6 +446,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 			continue
 		}
 		if out.OwnError {
+			state.countAttempt(a.addr, out)
 			ownErrs++
 			rep.OwnErrors++
 			if ownErrs >= OwnErrorLimit {
@@ -460,6 +461,7 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 		}
 		ownErrs = 0
 		state.StartsWithoutProgress = 0
+		state.countAttempt(a.addr, out)
 		rep.Attempts++
 		rep.Outcomes[out.Outcome]++
 		if out.Outcome != "" {
@@ -546,6 +548,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			if out.OwnError {
 				// Own errors are not silence. Twenty in a row, or more than half
 				// of the trial's attempts, stop the search.
+				state.countAttempt(a.addr, out)
 				ownErrs++
 				rep.OwnErrors++
 				if ownErrs >= OwnErrorLimit || ownErrs*2 > n {
@@ -558,6 +561,7 @@ func (r *Runner) runTrial(ctx context.Context, state *State, rep *Report, deadli
 			}
 			ownErrs = 0
 			state.StartsWithoutProgress = 0
+			state.countAttempt(a.addr, out)
 			rep.Attempts++
 			rep.Outcomes[out.Outcome]++
 			if out.Outcome != "" {
@@ -1249,6 +1253,7 @@ func (r *Runner) sendSeeded(rep *Report, e Endpoint, out ProbeOutcome) error {
 	if !r.addrs[e.Addr] || !slices.Contains(r.ports, e.Port) || out.Outcome == "" {
 		return nil
 	}
+	r.st.countAttempt(e.Addr, out)
 	rep.Attempts++
 	rep.Outcomes[out.Outcome]++
 	return r.o.Emit(observation(e.Addr, e.Port, r.o.Clock.Now(), out))

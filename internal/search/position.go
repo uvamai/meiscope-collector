@@ -125,6 +125,10 @@ type State struct {
 	// TrialLooked holds, per address of the trial's second look, when it was
 	// last looked at: at most one look per SilenceMin.
 	TrialLooked map[netip.Addr]time.Time `json:"trial_looked,omitempty"`
+
+	// Totals are this search's results per range, for the health report. A
+	// new search starts without them.
+	Totals *Totals `json:"totals,omitempty"`
 }
 
 // Endpoint is one endpoint found earlier: an address, a port and the names its
