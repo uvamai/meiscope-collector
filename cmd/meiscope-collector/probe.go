@@ -143,6 +143,9 @@ type probeSchedule struct {
 	running  map[string]scopeRun
 	stopped  bool
 	lastTick time.Time
+	// lastDone is when a scope run last ended without an error (the health
+	// report's scans.last_finished); zero before the first.
+	lastDone time.Time
 	live     int
 	wg       sync.WaitGroup
 }
@@ -333,6 +336,9 @@ func (s *probeSchedule) runScope(ctx context.Context, sc *scope.Scope, started t
 		// scope may run again.
 	default:
 		s.next[sc.ID] = started.Add(time.Duration(sc.RescanIntervalSeconds) * time.Second)
+		if err == nil {
+			s.lastDone = s.clk.Now()
+		}
 	}
 	s.mu.Unlock()
 	s.log.InfoContext(ctx, "scope run finished", "scope", sc.ID, "version", sc.Version,
