@@ -105,7 +105,7 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 	case !marked:
 		return privacy.Policy{}, plain(envPrivacyMode + " is " + modeMetadataOnly + ", but this collector is not set up for metadata-only mode: run \"meiscope-collector privacy init\", or remove the setting to send host names as they are; nothing is collected or sent")
 	}
-	key, err := hostnameKey(ctx, getenv)
+	key, err := hostnameKey(ctx, getenv, mark.KeyID)
 	if err != nil {
 		return privacy.Policy{}, err
 	}
@@ -121,6 +121,38 @@ func loadPrivacy(ctx context.Context, getenv func(string) string, enrolled bool)
 
 // orKeyLost is the way on for a collector whose key nobody has any more.
 const orKeyLost = ", or, if it is lost for good, run \"meiscope-collector privacy rotate --key-lost\": every host then gets a new name"
+
+// wayOn is what to do when the backup does not have the key of the mark, markID, and
+// the file that the service uses has none that can be used: the end of a sentence
+// about that backup (withWay). "privacy rotate --key-lost" refuses while the key is
+// still in the state directory, where a command without the settings of the service
+// stores it.
+func wayOn(getenv func(string) string, markID string) error {
+	src, elsewhere, err := credentialFiles(getenv)
+	if err != nil || !elsewhere {
+		return plain(orKeyLost)
+	}
+	used, err := placeOf(src)
+	if err != nil && !errors.Is(err, credential.ErrVaultNames) {
+		return plain(orKeyLost)
+	}
+	other, _ := placeOf(defaultFiles(getenv))
+	switch {
+	case other.begun(markID):
+		return plain(", or run \"meiscope-collector privacy rotate\" again: a change of the key was begun and not finished")
+	case !other.key.Valid() || other.key.ID() != markID:
+		return plain(orKeyLost)
+	case used.stored: // "privacy init" never replaces a key, also not a damaged one
+		return plain(", or run \"meiscope-collector privacy rotate\": the right key is still in " + credential.DefaultFile + " in the state directory, but every host can get a new name")
+	}
+	return plain(", or run \"meiscope-collector privacy init\" without --key-file: it takes the right key from " + credential.DefaultFile + " in the state directory, and no host gets a new name")
+}
+
+// withWay returns err, made by plain or tell, with the text of way behind it. Both
+// texts stay constant where they are written: TestLogTextsAreConstant looks at each.
+func withWay(err, way error) error {
+	return &toldError{text: err.Error() + way.Error(), noName: errorText(err) + errorText(way), err: err}
+}
 
 // rotationBegun reports whether "privacy rotate" has to run again: it ended between
 // its steps, or it ran without the settings of the service and has not changed the
@@ -189,8 +221,8 @@ func keyIn(src credential.FileSource) (key credential.Secret, none bool, err err
 }
 
 // hostnameKey reads the key from the credential file. No other source is
-// asked: a vault never has it.
-func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, error) {
+// asked: a vault never has it. markID is the id of the key in the mark.
+func hostnameKey(ctx context.Context, getenv func(string) string, markID string) (privacy.Key, error) {
 	src, ok, err := fileSource(getenv)
 	var text credential.Secret
 	switch {
@@ -214,12 +246,13 @@ func hostnameKey(ctx context.Context, getenv func(string) string) (privacy.Key, 
 				err = errCredentialRefused
 			}
 		}
-		return privacy.Key{}, tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent",
-			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup%s; nothing is collected or sent", credential.RefHostnameKey, err, orKeyLost))
+		unread := tell("this collector is set up for metadata-only mode, but its key (credential "+credential.RefHostnameKey+") cannot be read. Put the credential file and its key file back from your backup",
+			fmt.Errorf("this collector is set up for metadata-only mode, but its key (credential %s) cannot be read: %w. Put the credential file and its key file back from your backup", credential.RefHostnameKey, err))
+		return privacy.Key{}, withWay(withWay(unread, wayOn(getenv, markID)), plain("; nothing is collected or sent"))
 	}
 	key, err := privacy.ParseKey(text.Reveal())
 	if err != nil {
-		return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+orKeyLost+"; nothing is collected or sent", err)
+		return privacy.Key{}, because("credential "+credential.RefHostnameKey+" in the credential file is damaged. Put the credential file and its key file back from your backup"+wayOn(getenv, markID).Error()+"; nothing is collected or sent", err)
 	}
 	return key, nil
 }
