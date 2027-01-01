@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/uvamai/meiscope-collector/security/advisories/new
+    about: Never open a public issue for a security problem. See SECURITY.md.
+  - name: Meiscope website
+    url: https://meiscope.cloud
+    about: What Meiscope is.
