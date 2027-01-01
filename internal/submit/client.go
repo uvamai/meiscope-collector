@@ -32,6 +32,7 @@ const (
 	OwnedDomainsPath  = "/collector/v1/owned-domains"
 	ScopesPath        = "/collector/v1/scopes"
 	ScanStatePath     = "/collector/v1/scan-state"
+	HealthPath        = "/collector/v1/health"
 	maxResponseBytes  = 16 << 20
 	maxDiscardedBytes = 1 << 20
 )
@@ -382,8 +383,13 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, want 
 	return c.doWith(ctx, c.policy, method, path, body, want, limit, recheck, decode)
 }
 
-// doWith is do with the retry policy given.
+// doWith is do with the retry policy given. A body is gzip-compressed.
 func (c *Client) doWith(ctx context.Context, policy retry.Policy, method, path string, body []byte, want int, limit int64, recheck func() error, decode func([]byte) error) error {
+	return c.send(ctx, policy, method, path, body, body != nil, want, limit, recheck, decode)
+}
+
+// send is doWith; gz says that the body is gzip-compressed.
+func (c *Client) send(ctx context.Context, policy retry.Policy, method, path string, body []byte, gz bool, want int, limit int64, recheck func() error, decode func([]byte) error) error {
 	p, query, _ := strings.Cut(path, "?")
 	u := c.base.JoinPath(p)
 	u.RawQuery = query
@@ -404,6 +410,8 @@ func (c *Client) doWith(ctx context.Context, policy retry.Policy, method, path s
 		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		if gz {
 			req.Header.Set("Content-Encoding", "gzip")
 		}
 		req.Header.Set("Accept", "application/json")
