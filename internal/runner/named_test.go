@@ -77,3 +77,67 @@ func TestNamedRefusalsFromTheRealScan(t *testing.T) {
 		t.Fatalf("a dry run remembered %+v", got)
 	}
 }
+
+// hookResolver answers from names and calls onLookup first, if set.
+type hookResolver struct {
+	names    denyResolver
+	onLookup func(host string)
+}
+
+func (h *hookResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if h.onLookup != nil {
+		h.onLookup(host)
+	}
+	return h.names.LookupNetIP(ctx, network, host)
+}
+
+// TestNamedRefusalsKeptWhenARunStops: a run that stopped before it scanned
+// every target (here the run is cancelled while the first name is looked
+// up) has only a partial picture of the refused names, so it never replaces
+// the full list of the last finished run of the same version.
+func TestNamedRefusalsKeptWhenARunStops(t *testing.T) {
+	useLoopbackPrivateRanges(t)
+	deny, err := probe.ParseDeny("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := probe.ParseInternalAllow("127.0.0.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := testScope(
+		scope.Target{Host: "denied.test", Port: 443, Protocol: scope.ProtocolTLS},
+		scope.Target{Host: "private.test", Port: 443, Protocol: scope.ProtocolTLS},
+		scope.Target{Host: "meta.test", Port: 443, Protocol: scope.ProtocolTLS},
+	)
+	res := &hookResolver{names: denyResolver{
+		"denied.test":  {netip.MustParseAddr("127.0.0.1")},
+		"private.test": {netip.MustParseAddr("127.0.0.2")},
+		"meta.test":    {netip.MustParseAddr("169.254.169.254")},
+	}}
+	r := New(Options{Resolver: res, Deny: deny, InternalAllow: allow, Workers: 1})
+	var s sink
+	if _, err := r.Run(context.Background(), sc, s.emit); err != nil {
+		t.Fatal(err)
+	}
+	want := []health.Refused{
+		{Position: 0, Reason: health.ReasonDenied},
+		{Position: 1, Reason: health.ReasonNotInAllow},
+		{Position: 2, Reason: health.ReasonAlwaysRefused},
+	}
+	if got := r.NamedRefusals(sc.ID, sc.Version); !slices.Equal(got, want) {
+		t.Fatalf("after the full run: %+v, want %+v", got, want)
+	}
+
+	// The same version again, stopped at its first target: at most the first
+	// refusal is seen, the other two never are.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	res.onLookup = func(string) { cancel() }
+	if _, err := r.Run(ctx, sc, s.emit); err == nil {
+		t.Fatal("a cancelled run reported that it finished")
+	}
+	if got := r.NamedRefusals(sc.ID, sc.Version); !slices.Equal(got, want) {
+		t.Fatalf("a stopped run replaced the full list with %+v, want %+v", got, want)
+	}
+}
