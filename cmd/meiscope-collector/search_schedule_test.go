@@ -490,13 +490,13 @@ func TestSearchSwitchOffRunsNoSearch(t *testing.T) {
 // TestNetworkSearchSetting: empty is off, true and false are read, anything
 // else is refused with the setting's name.
 func TestNetworkSearchSetting(t *testing.T) {
-	for v, want := range map[string]bool{"": false, " ": false, "false": false, "0": false, "true": true, "1": true} {
+	for v, want := range map[string]bool{"": false, " ": false, "false": false, "true": true, " true ": true} {
 		got, err := networkSearch(func(string) string { return v })
 		if err != nil || got != want {
 			t.Errorf("%q: %v %v, want %v", v, got, err, want)
 		}
 	}
-	for _, v := range []string{"on", "yes", "2"} {
+	for _, v := range []string{"on", "yes", "2", "1", "0", "TRUE", "t", "False"} {
 		if _, err := networkSearch(func(string) string { return v }); err == nil || !strings.HasPrefix(err.Error(), envNetworkSearch+":") {
 			t.Errorf("%q: %v, want a refusal naming the setting", v, err)
 		}

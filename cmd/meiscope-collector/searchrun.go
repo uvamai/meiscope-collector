@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,17 +398,18 @@ func ownAddresses(getenv func(string) string) ([]netip.Addr, error) {
 // is true: an order with a search from the core is then held, not run.
 const envNetworkSearch = "MEISCOPE_NETWORK_SEARCH"
 
-// networkSearch reads envNetworkSearch: empty is off.
+// networkSearch reads envNetworkSearch: empty is off, and only the words true
+// and false are taken (Sentinel C-R2: the same two words as the core's
+// setting documents; 1, yes or on stop the start, so no word is read two ways).
 func networkSearch(getenv func(string) string) (bool, error) {
-	v := strings.TrimSpace(getenv(envNetworkSearch))
-	if v == "" {
+	switch v := strings.TrimSpace(getenv(envNetworkSearch)); v {
+	case "", "false":
 		return false, nil
-	}
-	on, err := strconv.ParseBool(v)
-	if err != nil {
+	case "true":
+		return true, nil
+	default:
 		return false, fmt.Errorf("%s: want true or false, got %q", envNetworkSearch, v)
 	}
-	return on, nil
 }
 
 // observationBytes is what one result weighs in memory, as it is sent; a
