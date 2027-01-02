@@ -95,6 +95,14 @@ type file struct {
 
 const fileVersion = 1
 
+// LocalStop is the content of a pause.json with the local stop and nothing
+// of the core: for a collector enrolled again under another id, whose core
+// numbers the old ones must not hold back, while a person's stop holds on.
+func LocalStop() []byte {
+	b, _ := json.Marshal(file{Version: fileVersion, LocalPaused: true})
+	return append(b, '\n')
+}
+
 // Gate holds both stops. Its methods are safe for concurrent use.
 type Gate struct {
 	path string

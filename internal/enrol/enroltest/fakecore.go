@@ -75,6 +75,10 @@ type Core struct {
 	// answers (default "full"); "" answers without the header, as a core older
 	// than the header does.
 	DataMode string
+	// ID, when set between requests, is the collector id of the next
+	// certificates (default CollectorID): a core that enrols the server as
+	// another collector.
+	ID string
 
 	srv *httptest.Server
 	t   testing.TB
@@ -493,7 +497,11 @@ func (c *Core) issue(csrPEM string) (identity.Credentials, error) {
 		return identity.Credentials{}, fmt.Errorf("the CSR asks for something")
 	}
 	now := c.Now()
-	u, _ := url.Parse("urn:meiscope:collector:5e0c2a7d-0000-4000-8000-000000000001:" + CollectorID)
+	id := CollectorID
+	if c.ID != "" {
+		id = c.ID
+	}
+	u, _ := url.Parse("urn:meiscope:collector:5e0c2a7d-0000-4000-8000-000000000001:" + id)
 	tmpl := &x509.Certificate{
 		NotBefore:   now.Add(-time.Minute),
 		NotAfter:    now.Add(c.Lifetime),
@@ -501,10 +509,10 @@ func (c *Core) issue(csrPEM string) (identity.Credentials, error) {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		URIs:        []*url.URL{u},
 	}
-	tmpl.Subject.CommonName = CollectorID
+	tmpl.Subject.CommonName = id
 	leaf := testpki.Create(c.t, tmpl, c.CA.Cert, csr.PublicKey, c.CA.Key)
 	return identity.Credentials{
-		CollectorID:      CollectorID,
+		CollectorID:      id,
 		CertificateChain: testpki.PEM(leaf, c.CA.Cert),
 		CABundle:         c.CAPEM(),
 		ScopeSigningKeys: c.issuedKeys(),

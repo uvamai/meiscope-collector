@@ -266,6 +266,7 @@ var knownErrors = []struct {
 	{fsutil.ErrNotRegular, "a state file is a link or not a plain file"},
 	{fsutil.ErrDirNotPrivate, "the state directory can be changed by other users"},
 	{err: identity.ErrMark},
+	{err: identity.ErrNotPutBack},
 	{err: identity.ErrOtherMark},
 	{err: identity.ErrRenewalDamaged},
 	{err: identity.ErrRenewalDeleted},

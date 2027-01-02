@@ -131,3 +131,52 @@ func BeforeRename(before func(name string)) (restore func()) {
 	}
 	return func() { renameIn = prev }
 }
+
+// OnAside has every rename and removal of a replacement (Reservation.Replace,
+// Recover) call f first with a text of the step ("rename a b", "remove a"); an
+// error of f is the error of that step. Until the returned function is called;
+// tests that use it must not run in parallel.
+func OnAside(f func(step string) error) (restore func()) {
+	prevRename, prevRemove := asideRename, asideRemove
+	asideRename = func(d *statedir.Dir, from, to string) error {
+		if err := f("rename " + from + " " + to); err != nil {
+			return err
+		}
+		return prevRename(d, from, to)
+	}
+	asideRemove = func(d *statedir.Dir, name string) error {
+		if err := f("remove " + name); err != nil {
+			return err
+		}
+		return prevRemove(d, name)
+	}
+	return func() { asideRename, asideRemove = prevRename, prevRemove }
+}
+
+// FailNamed has the rename that gives a file the final name name fail with
+// err, until the returned function is called. Tests that use it must not run
+// in parallel.
+func FailNamed(name string, err error) (restore func()) {
+	prev := renameIn
+	renameIn = func(s stateFiles, oldname, newname string) error {
+		if newname == name {
+			return err
+		}
+		return prev(s, oldname, newname)
+	}
+	return func() { renameIn = prev }
+}
+
+// FailAfterNamed has the rename that gives a file the final name name happen
+// and then fail with err, as a rename whose sync fails, until the returned
+// function is called. Tests that use it must not run in parallel.
+func FailAfterNamed(name string, err error) (restore func()) {
+	prev := renameIn
+	renameIn = func(s stateFiles, oldname, newname string) error {
+		if e := prev(s, oldname, newname); e != nil || newname != name {
+			return e
+		}
+		return err
+	}
+	return func() { renameIn = prev }
+}

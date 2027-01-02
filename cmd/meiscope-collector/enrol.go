@@ -131,6 +131,7 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	tokenFileFlag := fs.String("token-file", "", `file holding the enrolment token, or "-" to read it from standard input`)
 	coreFlag := fs.String("core-url", "", "the https URL of the core's collector endpoint (default: MEISCOPE_CORE_URL)")
 	nameFlag := fs.String("name", "", "the collector's name as approved in the portal (default: "+envCollectorName+")")
+	replace := fs.Bool("replace", false, "enrol again on a server that holds an identity: the old identity is put aside and put back if the enrolment fails (docs/install.md, Enrolling again)")
 	caFlag := fs.String("ca-bundle", "", "PEM file of the CA to trust for enrolment instead of the Meiscope CA bundle built into the package (default: MEISCOPE_CA_BUNDLE, else the built-in bundle); only for a core that is not Meiscope's own service")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -176,7 +177,12 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		}
 	}
 	dir := stateDir(getenv)
-	if err := notEnrolled(dir); err != nil {
+	var data []string
+	if *replace {
+		if data, err = accountData(getenv, dir); err != nil {
+			return err
+		}
+	} else if err := notEnrolled(dir); err != nil {
 		return err
 	}
 
@@ -230,8 +236,17 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return err
 	}
 	defer func() { _ = held.Release() }()
+	// A replacement that a power loss cut off is ended first, either way.
+	if _, err := held.Recover(); err != nil {
+		return fmt.Errorf("%w The enrolment code was not used", fullStop(err))
+	}
 	// Another enrol may have ended while this one waited.
-	if err := notEnrolled(dir); err != nil {
+	var old oldIdentity
+	if *replace {
+		if old, err = readOld(dir); err != nil {
+			return err
+		}
+	} else if err := notEnrolled(dir); err != nil {
 		return err
 	}
 	key, err := identity.NewKey()
@@ -247,13 +262,18 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		var answered *enrol.Error
 		if !errors.As(err, &answered) && !errors.Is(err, enrol.ErrTokenRefused) && !errors.Is(err, enrol.ErrEnrolmentRefused) && !errors.Is(err, enrol.ErrNameTaken) {
 			// No answer: the core may or may not have used the code.
-			return fmt.Errorf("%w\nno answer came back from the core, so it is not known whether the code was used: try again with the same code. If it is then refused as already used, the core did enrol this collector and its answer was lost: ask your Meiscope admin for a re-register request for this collector", err)
+			return fmt.Errorf("%w\nno answer came back from the core, so it is not known whether the code was used: try again with the same code. If it is then refused as already used, the core did enrol this collector and its answer was lost: ask your Meiscope admin for a re-register request for this collector%s", err, unchanged(old.enrolled))
 		}
 		return err
 	}
-	s, err := held.Save(cfg.CoreURL, key, cred)
+	var s *identity.Store
+	if old.enrolled {
+		s, err = replaceIdentity(held, cfg.CoreURL, key, cred, old, data, dir, stdout, stderr)
+	} else if s, err = held.Save(cfg.CoreURL, key, cred); err != nil {
+		err = fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
+	}
 	if err != nil {
-		return fmt.Errorf("the core issued a certificate, but it could not be kept. The code is used and the core now lists this collector as enrolled, so a new code for the same request cannot be issued: ask your Meiscope admin for a re-register request for this collector and enrol with its code: %w", err)
+		return err
 	}
 	// Before the finish, so that the finish can restart the service without a lock the
 	// service also takes standing in the way. Release may be called again (the deferred
@@ -269,6 +289,14 @@ func enrolCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	// only when it starts.
 	fmt.Fprintf(stdout, "start the collector, or restart it if it is already running: %s\n", advice.Restart(runtime.GOOS))
 	return nil
+}
+
+// unchanged is the end of a sentence for an enrol --replace that changed nothing.
+func unchanged(enrolled bool) string {
+	if enrolled {
+		return ". The identity of this collector was not changed"
+	}
+	return ""
 }
 
 // afterSave gives the locks of the state directory back and wipes the token file, if
@@ -327,9 +355,9 @@ func notEnrolled(dir string) error {
 		return err
 	}
 	if s, lerr := identity.Load(dir); lerr == nil {
-		return fmt.Errorf("already enrolled as collector %s in %s; %s", s.CollectorID(), dir, advice.Restart(runtime.GOOS))
+		return fmt.Errorf("already enrolled as collector %s in %s; %s. To enrol it again with a new code, use enrol --replace", s.CollectorID(), dir, advice.Restart(runtime.GOOS))
 	}
-	return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and move that directory away", dir)
+	return fmt.Errorf("%s already holds an identity; to enrol again, stop the collector and use enrol --replace", dir)
 }
 
 // ownEntries names what the state directory dir may hold before enrolment
@@ -349,22 +377,36 @@ func ownEntries(getenv func(string) string, dir string, paths ...string) []strin
 		paths = append(paths, strings.TrimSpace(getenv(v)))
 	}
 	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			continue
-		}
-		rel, err := filepath.Rel(dir, abs)
-		if err != nil || rel == "." {
-			continue
-		}
-		if first, _, _ := strings.Cut(filepath.ToSlash(rel), "/"); first != ".." {
+		if first, in := entryIn(dir, p); in && first != "" {
 			names = append(names, first)
 		}
 	}
 	return names
+}
+
+// entryIn returns the entry of dir that p is or is in, "" for dir itself, and
+// whether p is dir or in it.
+func entryIn(dir, p string) (string, bool) {
+	if p == "" {
+		return "", false
+	}
+	d, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(d, abs)
+	if err != nil {
+		return "", false
+	}
+	if rel == "." {
+		return "", true
+	}
+	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	return first, first != ".."
 }
 
 // trustSource is the one CA bundle the first contact trusts.
