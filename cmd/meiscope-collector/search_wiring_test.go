@@ -13,7 +13,7 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/submit"
 )
 
-// TestEnrolledRuntimeSearchWiring (Sentinel S-R5): the switch and the
+// TestEnrolledRuntimeSearchWiring: the switch and the
 // collector's own mode reach the schedule through newEnrolledRuntime, not
 // through a stand-in. Setting unset: no search. On, with no mode yet or a
 // hashing mode: a /30 order is held. On, clear mode: it runs.
@@ -62,7 +62,7 @@ func TestEnrolledRuntimeSearchWiring(t *testing.T) {
 	}
 }
 
-// TestFinishedSearchKeptInTheCollectorsMode (Sentinel S-R5, searchrun.go): a
+// TestFinishedSearchKeptInTheCollectorsMode (searchrun.go): a
 // search that ends on a hashing collector is kept with one number per list.
 func TestFinishedSearchKeptInTheCollectorsMode(t *testing.T) {
 	for _, hashed := range []bool{true, false} {
@@ -89,7 +89,7 @@ func TestFinishedSearchKeptInTheCollectorsMode(t *testing.T) {
 	}
 }
 
-// TestHealthSearchesInTheCollectorsModeNow (S-R7): a search report kept with
+// TestHealthSearchesInTheCollectorsModeNow: a search report kept with
 // one number per range while hashing was off goes out as one number for the
 // whole search once the collector hashes, both while the collector holds the
 // order and after the order is gone. This covers the mode the health report

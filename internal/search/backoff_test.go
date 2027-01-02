@@ -48,7 +48,7 @@ func silentGaps(t *testing.T, cands []Endpoint, answering ...netip.Addr) []time.
 // TestSilenceBacksOffWithoutHealthCheck: a search whose health check has no
 // address to ask backs off on silence in a network like an ordinary scan, each
 // timeout in a row doubling the interval: with no candidates, and with
-// candidates that lie outside the order (S-R1), so the pool stays empty. With
+// candidates that lie outside the order, so the pool stays empty. With
 // an answering address in the pool the health check guards the search and the
 // pace stays at the order's rate.
 func TestSilenceBacksOffWithoutHealthCheck(t *testing.T) {

@@ -72,7 +72,7 @@ func TestSearchNotAllowedBySettings(t *testing.T) {
 	const id = "0b6f3a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 	ss := newSearchSchedule(t, "10.20.0.0/30", freshAnswer)
 	sc := searchOrder(time.Now(), id, time.Minute) // 10.20.0.0/30, all denied here
-	// It still runs: the guarded dialer refuses every place (M5), nothing is
+	// It still runs: the guarded dialer refuses every place, nothing is
 	// contacted, and the report names the state.
 	if got := ss.pickSearches(ctx, []*scope.Scope{&sc}); len(got) != 1 {
 		t.Fatalf("picked %d searches, want 1", len(got))
