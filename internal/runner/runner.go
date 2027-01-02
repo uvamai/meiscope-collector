@@ -267,6 +267,18 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	return rep, nil
 }
 
+// runEnded says that the run was stopped or has reached its deadline. The
+// probe sets the deadline of the run on its connection, and that connection's
+// timeout can fire a moment before ctx.Err() says so: an attempt that ends
+// then was cut off by the deadline, and is not a timeout of the server.
+func runEnded(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	dl, ok := ctx.Deadline()
+	return ok && !time.Now().Before(dl)
+}
+
 func (r *Runner) stopReason(ctx context.Context) error {
 	if r.paused.Load() {
 		return ErrPaused
@@ -316,7 +328,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 		return
 	}
 	for i, sni := range j.SNIs {
-		if ctx.Err() != nil {
+		if runEnded(ctx) {
 			notRun(len(j.SNIs) - i)
 			return
 		}
@@ -363,14 +375,14 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			r.pace.Release(dialled)
 		}
 		outcome := probe.Outcome(err)
-		if err != nil && ctx.Err() != nil {
+		if err != nil && runEnded(ctx) {
 			// The run ended during the attempt: stopped, or at the scope's
 			// not_after. What the attempt saw until then is no result.
 			notRun(len(j.SNIs) - i)
 			return
 		}
 		if outcome == "" {
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {
+			if runEnded(ctx) || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {
 				notRun(len(j.SNIs) - i)
 				return
 			}

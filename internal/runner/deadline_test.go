@@ -49,3 +49,34 @@ func TestDeadlineEndsTheRun(t *testing.T) {
 		t.Fatalf("%d observations, %d not run of %d: %v", len(s.obs), rep.NotRun, len(targets), s.outcomes())
 	}
 }
+
+// lateCtx has a deadline but never reports it: Err stays nil and Done never
+// closes. It is a run context whose timer has not fired yet when the probe's
+// connection, which got the same deadline, times out, which is what a loaded
+// machine does now and then.
+type lateCtx struct {
+	context.Context
+	dl time.Time
+}
+
+func (c lateCtx) Deadline() (time.Time, bool) { return c.dl, true }
+func (lateCtx) Done() <-chan struct{}         { return nil }
+func (lateCtx) Err() error                    { return nil }
+
+// TestAnAttemptEndedByTheDeadlineIsNotATimeout: the connection times out at
+// the run's deadline before the context says so. That attempt was cut off by
+// the deadline: no observation, counted as not run.
+func TestAnAttemptEndedByTheDeadlineIsNotATimeout(t *testing.T) {
+	l := silentServer(t)
+	sc := testScope(scope.Target{Host: "127.0.0.1", Port: l.port()})
+	sc.Policy.ConnectTimeoutSeconds = 15
+	ctx := lateCtx{context.Background(), time.Now().Add(time.Second)}
+	var s sink
+	rep, _ := New(Options{Workers: 1}).Run(ctx, sc, s.emit)
+	if l.conns.Load() == 0 {
+		t.Log("the attempt did not start before the deadline, so only the check before it ran")
+	}
+	if len(s.obs) != 0 || rep.NotRun != 1 {
+		t.Fatalf("%d observations, %d not run: %v", len(s.obs), rep.NotRun, s.outcomes())
+	}
+}
