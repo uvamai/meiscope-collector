@@ -75,8 +75,12 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	// EnrolmentPlatform and CollectorCredentials are unchanged; only
 	// description text says "customer" for "tenant". The changes are on
 	// POST /health (stored, 429 with Retry-After, no 503 not_in_use).
-	if !strings.Contains(string(raw), "\n  version: 0.13.1\n") {
-		t.Fatal("the vendored contract is not 0.13.1: re-check /enrol (name and platform) against the new version")
+	// Re-checked for 0.13.3 (2 Jan 2027; 0.13.2 and 0.13.3 change
+	// description text only: GET /scan-state, origin search and
+	// addresses_answered): /enrol, EnrolmentRequest, EnrolmentPlatform and
+	// CollectorCredentials are byte-identical to 0.13.1.
+	if !strings.Contains(string(raw), "\n  version: 0.13.3\n") {
+		t.Fatal("the vendored contract is not 0.13.3: re-check /enrol (name and platform) against the new version")
 	}
 
 	core := enroltest.NewCore(t)

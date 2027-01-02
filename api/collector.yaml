@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.13.1
+  version: 0.13.3
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -14,6 +14,17 @@ info:
     which identifies its customer and collector record; no request body names a
     customer. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.13.3 (description only): SearchCounts.addresses_answered counts an
+    address whose TCP answered and whose TLS handshake failed; such an
+    attempt is in tls_without_certificate, never in certificates.
+    0.13.2 (RW2 and RW4, description only): GET /scan-state is answered (200) by a core that
+    holds the portal's stops, whether range search is switched on or off: a
+    stop and its resume always reach the collector. A 503 without a code
+    means the state could not be read just now; like every 503 it is no
+    answer. An observation with origin search is taken when a search of the
+    calling collector covers it, also up to 48 hours after that search
+    ended; a new place beyond the attempts the search plans is refused
+    (invalid_origin) and counted in the portal, never named.
     0.13.1 (description and optional fields, additive for a collector): in a
     health report buffer, side, clock, expired_total, lost_to_damage and
     streams are optional. A collector leaves out what it does not measure and
@@ -667,7 +678,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Code not_in_use, this core keeps no scan state, which is no answer (the collector keeps the last state it knows); or code authentication_unavailable, the collector could not be authenticated just now (the check itself failed), retry with backoff.
+          description: Code not_in_use, this core keeps no scan state (an older core), which is no answer (the collector keeps the last state it knows); without a code, the state could not be read just now, also no answer; or code authentication_unavailable, the collector could not be authenticated just now (the check itself failed), retry with backoff.
           headers:
             Meiscope-Data-Mode:
               $ref: "#/components/headers/DataMode"
@@ -764,8 +775,13 @@ components:
             0.11.0. search: the attempt was made for a scope with search.
             Absent for every other observation. Allowed only with method probe
             and a host_port_sni target, and only when a search of the calling
-            collector covers it; otherwise this one observation is rejected
-            with code invalid_origin. A null, any other value, or the field
+            collector covers it: made while that search was in force or at
+            most 48 hours after it ended, on one of its ports and, when host
+            names are not hashed, at an address the search tries. A search
+            takes at most as many new places as it plans attempts; a place it
+            found before is always taken. Otherwise this one observation is
+            rejected with code invalid_origin, with a message that names no
+            address, and counted for the collector in the portal. A null, any other value, or the field
             given twice is rejected in the same way: an observation that
             names origin in any form is never stored as an ordinary one. The
             same word in metadata-only mode.
@@ -1762,7 +1778,7 @@ components:
           type: array
           minItems: 1
           maxItems: 32
-          description: Addresses that answered on any port.
+          description: Addresses that answered on any port. A failed TLS handshake is an answer, never a certificate.
           items:
             type: integer
             minimum: 0
