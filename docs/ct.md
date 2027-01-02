@@ -132,6 +132,11 @@ the same user; a release build refuses to start when such a variable is set.
 # batch printed
 MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll
 
+# Dry run only: write the batch to a file instead of printing it. The file is
+# created or replaced at each poll; with MEISCOPE_CORE_URL set the batch is
+# submitted and --out is not used.
+MEISCOPE_CT_DOMAINS=example.com meiscope-collector ct-poll --out batch.json
+
 # Poll every hour until stopped.
 # With a core, prefer one poll per interval from a scheduler: a long-lived
 # process takes a renewed collector certificate only at a 401 or once its own
