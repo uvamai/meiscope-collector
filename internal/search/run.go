@@ -1235,7 +1235,7 @@ func (r *Runner) probe(ctx context.Context, k contact, addr netip.Addr, port int
 
 // pace waits for the start of a connection to a. While the health check has
 // no address to ask (no candidates were given, none answered, or none lies in
-// the current order, S-R1) the search backs off on silence like an ordinary
+// the current order) the search backs off on silence like an ordinary
 // scan: each timeout in a row in a's network doubles that network's interval.
 // With addresses in the pool, the check stops a search that meets silence
 // instead.

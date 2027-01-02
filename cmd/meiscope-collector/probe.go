@@ -26,7 +26,7 @@ import (
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
-// Probe settings (development enrolment path, until D1b's GET /scopes):
+// Probe settings (development enrolment path, beside the core's GET /scopes):
 // MEISCOPE_SCOPE_FILE is a signed scope, or {"scopes":[...]} as the core
 // serves them; MEISCOPE_SCOPE_KEYS is the pinned scope-signing keys, in the
 // shape of the enrolment response ([{"key_id","public_key"}], base64 keys);

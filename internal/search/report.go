@@ -44,7 +44,7 @@ type ReportInput struct {
 
 // ReportInputFrom takes the order's id, version, plan and windows from sc, and
 // OneNumber from hashed, the collector's own mode (true when the mode is not
-// known: a hashing collector sends one number for the whole search, M-R2). The
+// known: a hashing collector sends one number for the whole search). The
 // caller adds the local settings, the time and the pause.
 func ReportInputFrom(sc *scope.Scope, hashed bool) (ReportInput, error) {
 	ranges, exclusions, ports, err := sc.SearchPlan()
