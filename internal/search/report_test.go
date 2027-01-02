@@ -415,7 +415,7 @@ func TestKeptReportIsOneNumberWhenHashingNow(t *testing.T) {
 // addresses of a left-out block count in addresses_denied.
 func TestBlocksJudgedAtTheFinish(t *testing.T) {
 	ranges := []netip.Prefix{pfx("10.20.0.0/24"), pfx("10.20.1.0/24"), pfx("10.20.2.0/24"), pfx("10.20.3.0/24")}
-	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	a := netip.MustParseAddr
 	old0 := []netip.Addr{a("10.20.0.1"), a("10.20.0.2"), a("10.20.0.3"), a("10.20.0.4"), a("10.20.0.5"), a("10.20.0.6")}
 	st := State{
 		Ranges: ranges, Ports: []int{443}, Addresses: Addresses(ranges, nil), LastStart: reportNow.Add(-2 * time.Hour),
