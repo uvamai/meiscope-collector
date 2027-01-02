@@ -463,3 +463,41 @@ func TestBlocksJudgedAtTheFinish(t *testing.T) {
 		t.Fatalf("a running search reports judged blocks: %+v", r)
 	}
 }
+
+// TestBlockJudgeCountsOnlyCertificates: an address that gave only
+// tls_failed answered, but it gave no certificate, so the block judge does
+// not count it (ruled 2 Jan: tls_failed is answered, never a certificate).
+// Block 0 has a baseline of four that now give only tls_failed: it is mostly
+// silent and keeps the old baseline. Block 1 has no baseline and only
+// tls_failed answers: it is too small and takes an empty baseline, so none
+// is kept. Block 2 shows the allowed case: a certificate is counted.
+func TestBlockJudgeCountsOnlyCertificates(t *testing.T) {
+	ranges := []netip.Prefix{pfx("10.20.0.0/24"), pfx("10.20.1.0/24"), pfx("10.20.2.0/24")}
+	a := netip.MustParseAddr
+	old0 := []netip.Addr{a("10.20.0.1"), a("10.20.0.2"), a("10.20.0.3"), a("10.20.0.4")}
+	st := State{
+		Ranges: ranges, Ports: []int{443}, Addresses: Addresses(ranges, nil), LastStart: reportNow.Add(-2 * time.Hour),
+		Baselines: map[netip.Prefix][]netip.Addr{pfx("10.20.0.0/24"): old0},
+	}
+	at := reportNow.Add(-time.Hour)
+	for _, x := range []string{"10.20.0.1", "10.20.0.2", "10.20.0.3", "10.20.0.4", "10.20.1.5"} {
+		st.countAttempt(a(x), 443, ProbeOutcome{Outcome: submit.OutcomeTLSFailed}, at)
+	}
+	st.countAttempt(a("10.20.2.6"), 443, ProbeOutcome{Outcome: submit.OutcomeCertSeen}, at)
+	if st.Totals == nil || st.Totals.AddressesAnswered[0] != 4 || st.Totals.AddressesAnswered[1] != 1 {
+		t.Fatalf("tls_failed did not count as answered: %+v", st.Totals)
+	}
+	st.judgeBlocks(nil)
+	if st.Blocks == nil || st.Blocks.MostlySilent != 1 || st.Blocks.TooSmall != 2 {
+		t.Fatalf("block counts %+v, want 1 mostly silent and 2 too small", st.Blocks)
+	}
+	if got := st.Baselines[pfx("10.20.0.0/24")]; !slices.Equal(got, old0) {
+		t.Fatalf("tls_failed answers replaced the baseline with %v", got)
+	}
+	if got, ok := st.Baselines[pfx("10.20.1.0/24")]; ok {
+		t.Fatalf("a tls_failed address became a baseline: %v", got)
+	}
+	if got := st.Baselines[pfx("10.20.2.0/24")]; !slices.Equal(got, []netip.Addr{a("10.20.2.6")}) {
+		t.Fatalf("the certificate-giver was not taken: %v", got)
+	}
+}
