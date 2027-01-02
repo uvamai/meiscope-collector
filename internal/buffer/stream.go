@@ -513,7 +513,10 @@ func (b *Buffer) setAside(path, name string) error {
 	if err := fsutil.MkdirAll(b.fs, dir, 0o700); err != nil {
 		return err
 	}
-	name = fmt.Sprintf("%012d-%s", b.opts.Clock.Now().Unix(), name)
+	name, err := freeName(b.fs, dir, fmt.Sprintf("%012d-%s", b.opts.Clock.Now().Unix(), name))
+	if err != nil {
+		return err
+	}
 	if err := b.fs.Rename(path, filepath.Join(dir, name)); err != nil {
 		return err
 	}
@@ -521,6 +524,25 @@ func (b *Buffer) setAside(path, name string) error {
 		return err
 	}
 	return b.pruneUnreadable()
+}
+
+// freeName returns name, or name with a counter after it, so that no file in
+// dir has it: two files set aside in one second under one name are both kept.
+// It looks in the listing and opens nothing.
+func freeName(fsys fsutil.FS, dir, name string) (string, error) {
+	files, err := fsys.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	taken := make(map[string]bool, len(files))
+	for _, e := range files {
+		taken[e.Name()] = true
+	}
+	free := name
+	for n := 1; taken[free]; n++ {
+		free = fmt.Sprintf("%s.%d", name, n)
+	}
+	return free, nil
 }
 
 func (b *Buffer) pruneUnreadable() error {

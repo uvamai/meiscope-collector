@@ -739,6 +739,30 @@ func TestUnreadableSegmentsAreBounded(t *testing.T) {
 	}
 }
 
+// TestSetAsideTwiceInOneSecond: two files set aside in the same second under
+// the same name are both kept for inspection.
+func TestSetAsideTwiceInOneSecond(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	name := mainStream + "-" + segmentName(7)
+	for _, content := range []string{"first", "second"} {
+		p := path.Join(dirOnDisk, "damaged")
+		d.Put(p, []byte(content))
+		if err := b.setAside(p, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var kept []string
+	for file, content := range filesWithoutReserve(d) {
+		if strings.Contains(file, unreadableDir) {
+			kept = append(kept, string(content))
+		}
+	}
+	if slices.Sort(kept); !slices.Equal(kept, []string{"first", "second"}) {
+		t.Fatalf("kept %q", kept)
+	}
+}
+
 // TestStreams: each has its own order, position and held observations; they
 // share the size bound and survive a restart.
 func TestStreams(t *testing.T) {
