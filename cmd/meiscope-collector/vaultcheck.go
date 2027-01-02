@@ -54,6 +54,9 @@ type checkVault struct {
 	SignIn   string `json:"sign_in"` // ok or failed
 	TokenTTL int64  `json:"token_ttl_seconds,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Issuers: per host, the issuer of the certificate it showed (Azure: the
+	// vault and Entra).
+	Issuers map[string]string `json:"issuers,omitempty"`
 }
 
 type checkName struct {
@@ -62,6 +65,7 @@ type checkName struct {
 	Mount   string `json:"mount,omitempty"`
 	Path    string `json:"path,omitempty"`
 	Field   string `json:"field,omitempty"`
+	Secret  string `json:"secret,omitempty"` // Azure Key Vault
 	Version int    `json:"version,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
@@ -147,7 +151,7 @@ func (res checkResult) allWork() bool {
 }
 
 func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkReader, file credential.FileSource) checkResult {
-	res := checkResult{Vault: checkVault{Address: conf.HashiCorp.Address}}
+	res := checkResult{Vault: checkVault{Address: conf.Address()}}
 	inFile := map[string]bool{}
 	if c, err := file.Contents(); err == nil {
 		for _, n := range c.Refs() {
@@ -162,11 +166,15 @@ func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkRe
 		res.Vault.SignIn, res.Vault.Error = "failed", signIn.Error()
 	} else {
 		res.Vault.SignIn, res.Vault.TokenTTL = "ok", int64(info.TokenTTL/time.Second)
-		res.Rights, res.RightsError, res.Extra, res.Unlisted, kvHint = rights(ctx, conf, names, r)
+		if conf.Azure != nil {
+			res.Rights, res.RightsError = "not_checked", vault.ErrNoRights.Error()
+		} else {
+			res.Rights, res.RightsError, res.Extra, res.Unlisted, kvHint = rights(ctx, conf, names, r)
+		}
 	}
 	for _, n := range names {
 		e := conf.Credentials[n]
-		cn := checkName{Name: n, Mount: e.Mount, Path: e.Path, Field: e.Field}
+		cn := checkName{Name: n, Mount: e.Mount, Path: e.Path, Field: e.Field, Secret: e.Secret}
 		switch {
 		case signIn != nil:
 			cn.Result, cn.Error = "failed", "no sign-in"
@@ -185,6 +193,9 @@ func runCheck(ctx context.Context, conf *vault.Config, names []string, r checkRe
 			_ = v // dropped
 		}
 		res.Names = append(res.Names, cn)
+	}
+	if is, ok := r.(interface{ Issuers() map[string]string }); ok {
+		res.Vault.Issuers = is.Issuers()
 	}
 	return res
 }
@@ -296,8 +307,15 @@ func printCheck(w io.Writer, res checkResult) {
 			issuer = " (issuer: " + res.Vault.Issuer + ")"
 		}
 		fmt.Fprintf(w, "vault %s: certificate ok%s, sign-in ok, token valid %s\n", host, issuer, time.Duration(res.Vault.TokenTTL)*time.Second)
+		for _, h := range slices.Sorted(maps.Keys(res.Vault.Issuers)) {
+			fmt.Fprintf(w, "certificate of %s: issuer %s\n", h, res.Vault.Issuers[h])
+		}
 		switch res.Rights {
 		case "not_checked":
+			if res.RightsError == vault.ErrNoRights.Error() {
+				fmt.Fprintf(w, "rights not checked: %s\n", res.RightsError)
+				break
+			}
 			fmt.Fprintf(w, "rights not checked (sys/capabilities-self): %s\n", res.RightsError)
 		case "cannot_read":
 			fmt.Fprintln(w, "WARNING: the sign-in may read none of the listed secrets")
@@ -317,6 +335,9 @@ func printCheck(w io.Writer, res checkResult) {
 	}
 	for _, n := range res.Names {
 		where := n.Mount + "/" + n.Path + ", field " + n.Field
+		if n.Secret != "" {
+			where = "secret " + n.Secret
+		}
 		if n.Result == "works" {
 			if n.Version > 0 {
 				where += fmt.Sprintf(", version %d", n.Version)

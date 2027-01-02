@@ -139,17 +139,19 @@ func (h *vaultHost) unchanged() {
 	}
 }
 
-// TestThisVersionInstallsNoAzureSetup: it cannot read an Azure Key Vault yet,
-// so it must not remove anything from the credential file either. A HashiCorp
-// setup without the secret id that opens the vault fails before anything is
-// sent, and changes nothing.
-func TestThisVersionInstallsNoAzureSetup(t *testing.T) {
+// TestSetupWithoutSignInSecretChangesNothing: an Azure Key Vault setup with a
+// client secret, and a HashiCorp setup, whose sign-in secret is not in the
+// credential file, fail before anything is sent, and change nothing.
+func TestSetupWithoutSignInSecretChangesNothing(t *testing.T) {
 	h := newVaultHost(t, nil)
-	h.write(`{"version":1,"azure":{"vault":"kv-meiscope","auth":"managed_identity"},"credentials":{"api_token":{"secret":"api-token"}}}`)
-	h.wantErr("cannot read a vault yet", "vault", "use", h.setup, "--remove-file-values")
+	h.write(`{"version":1,"azure":{"vault":"kv-meiscope","auth":"client_secret","tenant_id":"example.com","client_id":"0f8fad5b-d9cb-469f-a165-70867728950e"},"credentials":{"api_token":{"secret":"api-token"}}}`)
+	out, err := h.run("vault", "use", h.setup, "--remove-file-values")
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(out, "the sign-in secret vault_client_secret cannot be read") {
+		t.Errorf("azure: %v: %s", err, out)
+	}
 	h.unchanged()
 	h.write(testSetup)
-	out, err := h.run("vault", "use", h.setup, "--remove-file-values")
+	out, err = h.run("vault", "use", h.setup, "--remove-file-values")
 	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(out, "the sign-in secret vault_secret_id cannot be read") {
 		t.Errorf("%v: %s", err, out)
 	}

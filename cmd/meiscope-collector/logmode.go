@@ -296,6 +296,7 @@ var knownErrors = []struct {
 	{err: vault.ErrNoAccess},
 	{err: vault.ErrBoth},
 	{err: vault.ErrOtherUse},
+	{err: vault.ErrNoRights},
 	{err: vault.ErrSignInWait},
 	{err: probe.ErrInvalidHost},
 	{err: probe.ErrCIDR},
