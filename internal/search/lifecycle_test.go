@@ -76,6 +76,26 @@ func TestPausedOrCancelledDuringSeedReaskIsNotSilence(t *testing.T) {
 	}
 }
 
+// TestPauseThatBeginsDuringSeedIsNotSilence: a pause that begins while the
+// first known server is asked ends the first health check and decides
+// nothing; the next one is not asked, and the search is not stopped.
+func TestPauseThatBeginsDuringSeedIsNotSilence(t *testing.T) {
+	addrs := addrsN(8)
+	paused, asked := false, 0
+	o := mk(clock.NewFake(t0()), func(context.Context, netip.Addr, int) ProbeOutcome {
+		asked++
+		paused = true
+		return ProbeOutcome{Outcome: submit.OutcomeTimeout}
+	})
+	o.HealthCandidates = twoCands(addrs)
+	o.Paused = func() bool { return paused }
+	st := State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true}
+	st, rep, _ := newRunner(o, fixedSecret(), addrs, []int{443}).Run(context.Background(), st)
+	if st.Stopped || rep.Text == noKnownServersText || asked != 1 {
+		t.Fatalf("stopped %t, text %q, asked %d", st.Stopped, rep.Text, asked)
+	}
+}
+
 // TestOwnErrorsDuringSeedReaskAreNotSilence: an own-side error during seeding
 // or re-asking is not a silence, so it must not stop the search with the
 // "no known server answers" text, and it must be counted.
