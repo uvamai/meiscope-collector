@@ -118,10 +118,16 @@ func TestRefreshVerifiesAndTracksVersions(t *testing.T) {
 	if st := f.set.Status(); st.Count != 0 || st.Refused != 1 {
 		t.Fatalf("status %+v", st)
 	}
+	if err := f.set.FirstRefused(); !errors.Is(err, scope.ErrReplayed) {
+		t.Fatalf("first refusal %v, want the rollback", err)
+	}
 	// Version 2 is still accepted again afterwards.
 	f.list = []scope.Signed{f.sign(payload(t, "a", 2, t0.Add(time.Hour)))}
 	if err := f.set.Refresh(ctx); err != nil || len(f.set.Scopes()) != 1 {
 		t.Fatalf("%v %v", ids(f.set), err)
+	}
+	if err := f.set.FirstRefused(); err != nil {
+		t.Fatalf("a fetch that refused nothing keeps an old refusal: %v", err)
 	}
 }
 
@@ -142,6 +148,9 @@ func TestRefreshRefusesTamperedAndUnknownKeys(t *testing.T) {
 	}
 	if st := f.set.Status(); st.Count != 1 || st.IDs[0] != "d" || st.Refused != 4 {
 		t.Fatalf("status %+v", st)
+	}
+	if err := f.set.FirstRefused(); !errors.Is(err, scope.ErrBadSignature) {
+		t.Fatalf("first refusal %v, want the tampered entry's", err)
 	}
 	if sc := f.set.Scopes(); sc[0].Version != 1 {
 		t.Fatalf("the duplicate replaced the first entry: %+v", sc[0])

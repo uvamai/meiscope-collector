@@ -457,6 +457,13 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		c.Submit.Config.Handler.ServeHTTP(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/collector/v1/health":
+		// The body is kept in Bodies; the core answers 204 as 0.13.0 says.
+		if !authed {
+			problem(w, http.StatusUnauthorized, "not authenticated")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		problem(w, http.StatusNotFound, "not found")
 	}

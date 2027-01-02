@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"os"
@@ -204,6 +205,7 @@ func TestStartDamagedStaysStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStopReason(t, st, StopStateDamaged)
 	if !st.Stopped {
 		t.Fatalf("a damaged file did not stop the search: %+v", st)
 	}
@@ -251,5 +253,30 @@ func TestStartDifferentJobInterval(t *testing.T) {
 	}
 	if st.Secret == [32]byte{} || st.TrialPassed {
 		t.Fatalf("a new search after the interval did not start fresh: %+v", st)
+	}
+}
+
+// TestLoadRefusesLinkAndHugeFile: search.json that is a link, or larger
+// than MaxPositionFile, is damaged (the search stays stopped), not read.
+func TestLoadRefusesLinkAndHugeFile(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.json")
+	if err := (State{OrderID: "o"}).Save(good); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "search.json")
+	if err := os.Symlink(good, link); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	if _, err := Load(link); !errors.Is(err, ErrDamaged) {
+		t.Fatalf("a link in place of search.json: %v, want ErrDamaged", err)
+	}
+	huge := filepath.Join(dir, "huge.json")
+	// Valid JSON, only too long: the size alone must refuse it.
+	if err := os.WriteFile(huge, append([]byte(`{"order_id":"o"}`), bytes.Repeat([]byte(" "), MaxPositionFile)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(huge); !errors.Is(err, ErrDamaged) {
+		t.Fatalf("a file over %d bytes: %v, want ErrDamaged", MaxPositionFile, err)
 	}
 }

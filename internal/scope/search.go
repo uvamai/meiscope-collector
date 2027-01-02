@@ -2,22 +2,19 @@ package scope
 
 import (
 	"encoding/binary"
-	"errors"
 	"net/netip"
 	"slices"
 
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
-// NOT BUILT HERE (later work): rule 6 (two_searches) keeps one of two
-// searches by what it searches for; a test that the running collector calls
-// CheckSearchLines against its own allow and deny lines; and the version of a
-// refused search. None of these is built in this step.
+// The collector's own settings judge a search in notallowed.go
+// (SearchRefusedWhole, LeftOutBlocks, NotContacted).
 
 // Search is the address-range form of a scope: private IPv4 ranges and a port
 // list, in place of the explicit target list. A scope carries either Targets
-// or a Search, never both. Every search order is checked here and then refused:
-// no search runs yet.
+// or a Search, never both. Every search order is checked here; one violation
+// refuses the whole order.
 type Search struct {
 	// Ranges are the private IPv4 blocks to search, each /16 to /32.
 	Ranges []string `json:"ranges"`
@@ -40,10 +37,6 @@ const (
 	MinSearchPerSecond      = 1
 	MaxSearchPerSecond      = 10
 )
-
-// ErrSearchNotSupported is returned for a search order whose checks all pass:
-// the order is checked and then refused, until a search can run.
-var ErrSearchNotSupported = errors.New("search orders are not supported in this version")
 
 // privateSearchPrefixes are the IPv4 ranges a search may cover.
 var privateSearchPrefixes = []netip.Prefix{
@@ -80,17 +73,11 @@ func isBlockedSearchPort(p int) bool {
 // ordinary target may still list such a port: the run then logs the override.
 func BlockedSearchPort(p int) bool { return isBlockedSearchPort(p) }
 
-// hashing is false until host-name hashing is released; the smallest-size rule
-// below is checked only when it is true. Tests set it to true to exercise the
-// rule.
-var hashing = false
-
 // minHashedRemainderPerBlock is how many addresses must stay in a /24 block
 // after exclusions when host-name hashing is on (a /28 has 16).
 const minHashedRemainderPerBlock = 14
 
-// validateSearch checks a search order and, if every check passes, refuses it
-// with ErrSearchNotSupported. One violation refuses the whole order; a scope
+// validateSearch checks a search order. One violation refuses the whole order; a scope
 // that carries a search and explicit targets, or a reserved name, is refused
 // before this runs.
 func validateSearch(sc *Scope) error {
@@ -112,7 +99,7 @@ func validateSearch(sc *Scope) error {
 	if sc.RescanIntervalSeconds < MinSearchInterval {
 		return bad("rescan_interval_seconds must be at least %d for a search", MinSearchInterval)
 	}
-	prefixes, addresses, err := searchRanges(sc.Search.Ranges)
+	_, addresses, err := searchRanges(sc.Search.Ranges)
 	if err != nil {
 		return err
 	}
@@ -122,17 +109,68 @@ func validateSearch(sc *Scope) error {
 	if addresses*uint64(len(sc.Search.Ports)) > MaxSearchAttempts {
 		return bad("more than %d attempts", MaxSearchAttempts)
 	}
+	if _, err := sc.searchExclusions(); err != nil {
+		return err
+	}
+	return sc.validateSearchPolicy()
+}
+
+// CheckHashedSearch applies the smallest-block rule (rule 5) of a verified
+// search order for a collector that hashes host names: every /24 block must
+// keep at least 14 addresses after the exclusions, so that a hashed result
+// cannot name one device. hashed is the collector's own mode at the time the
+// order is to run, not what the core says; a collector whose mode is not known
+// passes true. An order that is not a search passes.
+func (sc *Scope) CheckHashedSearch(hashed bool) error {
+	if sc.Search == nil || !hashed {
+		return nil
+	}
+	prefixes, _, err := searchRanges(sc.Search.Ranges)
+	if err != nil {
+		return err
+	}
 	exclusions, err := sc.searchExclusions()
 	if err != nil {
 		return err
 	}
-	if err := sc.validateSearchPolicy(); err != nil {
-		return err
-	}
-	if checkHashedRemainder(prefixes, exclusions, hashing) {
+	if checkHashedRemainder(prefixes, exclusions, true) {
 		return bad("a block would keep fewer than %d addresses to hash; leave it out, or search more of it", minHashedRemainderPerBlock)
 	}
-	return ErrSearchNotSupported
+	return nil
+}
+
+// SearchPlan returns the ranges, the exclusions (the order's deny entries) and
+// the ports of a verified search order.
+func (sc *Scope) SearchPlan() (ranges, exclusions []netip.Prefix, ports []int, err error) {
+	if sc.Search == nil {
+		return nil, nil, nil, bad("not a search order")
+	}
+	ranges, _, err = searchRanges(sc.Search.Ranges)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	exclusions, err = sc.searchExclusions()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return ranges, exclusions, slices.Clone(sc.Search.Ports), nil
+}
+
+// KeepSearch picks the one search order a collector runs when more than one is
+// live (MaxSearchesPerCollector): the one it already searches for (running is
+// its id), else the one with the earliest not_before, and at the same time the
+// id that sorts first.
+func KeepSearch(running string, searches []*Scope) *Scope {
+	var keep *Scope
+	for _, sc := range searches {
+		if sc.ID == running && running != "" {
+			return sc
+		}
+		if keep == nil || sc.NotBefore.Before(keep.NotBefore) || (sc.NotBefore.Equal(keep.NotBefore) && sc.ID < keep.ID) {
+			keep = sc
+		}
+	}
+	return keep
 }
 
 // The limits a search is held to, whatever a scope asks for. A search is
@@ -306,63 +344,6 @@ func addrOrPrefix(s string) netip.Prefix {
 	}
 	p, _ := netip.ParsePrefix(s)
 	return probe.UnmapPrefix(p)
-}
-
-// CheckSearchLines judges a search against the collector's local lines. Every
-// range must be a private IPv4 block written with its first address, /16 or
-// narrower, and lie inside the allow list (a range split over two allow
-// blocks is still allowed). A range that the deny list covers entirely is
-// left out and counted, not refused: the runtime leaves it out and counts it
-// in blocks_left_out. An unreadable, empty or non-private range is refused,
-// because it says nothing reliable about which addresses to leave out. The
-// deny and allow lists are the parsed collector settings, each as the blocks
-// they hold.
-func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) (blocksLeftOut int, err error) {
-	if sc.Search == nil {
-		return 0, nil
-	}
-	if len(sc.Search.Ranges) == 0 {
-		return 0, bad("a search has no ranges")
-	}
-	for i, r := range sc.Search.Ranges {
-		p, perr := netip.ParsePrefix(r)
-		if perr != nil || p.String() != r || !p.IsValid() {
-			return blocksLeftOut, bad("search range %d cannot be read", i)
-		}
-		if p != p.Masked() {
-			return blocksLeftOut, bad("search range %d is not written with its first address", i)
-		}
-		if !inPrivateSearchPrefix(p) {
-			return blocksLeftOut, bad("search range %d is not a private IPv4 range", i)
-		}
-		if p.Bits() < 16 {
-			return blocksLeftOut, bad("search range %d is wider than /16", i)
-		}
-		if !coveredByAny(p, allow) {
-			return blocksLeftOut, bad("search range %d is not on the collector's allow list", i)
-		}
-		if coveredByAny(p, deny) {
-			blocksLeftOut++
-		}
-	}
-	return blocksLeftOut, nil
-}
-
-// coveredByAny reports whether every address of p lies inside at least one of
-// the prefixes. A search range is at most /16 (65536 addresses), so the walk
-// is bounded.
-func coveredByAny(p netip.Prefix, prefixes []netip.Prefix) bool {
-	if len(prefixes) == 0 {
-		return false
-	}
-	n := 1 << (p.Addr().BitLen() - p.Bits())
-	for a, i := p.Addr(), 0; i < n; i++ {
-		if !inAny(a, prefixes) {
-			return false
-		}
-		a = a.Next()
-	}
-	return true
 }
 
 // checkHashedRemainder reports, only when hashing is on, that a /24 block

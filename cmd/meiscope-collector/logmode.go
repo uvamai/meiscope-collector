@@ -26,13 +26,16 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/egress"
 	"github.com/uvamai/meiscope-collector/internal/enrol"
 	"github.com/uvamai/meiscope-collector/internal/fsutil"
+	"github.com/uvamai/meiscope-collector/internal/health"
 	"github.com/uvamai/meiscope-collector/internal/identity"
 	"github.com/uvamai/meiscope-collector/internal/platform"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/receiver"
 	"github.com/uvamai/meiscope-collector/internal/redirect"
 	"github.com/uvamai/meiscope-collector/internal/runner"
+	"github.com/uvamai/meiscope-collector/internal/scanstate"
 	"github.com/uvamai/meiscope-collector/internal/scope"
+	"github.com/uvamai/meiscope-collector/internal/search"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/internal/vault"
@@ -259,6 +262,9 @@ var knownErrors = []struct {
 	{fsutil.ErrDamaged, "a file is damaged"},
 	{err: fsutil.ErrNotFlushed},
 	{err: fsutil.ErrNotSynced},
+	{fsutil.ErrTooLarge, "a state file is larger than allowed"},
+	{fsutil.ErrNotRegular, "a state file is a link or not a plain file"},
+	{fsutil.ErrDirNotPrivate, "the state directory can be changed by other users"},
 	{err: identity.ErrMark},
 	{err: identity.ErrOtherMark},
 	{err: identity.ErrRenewalDamaged},
@@ -283,7 +289,6 @@ var knownErrors = []struct {
 	{err: scope.ErrInvalid},
 	{err: scope.ErrUnknownKey},
 	{err: scope.ErrReplayed},
-	{err: scope.ErrSearchNotSupported},
 	{statedir.ErrRefused, "a file or directory of the collector has an owner, rights or a form that are not accepted"},
 	{statedir.ErrTooLarge, "a file of the collector is too large"},
 	{statedir.ErrHandOver, "a file cannot be handed to the owner of its directory"},
@@ -291,6 +296,18 @@ var knownErrors = []struct {
 	{statedir.ErrOrder, "a lock was asked for in the wrong order"},
 	{err: submit.ErrWithheld},
 	{err: submit.ErrPrivateKeyMaterial},
+	{err: submit.ErrBadOrigin},
+	{err: submit.ErrScanStateInvalid},
+	{err: submit.ErrHealthTooLarge},
+	{err: health.ErrInvalid},
+	{err: scanstate.ErrNotSaved},
+	{err: runner.ErrNoSearchDialer},
+	{err: search.ErrDamaged},
+	{err: search.ErrIntervalNotPassed},
+	{err: search.ErrMissing},
+	{err: search.ErrSearchRunning},
+	{err: search.ErrStoppedUntilContinued},
+	{err: search.ErrUnguarded},
 	{err: vault.ErrNoReader},
 	{err: vault.ErrSetup},
 	{err: vault.ErrNoAccess},

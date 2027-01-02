@@ -56,7 +56,7 @@ func TestRunFollowsOrder(t *testing.T) {
 	var got []netip.Addr
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		got = append(got, a)
 		return ProbeOutcome{Outcome: submit.OutcomeRefused}
 	}, sink), fixedSecret(), addrs, []int{443})
@@ -80,7 +80,7 @@ func TestRunPortByPort(t *testing.T) {
 	var got []attempt
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, port int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, a netip.Addr, port int) ProbeOutcome {
 		got = append(got, attempt{port: port, addr: a})
 		return ProbeOutcome{Outcome: submit.OutcomeTimeout}
 	}, sink), fixedSecret(), addrs, []int{443, 636})
@@ -106,13 +106,14 @@ func TestRunOwnErrorsStop(t *testing.T) {
 	addrs := addrsN(64)
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 		return ProbeOutcome{OwnError: true}
 	}, sink), fixedSecret(), addrs, []int{443})
 	state, rep, err := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStopReason(t, state, StopCannotReachNetwork)
 	if !rep.Stopped || !state.Stopped {
 		t.Fatalf("20 own-side errors did not stop the search: %+v", rep)
 	}
@@ -131,7 +132,7 @@ func TestRunTrialOwnErrorsStop(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
 	n := 0
-	r := NewRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(baseOptions(clk, func(_ context.Context, _ netip.Addr, _ int) ProbeOutcome {
 		n++
 		return ProbeOutcome{OwnError: true}
 	}, sink), fixedSecret(), addrs, []int{443})
@@ -139,6 +140,7 @@ func TestRunTrialOwnErrorsStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStopReason(t, state, StopCannotReachNetwork)
 	if !rep.Stopped || !state.Stopped {
 		t.Fatalf("twenty own-side errors in a row did not stop the trial: %+v", rep)
 	}
@@ -153,7 +155,7 @@ func TestRunExpiry(t *testing.T) {
 	addrs := addrsN(8)
 	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
 	sink := &obsSink{}
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
@@ -185,7 +187,7 @@ func TestRunSkip(t *testing.T) {
 	sink := &obsSink{}
 	skip := addrs[0]
 	var probed []netip.Addr
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
@@ -216,7 +218,7 @@ func TestRunLogTotalsOnly(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	sink := &obsSink{}
-	r := NewRunner(Options{
+	r := newRunner(Options{
 		Clock:        clk,
 		MaxPerSecond: 10,
 		Policy:       scope.ScanPolicy{RatePer24: 1, Burst: 1},
@@ -250,5 +252,34 @@ func TestContinueClearsStop(t *testing.T) {
 	Continue(&s)
 	if s.Stopped || s.StartsWithoutProgress != 0 {
 		t.Fatalf("Continue did not clear the stop: %+v", s)
+	}
+}
+
+// TestRunJudgesBlocksAtTheFinish: a search that runs to its end judges its
+// blocks once, at the finish, from the certificates it saw; every block is
+// too small the first time (no baseline yet) and takes its certificate-givers
+// as the baseline.
+func TestRunJudgesBlocksAtTheFinish(t *testing.T) {
+	addrs := addrsN(4)
+	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
+	sink := &obsSink{}
+	r := newRunner(baseOptions(clk, func(context.Context, netip.Addr, int) ProbeOutcome {
+		return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
+	}, sink), fixedSecret(), addrs, []int{443})
+	st, _, err := r.Run(context.Background(), State{
+		Secret: fixedSecret(), Addresses: addrs, TrialPassed: true,
+		Ranges: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/14")}, Ports: []int{443},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Secret != [32]byte{} {
+		t.Fatalf("the search did not finish")
+	}
+	if st.Blocks == nil || st.Blocks.TooSmall != 4 || st.Blocks.MostlySilent != 0 {
+		t.Fatalf("blocks %+v, want 4 too small", st.Blocks)
+	}
+	if len(st.Baselines) != 4 {
+		t.Fatalf("baselines %v, want one per block", st.Baselines)
 	}
 }

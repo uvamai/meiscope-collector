@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // collectorCases is the shared case file beside the contract: the same cases
@@ -60,20 +61,16 @@ func TestCollectorCasesSearchLimits(t *testing.T) {
 	}
 	for _, c := range cases.SearchLimits {
 		t.Run(c.Name, func(t *testing.T) {
-			old := hashing
-			hashing = c.MetadataOnly
-			defer func() { hashing = old }()
-
 			sc := Scope{
 				ID: "case", TenantID: "tenant", Version: 1,
 				Search:        &Search{Ranges: c.Ranges, Ports: c.Ports, MaxPerSecond: 1},
 				Policy:        ScanPolicy{RatePer24: 1, Burst: 1, Deny: c.Deny},
 				Authorisation: Authorisation{By: "a@example.test", At: now, Document: "d"},
 			}
-			err := sc.validate()
+			err := validateAs(&sc, c.MetadataOnly)
 			if c.Valid {
-				if !errors.Is(err, ErrSearchNotSupported) {
-					t.Fatalf("valid case: got %v, want ErrSearchNotSupported", err)
+				if err != nil {
+					t.Fatalf("valid case: got %v, want it accepted", err)
 				}
 				return
 			}
@@ -92,8 +89,16 @@ func TestCollectorCasesTwoSearchesPresent(t *testing.T) {
 		t.Fatalf("two_searches: got %d cases, want 5", len(cases.TwoSearches))
 	}
 	for _, c := range cases.TwoSearches {
-		if c.Keep == "" {
-			t.Errorf("%s: no keep", c.Name)
+		var scopes []*Scope
+		for _, sc := range c.Scopes {
+			nb, err := time.Parse(time.RFC3339, sc.NotBefore)
+			if err != nil {
+				t.Fatalf("%s: %v", c.Name, err)
+			}
+			scopes = append(scopes, &Scope{ID: sc.ID, NotBefore: nb})
+		}
+		if got := KeepSearch(c.Running, scopes); got == nil || got.ID != c.Keep {
+			t.Errorf("%s: kept %v, want %s", c.Name, got, c.Keep)
 		}
 	}
 }

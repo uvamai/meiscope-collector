@@ -1,9 +1,7 @@
 // Package search runs the address-range form of a scope (a "search"): the
 // deterministic random order, the position file, the baselines and silences,
-// the shared pacing, the trial and the health check. It is reachable only from
-// its tests and from the internal function the schedule will later call; a
-// search order is still refused at verification (scope.ErrSearchNotSupported),
-// and the search itself is switched on by later work.
+// the shared pacing, the trial and the health check. The collector's
+// schedule runs it, piece by piece, through NewGuarded.
 package search
 
 import (

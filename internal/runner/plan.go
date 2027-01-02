@@ -24,14 +24,17 @@ type Job struct {
 	// SNIs are the names to send; "" means none (an IP target without
 	// names_by_ip). A host-name target sends its own name.
 	SNIs []string
+	// Pos is the target's position in the scope's targets, counted from 0,
+	// for the not_allowed part of the health report.
+	Pos int
 }
 
 // Plan lists the jobs for sc in target order, leaving out targets the
 // scope's deny list covers. It never touches the network.
 func Plan(sc *scope.Scope) (jobs []Job, denied []scope.Target) {
 	d := parseDeny(sc.Policy.Deny)
-	for _, t := range sc.Targets {
-		j := Job{Target: t}
+	for pos, t := range sc.Targets {
+		j := Job{Target: t, Pos: pos}
 		if a, err := netip.ParseAddr(t.Host); err == nil {
 			j.IP = a.Unmap()
 			if d.addr(j.IP) {

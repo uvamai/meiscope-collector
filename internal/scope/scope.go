@@ -68,8 +68,7 @@ type Scope struct {
 	NamesByIP map[string][]string `json:"names_by_ip,omitempty"`
 	// Search, when set, is the address-range form of the scope: ranges and a
 	// port list instead of explicit targets. A scope carries either Targets or
-	// a Search, never both. A search order is checked and still refused (see
-	// ErrSearchNotSupported).
+	// a Search, never both.
 	Search *Search `json:"search,omitempty"`
 
 	// Reserved: address ranges and port lists are not supported in v1. A

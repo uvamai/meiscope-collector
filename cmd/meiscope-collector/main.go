@@ -243,7 +243,7 @@ func serveWith(ctx context.Context, ln net.Listener, log *slog.Logger, interval 
 		defer func() { stopRT(); <-rtDone }()
 	}
 	if sched != nil {
-		handler = controlHandler(handler, sched.run, log)
+		handler = controlHandler(handler, sched.gate, sched.run, log)
 		probeCtx, stopProbe := context.WithCancel(ctx)
 		probeDone := make(chan struct{})
 		go func() { defer close(probeDone); sched.loop(probeCtx) }()

@@ -108,11 +108,11 @@ tasks:
       - go test -tags bench -count=1 -timeout 15m -v ./test/bench/
 
   test:policy:
-    desc: ScanPolicy pacer property tests (PENDING - human engineer, issue 13)
+    desc: "Rate and open-connection limits: per /24, 10/s total, 16 open, 2 per address, searches and normal scans together"
     cmds:
-      # Fails on purpose: nothing is tested yet, so it must not read as a pass.
-      - echo "PENDING - the ScanPolicy pacer property tests are not written yet (human engineer); nothing was tested - https://github.com/uvamai/meiscope-collector/issues/13" >&2
-      - exit 1
+      - go test -count=1 -run '^TestPolicy' -v ./internal/runner/
+      - go test -count=1 -run '^(TestSharedPacer|TestTotalPerSecond|TestTotalGateKeepsNetworkSpacing|TestTotalGateSmallerSpacing|TestPerHostCap|TestGlobalOpenCap|TestOpenConnectionsNeverExceedWorkers|TestBackoffDoesNotLeakIntoSearch)' ./internal/runner/
+      - go test -count=1 -run '^(TestOneDeviceTwoPorts|TestWiredSearch)' ./internal/search/
 
   lint:
     desc: go vet, golangci-lint and gofumpt

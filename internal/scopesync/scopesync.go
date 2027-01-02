@@ -75,9 +75,12 @@ type Set struct {
 	lastErr   error
 	lastClass string // errorClass of lastErr
 	refused   int    // entries refused by the last successful fetch
-	failures  int    // consecutive failed fetches
-	stopped   string
-	dropped   bool // emptied by Drop and not fetched since
+	// firstRefused is why the first entry of the last successful fetch was
+	// refused; nil when none was.
+	firstRefused error
+	failures     int // consecutive failed fetches
+	stopped      string
+	dropped      bool // emptied by Drop and not fetched since
 }
 
 type entry struct {
@@ -176,6 +179,7 @@ const maxRefusedLogs = 20
 func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyring, now time.Time) {
 	next := map[string]entry{}
 	refused := 0
+	var first error
 	for _, sg := range list {
 		sc, err := scope.VerifyKeyring(sg, ring, now)
 		if err == nil {
@@ -187,6 +191,9 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 			err = s.tracker.Accept(sc, sg.Payload)
 		}
 		if err != nil {
+			if first == nil {
+				first = err
+			}
 			if refused++; refused > maxRefusedLogs {
 				continue
 			}
@@ -205,6 +212,7 @@ func (s *Set) replace(ctx context.Context, list []scope.Signed, ring scope.Keyri
 	s.mu.Lock()
 	prev := s.held
 	s.held, s.lastFetch, s.lastTry, s.lastErr, s.lastClass, s.refused, s.failures, s.dropped = next, now, now, nil, "", refused, 0, false
+	s.firstRefused = first
 	s.mu.Unlock()
 	for id, e := range next {
 		if p, ok := prev[id]; !ok {
@@ -285,6 +293,15 @@ func (s *Set) Stopped() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stopped
+}
+
+// FirstRefused is why the first refused entry of the last successful fetch
+// was refused, or nil when the fetch refused none. The health report turns it
+// into a fixed word; its text is never sent.
+func (s *Set) FirstRefused() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.firstRefused
 }
 
 // Status is what the collector's status output shows of the set.

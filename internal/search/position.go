@@ -95,6 +95,10 @@ type State struct {
 	// not start again by itself at the next interval.
 	Stopped bool `json:"stopped"`
 
+	// StopReason says why the search stopped, in the contract's words
+	// (SearchReport.stop_reason); it is cleared when a person continues.
+	StopReason string `json:"stop_reason,omitempty"`
+
 	// StartsWithoutProgress counts consecutive starts that made no attempt.
 	// Three of them stop the search until a person continues it.
 	StartsWithoutProgress int `json:"starts_without_progress"`
@@ -115,6 +119,33 @@ type State struct {
 	// Baselines holds, per /24 block, the addresses that gave a certificate
 	// in the block's last good search.
 	Baselines map[netip.Prefix][]netip.Addr `json:"baselines,omitempty"`
+
+	// Blocks counts the /24 blocks of this search by the judge at its finish
+	// (judgeBlocks); nil until the search finished.
+	Blocks *BlockCounts `json:"blocks,omitempty"`
+
+	// Seeded holds the places the health check's seeding contacted in this
+	// search, with their outcome (at most MaxPool). That contact is the
+	// place's one contact: the trial and the sweep use its result and never
+	// contact the place again.
+	Seeded map[netip.AddrPort]string `json:"seeded,omitempty"`
+
+	// TrialLooked holds, per address of the trial's second look, when it was
+	// last looked at: at most one look per SilenceMin.
+	TrialLooked map[netip.Addr]time.Time `json:"trial_looked,omitempty"`
+
+	// Totals are this search's results per range, for the health report. A
+	// new search starts without them.
+	Totals *Totals `json:"totals,omitempty"`
+
+	// Finished is the report of the last finished search (KeepFinished). A
+	// new search keeps it until it finishes itself.
+	Finished *FinishedSearch `json:"finished,omitempty"`
+
+	// index and known are lookups built from Addresses and Endpoints when
+	// first needed; they are never saved.
+	index map[netip.Addr]int
+	known map[netip.AddrPort]bool
 }
 
 // Endpoint is one endpoint found earlier: an address, a port and the names its
@@ -154,11 +185,17 @@ var (
 	ErrIntervalNotPassed = errors.New("the next search may not start within a day of the last one")
 )
 
+// MaxPositionFile is the largest search.json read. The biggest order
+// (65 536 addresses, about 17 bytes each in the file) with its trial, pool
+// and seeding lists stays near 1.5 MiB; anything far above that is not a
+// position this collector wrote.
+const MaxPositionFile = 8 << 20
+
 // Load reads the position file at path. A missing file is ErrMissing; a file
 // that cannot be read or parsed is ErrDamaged, and errors never contain any of
 // the content.
 func Load(path string) (State, error) {
-	b, err := fsutil.ReadFile(path)
+	b, err := fsutil.ReadFileCapped(path, MaxPositionFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return State{}, ErrMissing
 	}
@@ -234,7 +271,7 @@ func (s State) IntervalPassed(now time.Time) bool {
 func Start(loaded State, loadErr error, ranges []netip.Prefix, ports []int, addrs []netip.Addr, now time.Time, orderID string) (State, error) {
 	switch {
 	case errors.Is(loadErr, ErrDamaged):
-		return State{Stopped: true}, nil
+		return State{Stopped: true, StopReason: StopStateDamaged}, nil
 	case errors.Is(loadErr, ErrMissing):
 		return fresh(loaded, ranges, ports, addrs, now, orderID)
 	}
@@ -285,5 +322,6 @@ func fresh(prev State, ranges []netip.Prefix, ports []int, addrs []netip.Addr, n
 		OrderID:   orderID,
 		Baselines: prev.Baselines,
 		Endpoints: prev.Endpoints,
+		Finished:  prev.Finished,
 	}, nil
 }

@@ -30,6 +30,10 @@ const (
 	OutcomeCertSeen  = "cert_seen"
 )
 
+// OriginSearch is the only Observation.origin value: the attempt was made for
+// a scope with search.
+const OriginSearch = "search"
+
 // Target kinds (schema Target.kind).
 const (
 	KindHostPortSNI = "host_port_sni"
@@ -79,6 +83,10 @@ type Observation struct {
 	// Adapter is adapter evidence (PROPOSED in contract 0.5.0); method
 	// adapter only.
 	Adapter *AdapterEvidence `json:"adapter,omitempty"`
+	// Origin is "search" (OriginSearch) for an attempt made for a scope with
+	// search (contract 0.11.0), and absent for every other observation. It is
+	// allowed only with method probe and a host_port_sni target.
+	Origin string `json:"origin,omitempty"`
 }
 
 // Target is the locator of an observation.

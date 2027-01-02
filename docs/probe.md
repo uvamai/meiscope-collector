@@ -22,7 +22,7 @@ The core signs each scope with Ed25519. The collector refuses a scope in any of 
 - it lacks an authorisation record;
 - it is older than, or conflicts with, a version already accepted;
 - it carries `cidrs`, `hosts` or `ports`, which are reserved and not supported in v1;
-- it asks for a search of address ranges (a `search` with `ranges` and `ports`): the ranges, sizes and ports are checked, and the order is still refused, because no search runs in this version;
+- it asks for a search of address ranges (a `search` with `ranges` and `ports`) and a range, size, port or policy limit is broken (see [Range search](#range-search));
 - any entry of its deny list is not an IP address, a CIDR, a DNS name or a DNS suffix (`.example.com` or `example.com`; both also deny subdomains). Wildcards (`*.example.com`), ranges, bracketed IPv6, ports, URLs and empty entries refuse the whole scope, so an exclusion is never silently ignored.
 
 The policy in a scope sets:
@@ -54,6 +54,21 @@ curl -X POST http://127.0.0.1:8090/resume
 
 Pause takes effect at once: open connections are cancelled and no new one starts until resume.
 
+An enrolled collector writes the pause to `pause.json` in its state directory
+before `/pause` answers, so the pause holds after a restart. If the file cannot
+be written, probing still stops and `/pause` answers 500; if `pause.json` cannot
+be read at start (also when it is a link, not a plain file, or larger than
+64 KiB), the collector starts paused. A `search.json` that is a link or larger
+than 8 MiB is damaged in the same way: the search stays stopped until a person
+continues it. If the state directory itself can be changed by other users
+(group- or world-writable, or owned by another user than the collector's or
+root), it is not used at all: the collector starts paused, no search runs, and
+the log says why. On Windows the installer sets the directory's access list;
+the collector does not check it again. `/resume` answers 409 while a
+pause set in the portal holds: that pause ends only from the portal. A collector
+that is not enrolled keeps its pause on disk only when `MEISCOPE_STATE_DIR` is
+set.
+
 `/pause` and `/resume` accept only loopback callers, whatever address the
 listener binds: the caller's address and the `Host` header must both be
 `localhost`, `127.0.0.1` or `[::1]`, and a browser's cross-site `Origin` is
@@ -64,3 +79,41 @@ from a helper container in the collector's network namespace:
 docker run --rm --network container:meiscope-collector \
   curlimages/curl@sha256:<digest> -s -X POST http://127.0.0.1:8090/pause
 ```
+
+## Range search
+
+A search order (`search` with `ranges` and `ports`) is run only by an enrolled
+collector with a state directory, one search at a time; when two are sent, the
+running one is kept, otherwise the one with the earliest `not_before`.
+
+- Each piece of the search starts only after a fresh answer from the core's
+  scan state (`GET /collector/v1/scan-state`). A missing, unreadable or 503
+  answer means no piece starts, and a running piece stops when the answers stop.
+  Ordinary scans are not held up by this.
+- Every connection goes through the same probe as ordinary scans: the local
+  deny list, the local list of allowed internal networks and the address kinds
+  that are never contacted are checked after the name is resolved and again at
+  connect time, and the collector-wide rate limits are shared with ordinary
+  scans.
+- In a range of /24 or larger the first and last addresses are not tried; in
+  a narrower range every address is, because such a range is usually part of a
+  larger network and its first and last addresses are ordinary hosts.
+- A search never contacts the collector itself: the addresses of its network
+  interfaces, and any listed in `MEISCOPE_OWN_ADDRESSES` (comma separated, for
+  an address the interfaces do not show, such as one behind NAT), are taken
+  out. An entry there that is not an address starts no piece.
+- A search that has no known servers to check its health with slows down on
+  silence like an ordinary scan: each timeout in a row in a /24 doubles that
+  network's interval (up to 32 times).
+- Results are marked `origin: "search"`. Results the core does not take are
+  kept and offered again before anything else of the search, and no new place
+  is contacted while any wait; a restart loses results still waiting.
+- The position in `search.json` is written ahead, for the 1 % trial sample
+  and for the search itself: before a place is contacted the file is already
+  past it (64 places at a time), so after a crash up to 64 places are left out
+  and none is contacted twice. The health check's first contacts and the
+  trial's second looks are written down the same way before they are made, so
+  a crash never repeats a seeding contact and never brings a second look
+  within the same interval.
+
+Range search may connect a second time to an address that already answered, only for the health check (at most 50 addresses) and for the trial's second look (at most once per interval). It never retries an address that did not answer.

@@ -163,10 +163,11 @@ func TestTotalGateKeepsNetworkSpacing(t *testing.T) {
 	clk := &startClock{t0: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}
 	pc := newPacer(clk, scope.ScanPolicy{RatePer24: 1, Burst: 1}, func() bool { return false })
 	a := netip.MustParseAddr("10.10.10.11")
-	// Other networks' scans hold the total gate for 900 ms (10/s, 8 bookings
-	// past the burst).
-	for range 9 {
-		pc.reserveBoth(netip.MustParseAddr("10.20.30.40"))
+	// Nine other networks' scans hold the total gate for 900 ms (10/s, one
+	// start each). They are in different networks: starts that one network
+	// delays keep their own place in time and do not hold the gate.
+	for i := range 9 {
+		pc.reserveBoth(netip.AddrFrom4([4]byte{10, 20, byte(30 + i), 40})) //nolint:gosec // G115: below 256
 	}
 	first, _, _ := pc.reserveBoth(a)  // the burst start, delayed by the total gate
 	second, _, _ := pc.reserveBoth(a) // the next in the same /24

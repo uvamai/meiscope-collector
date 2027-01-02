@@ -10,13 +10,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
 	"github.com/uvamai/meiscope-collector/internal/runner"
+	"github.com/uvamai/meiscope-collector/internal/scanstate"
 	"github.com/uvamai/meiscope-collector/internal/scope"
 	"github.com/uvamai/meiscope-collector/internal/submit"
 	"github.com/uvamai/meiscope-collector/pkg/probe"
@@ -125,12 +129,23 @@ type probeSchedule struct {
 	clk      clock.Clock
 	log      *slog.Logger
 	submit   func(context.Context, []submit.Observation) error
+	// gate holds the local stop and the portal stop (pause.json); scanState,
+	// when set (an enrolled collector), asks the core for the portal stop.
+	gate      *scanstate.Gate
+	scanState scanStateFunc
+	// scanStateFailing is set while the core gives no scan state.
+	scanStateFailing atomic.Bool
+	// search is the range search's state between pieces (under mu).
+	search searchState
 
 	mu       sync.Mutex
 	next     map[string]time.Time // scope ID -> next run
 	running  map[string]scopeRun
 	stopped  bool
 	lastTick time.Time
+	// lastDone is when a scope run last ended without an error (the health
+	// report's scans.last_finished); zero before the first.
+	lastDone time.Time
 	live     int
 	wg       sync.WaitGroup
 }
@@ -176,7 +191,11 @@ func (s *probeSchedule) tick(ctx context.Context) {
 		live[sc.ID] = sc
 	}
 	s.prune(ctx, live, now)
+	runnable := make([]*scope.Scope, 0, len(live))
 	for _, sc := range live {
+		runnable = append(runnable, sc)
+	}
+	for _, sc := range s.pickSearches(ctx, runnable) {
 		if s.run.Paused() {
 			break
 		}
@@ -188,6 +207,10 @@ func (s *probeSchedule) tick(ctx context.Context) {
 		go func() {
 			defer s.wg.Done()
 			defer s.done(sc.ID, sc.Version)
+			if sc.Search != nil {
+				s.runSearch(runCtx, sc, now)
+				return
+			}
 			s.runScope(runCtx, sc, now)
 		}()
 	}
@@ -313,6 +336,9 @@ func (s *probeSchedule) runScope(ctx context.Context, sc *scope.Scope, started t
 		// scope may run again.
 	default:
 		s.next[sc.ID] = started.Add(time.Duration(sc.RescanIntervalSeconds) * time.Second)
+		if err == nil {
+			s.lastDone = s.clk.Now()
+		}
 	}
 	s.mu.Unlock()
 	s.log.InfoContext(ctx, "scope run finished", "scope", sc.ID, "version", sc.Version,
@@ -335,6 +361,9 @@ func (s *probeSchedule) runScope(ctx context.Context, sc *scope.Scope, started t
 // loop ticks until ctx ends, then waits for the runs in progress.
 func (s *probeSchedule) loop(ctx context.Context) {
 	defer s.wg.Wait()
+	if s.scanState != nil {
+		s.wg.Go(func() { s.scanStateLoop(ctx) })
+	}
 	t := time.NewTicker(scheduleTick)
 	defer t.Stop()
 	for {
@@ -352,19 +381,11 @@ func (s *probeSchedule) loop(ctx context.Context) {
 // once and refuses new ones until resume. Both accept only loopback,
 // same-origin requests (requireLocal), whatever address the listener binds:
 // in a container, run them inside the container's network namespace.
-func controlHandler(health http.Handler, r *runner.Runner, log *slog.Logger) http.Handler {
+func controlHandler(health http.Handler, g *scanstate.Gate, r *runner.Runner, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", health)
-	mux.HandleFunc("POST /pause", requireLocal(func(w http.ResponseWriter, req *http.Request) {
-		r.Pause()
-		log.WarnContext(req.Context(), "probing paused")
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	mux.HandleFunc("POST /resume", requireLocal(func(w http.ResponseWriter, req *http.Request) {
-		r.Resume()
-		log.InfoContext(req.Context(), "probing resumed")
-		w.WriteHeader(http.StatusNoContent)
-	}))
+	mux.HandleFunc("POST /pause", requireLocal(pauseHandler(g, r, log)))
+	mux.HandleFunc("POST /resume", requireLocal(resumeHandler(g, log)))
 	return mux
 }
 
@@ -408,6 +429,15 @@ func newProbeSchedule(getenv func(string) string, mode modeSource, sub *submit.C
 		log.Warn(allowMissingMessage)
 	}
 	s := newSchedule(scopeFileSource(path), func() (scope.Keyring, error) { return ring, nil }, tr, log, deny, allow, allowUnreadable)
+	// Read once, here at the start, from the settings: a bad entry starts no
+	// search piece and is logged at each one.
+	own, ownErr := ownAddresses(getenv)
+	s.search.ownAddrs = func() ([]netip.Addr, error) { return own, ownErr }
+	if d := strings.TrimSpace(getenv(envStateDir)); d != "" {
+		s.keepStops(d) // a stop survives a restart
+	} else {
+		log.Warn(envStateDir + " is not set: a stop set with POST /pause ends at a restart")
+	}
 	if sub != nil {
 		s.submit = submitTo(mode, sub, log)
 	} else {
@@ -451,9 +481,15 @@ func newSchedule(source scopeSource, keys func() (scope.Keyring, error), tr *sco
 	r := runner.New(runner.Options{Logger: log, Deny: deny, InternalAllow: allow, InternalAllowUnreadable: allowUnreadable})
 	return &probeSchedule{
 		source: source, keys: keys, tracker: tr, clk: clock.System{}, log: log,
-		run: r, runFn: r.Run,
+		run: r, runFn: r.Run, gate: openGate("", r, clock.System{}, log),
 		next: map[string]time.Time{}, running: map[string]scopeRun{},
 	}
+}
+
+// keepStops makes the schedule keep its stops in pause.json in dir, read now,
+// before the first connection.
+func (s *probeSchedule) keepStops(dir string) {
+	s.gate = openGate(dir, s.run, s.clk, s.log)
 }
 
 // submitTo sends observations with sub, in the form of the mode, and logs the

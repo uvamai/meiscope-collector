@@ -30,7 +30,7 @@ func TestHealthClockSetBack(t *testing.T) {
 		// The clock was set back a day: the last check is in the future.
 		HealthLastCheck: t0().Add(24 * time.Hour),
 	}
-	_, _, _ = NewRunner(o, fixedSecret(), addrsN(8), []int{443}).Run(context.Background(), st)
+	_, _, _ = newRunner(o, fixedSecret(), addrsN(8), []int{443}).Run(context.Background(), st)
 	if len(asked) == 0 {
 		t.Fatal("clock set back a day: the health check did not run")
 	}
@@ -46,7 +46,7 @@ func TestTrialSampleNotRepeated(t *testing.T) {
 	sample := NewOrder(fixedSecret(), addrs).Addresses()[:10]
 	clk := clock.NewFake(t0())
 	seen := map[netip.Addr]int{}
-	r := NewRunner(mk(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
+	r := newRunner(mk(clk, func(_ context.Context, a netip.Addr, _ int) ProbeOutcome {
 		seen[a]++
 		return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
 	}), fixedSecret(), addrs, []int{443})
@@ -75,7 +75,7 @@ func TestPauseStopsSearch(t *testing.T) {
 	}, &obsSink{})
 	o.Pacing = runner.NewSharedPacer(clk)
 	o.Paused = func() bool { return paused }
-	r := NewRunner(o, fixedSecret(), addrs, []int{443})
+	r := newRunner(o, fixedSecret(), addrs, []int{443})
 	paused = true
 	if _, _, err := r.Run(context.Background(), State{Secret: fixedSecret(), Addresses: addrs, TrialPassed: true}); err != nil {
 		t.Fatal(err)

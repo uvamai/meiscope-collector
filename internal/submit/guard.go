@@ -14,6 +14,11 @@ import (
 // offending text.
 var ErrPrivateKeyMaterial = errors.New("observation carries private-key material (a PEM PRIVATE KEY block); it is not sent or buffered")
 
+// ErrBadOrigin is returned for an observation whose origin is not "search", or
+// is "search" on anything but a probe of a host_port_sni target. The core
+// rejects such an observation; the collector does not send or buffer it.
+var ErrBadOrigin = errors.New("observation carries an origin the contract does not allow; it is not sent or buffered")
+
 // privateKeyArmour matches the PEM header of any private key: PKCS#8
 // ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY"), PKCS#1 and SEC 1 ("RSA", "EC",
 // "DSA") and OpenSSH ("OPENSSH PRIVATE KEY").
@@ -43,11 +48,20 @@ func containsPrivateKeyRaw(o *Observation) bool {
 	return o.CTEntry != nil && containsPrivateKey(o.CTEntry.LogID)
 }
 
+// badOrigin reports whether o names an origin the contract does not allow.
+func badOrigin(o *Observation) bool {
+	return o.Origin != "" && (o.Origin != OriginSearch || o.Method != MethodProbe || o.Target.Kind != KindHostPortSNI)
+}
+
 // CheckObservations returns an error wrapping ErrPrivateKeyMaterial, naming
 // the index of the first offending observation, when any observation has
-// PEM private-key armour in one of its fields.
+// PEM private-key armour in one of its fields, and one wrapping ErrBadOrigin
+// when an observation names an origin the contract does not allow.
 func CheckObservations(obs []Observation) error {
 	for i := range obs {
+		if badOrigin(&obs[i]) {
+			return fmt.Errorf("observation %d: %w", i, ErrBadOrigin)
+		}
 		b, err := json.Marshal(&obs[i])
 		if err != nil {
 			return fmt.Errorf("observation %d: %w", i, err)

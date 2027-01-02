@@ -294,6 +294,7 @@ func required(o *submit.Observation) (string, Reason) {
 	}
 	bad(o.Method != method, "method")
 	bad(!slices.Contains(outcomes, o.Outcome), "outcome")
+	bad(o.Origin != "" && (o.Origin != submit.OriginSearch || method != submit.MethodProbe), "origin")
 	bad(!local && t.Path != "", "target.path")
 	bad(t.Kind != submit.KindStore && t.Store != "", "target.store")
 	bad(t.Kind != submit.KindHostPortSNI && t.SNI != "", "target.sni")
