@@ -103,7 +103,7 @@ fake core that validates every request against this file. Changes inside
 These are the steps the Meiscope portal shows under **Collectors ▸ Add
 collector**. The portal fills in the core address and the collector name, and
 gives you a one-time enrolment code. The steps are for a Debian or Ubuntu
-server on amd64 and the `v0.4.0` release. Run them on the server, as a user
+server on amd64 and the `v0.6.0` release. Run them on the server, as a user
 with `sudo`. You also need `curl` and
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3;
 with cosign v2.4, add `--new-bundle-format` to the command in step 2.
@@ -111,9 +111,9 @@ with cosign v2.4, add `--new-bundle-format` to the command in step 2.
 1. **Download** the package, the checksums and the package's signature:
 
    ```sh
-   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.4.0/meiscope-collector_0.4.0_amd64.deb
-   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.4.0/SHA256SUMS
-   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.4.0/meiscope-collector_0.4.0_amd64.deb.sigstore.json
+   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.6.0/meiscope-collector_0.6.0_amd64.deb
+   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.6.0/SHA256SUMS
+   curl -fLO https://github.com/uvamai/meiscope-collector/releases/download/v0.6.0/meiscope-collector_0.6.0_amd64.deb.sigstore.json
    ```
 
 2. **Check that the package is ours.** Both checks must pass: the first
@@ -121,17 +121,17 @@ with cosign v2.4, add `--new-bundle-format` to the command in step 2.
 
    ```sh
    sha256sum -c --ignore-missing SHA256SUMS
-   cosign verify-blob --bundle meiscope-collector_0.4.0_amd64.deb.sigstore.json \
+   cosign verify-blob --bundle meiscope-collector_0.6.0_amd64.deb.sigstore.json \
      --certificate-identity-regexp '^https://github.com/uvamai/meiscope-collector/\.github/workflows/release\.yml@refs/tags/v' \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-     meiscope-collector_0.4.0_amd64.deb
+     meiscope-collector_0.6.0_amd64.deb
    ```
 
 3. **Install it.** This adds the collector, its systemd service and the
    Meiscope CA bundle it trusts. The service is not started yet.
 
    ```sh
-   sudo apt install ./meiscope-collector_0.4.0_amd64.deb
+   sudo apt install ./meiscope-collector_0.6.0_amd64.deb
    ```
 
 4. **Set the core address and the collector name.** This writes both

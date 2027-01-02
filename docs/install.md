@@ -1229,9 +1229,20 @@ Every command that works with credentials or the network refuses to start
 while `GODEBUG` contains `http2debug`, because that setting writes request
 headers to the log. A release build refuses to start
 when `MEISCOPE_DEV_CREDENTIAL_*` variables are set; development builds
-(`task build:dev`, tag `devcredentials`) accept them. There is no
-other credential source in this release: credentials cannot be read from a
-vault yet.
+(`task build:dev`, tag `devcredentials`) accept them.
+
+Credentials can also come from a vault: HashiCorp Vault or OpenBao with an
+AppRole, or Azure Key Vault with a managed identity or a client secret.
+`credential vault use FILE` installs a setup file that names the vault and
+which credentials come from it (the file holds no secret); it reads every
+listed credential before it writes anything. `credential check [NAME...]
+[--json]` signs in once, reads each listed name, drops the values, says
+whether the sign-in may do more than read, and ends with 0 only when
+everything works. `credential list` and `GET /status` show where each
+credential comes from. `credential vault off --yes` removes the setup. A
+name the setup lists cannot also be changed with `credential set`. A
+separate page on the setup file is planned; until then the fields are those
+of `internal/vault/config.go`.
 
 Set both variables or neither: with only one of them every command that
 needs credentials stops with an error. A credential file that does not exist
