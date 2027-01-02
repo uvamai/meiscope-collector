@@ -8,10 +8,8 @@ import (
 	"github.com/uvamai/meiscope-collector/pkg/probe"
 )
 
-// NOT BUILT HERE (later work): rule 6 (two_searches) keeps one of two
-// searches by what it searches for; a test that the running collector calls
-// CheckSearchLines against its own allow and deny lines; and the version of a
-// refused search. None of these is built in this step.
+// The collector's own settings judge a search in notallowed.go
+// (SearchRefusedWhole, LeftOutBlocks, NotContacted).
 
 // Search is the address-range form of a scope: private IPv4 ranges and a port
 // list, in place of the explicit target list. A scope carries either Targets
@@ -346,63 +344,6 @@ func addrOrPrefix(s string) netip.Prefix {
 	}
 	p, _ := netip.ParsePrefix(s)
 	return probe.UnmapPrefix(p)
-}
-
-// CheckSearchLines judges a search against the collector's local lines. Every
-// range must be a private IPv4 block written with its first address, /16 or
-// narrower, and lie inside the allow list (a range split over two allow
-// blocks is still allowed). A range that the deny list covers entirely is
-// left out and counted, not refused: the runtime leaves it out and counts it
-// in blocks_left_out. An unreadable, empty or non-private range is refused,
-// because it says nothing reliable about which addresses to leave out. The
-// deny and allow lists are the parsed collector settings, each as the blocks
-// they hold.
-func (sc Scope) CheckSearchLines(deny, allow []netip.Prefix) (blocksLeftOut int, err error) {
-	if sc.Search == nil {
-		return 0, nil
-	}
-	if len(sc.Search.Ranges) == 0 {
-		return 0, bad("a search has no ranges")
-	}
-	for i, r := range sc.Search.Ranges {
-		p, perr := netip.ParsePrefix(r)
-		if perr != nil || p.String() != r || !p.IsValid() {
-			return blocksLeftOut, bad("search range %d cannot be read", i)
-		}
-		if p != p.Masked() {
-			return blocksLeftOut, bad("search range %d is not written with its first address", i)
-		}
-		if !inPrivateSearchPrefix(p) {
-			return blocksLeftOut, bad("search range %d is not a private IPv4 range", i)
-		}
-		if p.Bits() < 16 {
-			return blocksLeftOut, bad("search range %d is wider than /16", i)
-		}
-		if !coveredByAny(p, allow) {
-			return blocksLeftOut, bad("search range %d is not on the collector's allow list", i)
-		}
-		if coveredByAny(p, deny) {
-			blocksLeftOut++
-		}
-	}
-	return blocksLeftOut, nil
-}
-
-// coveredByAny reports whether every address of p lies inside at least one of
-// the prefixes. A search range is at most /16 (65536 addresses), so the walk
-// is bounded.
-func coveredByAny(p netip.Prefix, prefixes []netip.Prefix) bool {
-	if len(prefixes) == 0 {
-		return false
-	}
-	n := 1 << (p.Addr().BitLen() - p.Bits())
-	for a, i := p.Addr(), 0; i < n; i++ {
-		if !inAny(a, prefixes) {
-			return false
-		}
-		a = a.Next()
-	}
-	return true
 }
 
 // checkHashedRemainder reports, only when hashing is on, that a /24 block

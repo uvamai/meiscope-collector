@@ -313,72 +313,6 @@ func TestSearchRangesCanonical(t *testing.T) {
 	}
 }
 
-// TestSearchLines: the whole search must lie inside the collector's allow
-// list; a range the deny list covers entirely is left out and counted.
-func TestSearchLines(t *testing.T) {
-	s := validSearchScope()
-	allow := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
-	if n, err := s.CheckSearchLines(nil, allow); n != 0 || err != nil {
-		t.Fatalf("range inside the allow list: %d, %v", n, err)
-	}
-	if _, err := s.CheckSearchLines(nil, nil); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("no allow list: got %v, want ErrInvalid", err)
-	}
-	if _, err := s.CheckSearchLines(nil, []netip.Prefix{netip.MustParsePrefix("10.30.0.0/16")}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("range outside the allow list: got %v, want ErrInvalid", err)
-	}
-	// A range entirely on the deny list is left out and counted, not refused.
-	if n, err := s.CheckSearchLines([]netip.Prefix{netip.MustParsePrefix("10.20.0.0/22")}, allow); n != 1 || err != nil {
-		t.Fatalf("range entirely on the deny list: %d, %v", n, err)
-	}
-	// A range only partly on the deny list is left to the runtime.
-	if n, err := s.CheckSearchLines([]netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")}, allow); n != 0 || err != nil {
-		t.Fatalf("range partly on the deny list: %d, %v", n, err)
-	}
-	if n, err := validScope().CheckSearchLines(nil, allow); n != 0 || err != nil {
-		t.Fatalf("a non-search scope has no lines to check: %d, %v", n, err)
-	}
-
-	// A range split over two allow blocks together is allowed.
-	s2 := validSearchScope()
-	s2.Search.Ranges = []string{"10.20.0.0/23"}
-	two := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24"), netip.MustParsePrefix("10.20.1.0/24")}
-	if n, err := s2.CheckSearchLines(nil, two); n != 0 || err != nil {
-		t.Fatalf("range covered by two allow blocks: %d, %v", n, err)
-	}
-	// A range denied by two deny blocks together is left out.
-	s3 := validSearchScope()
-	s3.Search.Ranges = []string{"10.20.0.0/23"}
-	if n, err := s3.CheckSearchLines([]netip.Prefix{netip.MustParsePrefix("10.20.0.0/24"), netip.MustParsePrefix("10.20.1.0/24")}, allow); n != 1 || err != nil {
-		t.Fatalf("range denied by two deny blocks: %d, %v", n, err)
-	}
-	// An unreadable or empty range is refused.
-	s4 := validSearchScope()
-	s4.Search.Ranges = []string{"not a block"}
-	if _, err := s4.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("unreadable range: got %v, want ErrInvalid", err)
-	}
-	// A range with white space around it is refused, not trimmed.
-	s5 := validSearchScope()
-	s5.Search.Ranges = []string{" 10.20.0.0/22"}
-	if _, err := s5.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("range with white space: got %v, want ErrInvalid", err)
-	}
-	// CheckSearchLines refuses a range with host bits and a range wider than
-	// /16 on its own, before the allow-list walk (Verify refuses both first).
-	s6 := validSearchScope()
-	s6.Search.Ranges = []string{"10.20.0.255/24"}
-	if _, err := s6.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("range with host bits: got %v, want ErrInvalid", err)
-	}
-	s7 := validSearchScope()
-	s7.Search.Ranges = []string{"10.20.0.0/15"}
-	wide := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	if _, err := s7.CheckSearchLines(nil, wide); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("range wider than /16: got %v, want ErrInvalid", err)
-	}
-}
-
 // TestSearchHashedRemainder: rule 5, only when hashing is on.
 func TestSearchHashedRemainder(t *testing.T) {
 	full := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")}
@@ -506,18 +440,6 @@ func TestSearchOverlapAnyRange(t *testing.T) {
 	}
 }
 
-// TestSearchLinesEveryRange: a range that is not on the allow list is refused
-// also when it is not the first range, so the local lines are checked for
-// every range.
-func TestSearchLinesEveryRange(t *testing.T) {
-	s := validSearchScope()
-	s.Search.Ranges = []string{"10.20.0.0/24", "10.30.0.0/24"}
-	allow := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
-	if _, err := s.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a second range outside the allow list: got %v, want refused", err)
-	}
-}
-
 // TestSearchHashedRemainderNotFirstBlock: a too-small remainder in the second
 // /24 (not the first) is refused, so the hashing rule checks every /24 block.
 func TestSearchHashedRemainderNotFirstBlock(t *testing.T) {
@@ -633,23 +555,6 @@ func TestSearchFirstAddressRefusalHidesContent(t *testing.T) {
 	_, err := Verify(sign(t, priv, s), pub, now)
 	if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "10.20.0.7") {
 		t.Fatalf("first-address refusal leaks content: %v", err)
-	}
-}
-
-// TestSearchLinesFailsClosed: CheckSearchLines refuses an IPv6 range (which
-// the covered-by walk would otherwise call covered) and an empty range list.
-func TestSearchLinesFailsClosed(t *testing.T) {
-	s := validSearchScope()
-	allow := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	for _, r := range []string{"fd00::/64", "::/0"} {
-		s.Search.Ranges = []string{r}
-		if _, err := s.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
-			t.Errorf("range %s: got %v, want refused", r, err)
-		}
-	}
-	s.Search.Ranges = nil
-	if _, err := s.CheckSearchLines(nil, allow); !errors.Is(err, ErrInvalid) {
-		t.Errorf("empty range list: got %v, want refused", err)
 	}
 }
 
