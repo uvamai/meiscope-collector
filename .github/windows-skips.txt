@@ -52,5 +52,6 @@ internal/identity reload_unix_test.go # named pipes in the file system; Windows:
 internal/statedir file_unix_test.go # POSIX owners, links and change times; Windows: windows_test.go
 internal/statedir race_unix_test.go # POSIX users and change times; Windows: TestTheServicePutsThingsInTheWay
 internal/statedir unix_test.go # POSIX owners, modes and links; Windows: windows_test.go
+internal/vault TestAzureLive # runs only with MEISCOPE_AZURE_VAULT_TEST=1 and a real Azure Key Vault (founder go per use)
 internal/vault source_unix_test.go # named pipes, POSIX modes and owners; Windows: source_windows_test.go
 pkg/probe TestNoRouteBarrier # runs only under scripts/no-route.sh (MEISCOPE_NO_ROUTE=1)
