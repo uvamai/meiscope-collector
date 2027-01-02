@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -354,6 +355,13 @@ func fileContents(l *credential.Locked) (credential.Contents, error) {
 // vaultOff removes the setup. It also works when the setup is damaged or
 // only the mark in the credential file is left.
 func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(string) string, file credential.FileSource) error {
+	// With no setup and no credential file there is nothing to remove, and the
+	// command makes no directory and no lock to say so.
+	if _, err := vault.Load(stateDir(getenv), vaultEnv(getenv)); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(file.Path); errors.Is(err, fs.ErrNotExist) {
+			return errors.New("no vault is set up")
+		}
+	}
 	return file.WithLock(ctx, true, func(l *credential.Locked) error {
 		conf, confErr := vault.Load(stateDir(getenv), vaultEnv(getenv))
 		if errors.Is(confErr, fs.ErrPermission) {
