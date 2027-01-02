@@ -64,6 +64,12 @@ type Runner struct {
 	told        map[orderKey]map[netip.Addr]struct{}
 	toldSeq     []orderKey
 	toldAddrSeq map[orderKey][]netip.Addr
+	// named holds, per scope id, the name targets the collector's own settings
+	// refused in the last full run of that scope (namedRefusals); namedSeq is
+	// the order the ids were last written, oldest first, above maxNamedScopes
+	// the oldest is dropped.
+	named    map[string]namedRefusals
+	namedSeq []string
 }
 
 // orderKey is one order and version, the key of the told memory.
@@ -96,7 +102,7 @@ func New(o Options) *Runner {
 	if o.Workers < 1 {
 		o.Workers = DefaultWorkers
 	}
-	return &Runner{o: o, pace: NewSharedPacer(o.Clock), cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}, toldAddrSeq: map[orderKey][]netip.Addr{}}
+	return &Runner{o: o, pace: NewSharedPacer(o.Clock), cancels: map[int]context.CancelFunc{}, canary: map[string]int64{}, told: map[orderKey]map[netip.Addr]struct{}{}, toldAddrSeq: map[orderKey][]netip.Addr{}, named: map[string]namedRefusals{}}
 }
 
 // Pause stops all scanning until Resume: it cancels every run in progress
@@ -163,6 +169,25 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	// the refused private addresses, so no corrected line is offered for it.
 	finished := false
 	defer func() { r.logInternalAllow(ctx, sc, refused, finished) }()
+	// The name targets the collector's own settings refused in this run, by
+	// position, for the not_allowed part of the health report. Only a run
+	// that scanned every target replaces what the last one found.
+	var namedMu sync.Mutex
+	named := map[int]string{}
+	addNamed := func(j Job, err error) {
+		why := refusalWord(err)
+		if j.IP.IsValid() || why == "" {
+			return // an address is judged without a scan (scope.NotContacted)
+		}
+		namedMu.Lock()
+		defer namedMu.Unlock()
+		named[j.Pos] = why
+	}
+	defer func() {
+		if finished && !sc.Policy.DryRun {
+			r.keepNamed(orderKey{id: sc.ID, version: sc.Version}, named)
+		}
+	}()
 	if sc.Policy.DryRun {
 		for _, j := range jobs {
 			// A literal address that the deny list, the always-refused block or
@@ -206,7 +231,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 	if !r.canaryPassed(sc) {
 		n := int(math.Ceil(float64(len(jobs)) * sc.Policy.CanaryPercent / 100))
 		n = min(max(n, 1), len(jobs))
-		r.runJobs(ctx, sc, pc, jobs[:n], out, notRun, addRefused)
+		r.runJobs(ctx, sc, pc, jobs[:n], out, notRun, addRefused, addNamed)
 		if ctx.Err() != nil || r.paused.Load() {
 			notRun(attempts(jobs[n:]))
 			return rep, r.stopReason(ctx)
@@ -234,7 +259,7 @@ func (r *Runner) Run(ctx context.Context, sc *scope.Scope, emit func(submit.Obse
 		r.markCanary(sc)
 		rest = jobs[n:]
 	}
-	r.runJobs(ctx, sc, pc, rest, out, notRun, addRefused)
+	r.runJobs(ctx, sc, pc, rest, out, notRun, addRefused, addNamed)
 	if ctx.Err() != nil || r.paused.Load() {
 		return rep, r.stopReason(ctx)
 	}
@@ -249,7 +274,7 @@ func (r *Runner) stopReason(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs []Job, out func(submit.Observation), notRun func(int), refused func(netip.Addr)) {
+func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs []Job, out func(submit.Observation), notRun func(int), refused func(netip.Addr), named func(Job, error)) {
 	ch := make(chan Job)
 	var wg sync.WaitGroup
 	for range min(r.o.Workers, max(len(jobs), 1)) {
@@ -257,7 +282,7 @@ func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs [
 		go func() {
 			defer wg.Done()
 			for j := range ch {
-				r.runJob(ctx, sc, pc, j, out, notRun, refused)
+				r.runJob(ctx, sc, pc, j, out, notRun, refused, named)
 			}
 		}()
 	}
@@ -279,7 +304,7 @@ func (r *Runner) runJobs(ctx context.Context, sc *scope.Scope, pc *pacer, jobs [
 // port is closed or silent (refused, timeout), the remaining names on the
 // same target are reported with that outcome without connecting again: the
 // port's state is the same for every name.
-func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, out func(submit.Observation), notRun func(int), refused func(netip.Addr)) {
+func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, out func(submit.Observation), notRun func(int), refused func(netip.Addr), named func(Job, error)) {
 	allow, err := allowFor(j)
 	if err != nil || allow == nil {
 		// Fail closed: a job whose allow list the runner cannot build is
@@ -348,6 +373,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			// private addresses covers it: no per-target line is written for it.
 			// The addresses are gathered for that summary.
 			if errors.Is(err, probe.ErrNotInternalAllowed) {
+				named(j, err)
 				var nae *probe.NotInternalAllowedError
 				if errors.As(err, &nae) {
 					for _, a := range nae.Addrs {
@@ -361,6 +387,7 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			// the same for every server name on this target, so it is reported
 			// once for the whole target with a count, never once per name.
 			if errors.Is(err, probe.ErrDenied) || errors.Is(err, probe.ErrForbiddenTarget) {
+				named(j, err)
 				r.o.Logger.WarnContext(ctx, "target not probed", "scope", sc.ID, "host", j.Target.Host, "port", j.Target.Port, "count", len(j.SNIs)-i, "error", err)
 				notRun(len(j.SNIs) - i)
 				return

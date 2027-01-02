@@ -48,6 +48,7 @@ func TestRunJobFailsClosedOnAllowError(t *testing.T) {
 		func(submit.Observation) { emitted++ },
 		func(n int) { notRun += n },
 		func(netip.Addr) {},
+		func(Job, error) {},
 	)
 
 	if emitted != 0 {

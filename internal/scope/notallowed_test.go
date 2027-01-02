@@ -86,3 +86,70 @@ func TestNotContactedSearchRanges(t *testing.T) {
 		t.Fatalf("tie: %+v", got)
 	}
 }
+
+// TestSearchRefusedWhole: the search is not allowed only when the collector's
+// own settings refuse every address it would try. One allowed address is
+// enough to run; a search the order itself leaves empty is not refused by the
+// settings; no search or no settings function refuses nothing.
+func TestSearchRefusedWhole(t *testing.T) {
+	sc := validSearchScope()
+	sc.Search.Ranges = []string{"10.20.1.0/24"} // all denied
+	if !sc.SearchRefusedWhole(lines) {
+		t.Fatalf("every address denied: not refused")
+	}
+	sc.Search.Ranges = []string{"10.20.1.0/24", "10.20.3.0/25"} // denied and always refused
+	if !sc.SearchRefusedWhole(lines) {
+		t.Fatalf("every address denied or always refused: not refused")
+	}
+	sc.Search.Ranges = []string{"10.20.1.0/24", "10.20.2.0/24"}
+	if sc.SearchRefusedWhole(lines) {
+		t.Fatalf("one range allowed: refused whole")
+	}
+	sc.Search.Ranges = []string{"10.20.2.0/28"}
+	sc.Policy.Deny = []string{"10.20.2.0/28"} // the order leaves nothing
+	if sc.SearchRefusedWhole(func(netip.Addr) string { return health.ReasonDenied }) {
+		t.Fatalf("an order that leaves nothing is not the collector's refusal")
+	}
+	sc.Policy.Deny = nil
+	if sc.SearchRefusedWhole(nil) {
+		t.Fatalf("no settings function refuses nothing")
+	}
+	plain := Scope{ID: "t", Version: 1, Targets: []Target{{Host: "10.20.1.1", Port: 443}}}
+	if plain.SearchRefusedWhole(lines) {
+		t.Fatalf("a scope without a search is never refused as a search")
+	}
+}
+
+// TestLeftOutBlocks: a hashing collector leaves out a /24 that its own
+// settings bring to 1..13 addresses while the order leaves 14 or more. A /24
+// the settings leave at 0 or at 14 or more is not left out, and without
+// hashing nothing is.
+func TestLeftOutBlocks(t *testing.T) {
+	sc := validSearchScope()
+	sc.Search.Ranges = []string{"10.20.0.0/22"}
+	// 10.20.0.x: 10 allowed; 10.20.1.x: none allowed; 10.20.2.x: 14 allowed;
+	// 10.20.3.x: all allowed.
+	refusal := func(a netip.Addr) string {
+		b := a.As4()
+		switch {
+		case b[2] == 0 && b[3] > 10:
+			return health.ReasonDenied
+		case b[2] == 1:
+			return health.ReasonDenied
+		case b[2] == 2 && b[3] > 14:
+			return health.ReasonNotInAllow
+		}
+		return ""
+	}
+	got := sc.LeftOutBlocks(refusal, true)
+	want := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("left out %v, want %v", got, want)
+	}
+	if got := sc.LeftOutBlocks(refusal, false); got != nil {
+		t.Fatalf("without hashing: left out %v", got)
+	}
+	if got := sc.LeftOutBlocks(nil, true); got != nil {
+		t.Fatalf("no settings function: left out %v", got)
+	}
+}

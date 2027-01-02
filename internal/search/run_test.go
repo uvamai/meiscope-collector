@@ -254,3 +254,32 @@ func TestContinueClearsStop(t *testing.T) {
 		t.Fatalf("Continue did not clear the stop: %+v", s)
 	}
 }
+
+// TestRunJudgesBlocksAtTheFinish: a search that runs to its end judges its
+// blocks once, at the finish, from the certificates it saw; every block is
+// too small the first time (no baseline yet) and takes its certificate-givers
+// as the baseline.
+func TestRunJudgesBlocksAtTheFinish(t *testing.T) {
+	addrs := addrsN(4)
+	clk := clock.NewFake(time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC))
+	sink := &obsSink{}
+	r := newRunner(baseOptions(clk, func(context.Context, netip.Addr, int) ProbeOutcome {
+		return ProbeOutcome{Outcome: submit.OutcomeCertSeen}
+	}, sink), fixedSecret(), addrs, []int{443})
+	st, _, err := r.Run(context.Background(), State{
+		Secret: fixedSecret(), Addresses: addrs, TrialPassed: true,
+		Ranges: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/14")}, Ports: []int{443},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Secret != [32]byte{} {
+		t.Fatalf("the search did not finish")
+	}
+	if st.Blocks == nil || st.Blocks.TooSmall != 4 || st.Blocks.MostlySilent != 0 {
+		t.Fatalf("blocks %+v, want 4 too small", st.Blocks)
+	}
+	if len(st.Baselines) != 4 {
+		t.Fatalf("baselines %v, want one per block", st.Baselines)
+	}
+}

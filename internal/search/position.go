@@ -120,6 +120,10 @@ type State struct {
 	// in the block's last good search.
 	Baselines map[netip.Prefix][]netip.Addr `json:"baselines,omitempty"`
 
+	// Blocks counts the /24 blocks of this search by the judge at its finish
+	// (judgeBlocks); nil until the search finished.
+	Blocks *BlockCounts `json:"blocks,omitempty"`
+
 	// Seeded holds the places the health check's seeding contacted in this
 	// search, with their outcome (at most MaxPool). That contact is the
 	// place's one contact: the trial and the sweep use its result and never

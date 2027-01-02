@@ -27,7 +27,11 @@ type ReportInput struct {
 	Refusal func(netip.Addr) string
 	// Own are the collector's own addresses, which a search never contacts.
 	Own []netip.Addr
-	Now time.Time
+	// LeftOut are the /24 blocks a hashing collector leaves out
+	// (scope.(*Scope).LeftOutBlocks): counted in blocks_left_out, and their
+	// addresses in addresses_denied.
+	LeftOut []netip.Prefix
+	Now     time.Time
 	// PausedByPerson: a person paused the collector (pause.json).
 	PausedByPerson bool
 	// NotAllowed: the collector's own settings do not allow the whole search,
@@ -53,6 +57,9 @@ func ReportInputFrom(sc *scope.Scope, hashed bool) (ReportInput, error) {
 		OneNumber: hashed,
 	}, nil
 }
+
+// maxBlocks is the contract's largest block count (BlockCount).
+const maxBlocks = 288
 
 // The state words of SearchReport.
 const (
@@ -140,6 +147,11 @@ func (s State) Report(in ReportInput) health.Search {
 	if len(s.SkippedBlocks) > 0 {
 		r.BlocksSkipped = len(s.SkippedBlocks)
 	}
+	r.BlocksLeftOut = min(len(in.LeftOut), maxBlocks)
+	if s.Blocks != nil && s.finished() {
+		r.BlocksTooSmall = min(s.Blocks.TooSmall, maxBlocks)
+		r.BlocksMostlySilent = min(s.Blocks.MostlySilent, maxBlocks)
+	}
 	var first, ended time.Time
 	if s.Totals != nil {
 		first, ended = s.Totals.FirstContact, s.Totals.Ended
@@ -226,7 +238,7 @@ func (s State) counts(in ReportInput) health.Counts {
 			case skipped[a]:
 			case !in0[a] || !inAny(a, in.Ranges) || inAny(a, in.Exclusions):
 				c.AddressesExcluded[i]++
-			case own[a] || (in.Refusal != nil && in.Refusal(a) != ""):
+			case own[a] || inAny(a, in.LeftOut) || (in.Refusal != nil && in.Refusal(a) != ""):
 				c.AddressesDenied[i]++
 			default:
 				tries++

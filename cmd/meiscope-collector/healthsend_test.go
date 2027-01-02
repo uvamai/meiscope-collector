@@ -239,6 +239,14 @@ func TestHealthReportFromRuntime(t *testing.T) {
 			t.Errorf("%s is sent although this collector does not measure it", k)
 		}
 	}
+	// The fixture sets neither local line, so the not_allowed part says so.
+	if !rt.denyMissing {
+		t.Fatal("the fixture has a deny line; this check needs none")
+	}
+	var na health.NotAllowed
+	if err := json.Unmarshal(got["not_allowed"], &na); err != nil || na.DenyLine != health.SettingMissing {
+		t.Fatalf("not_allowed sent %s (%v)", got["not_allowed"], err)
+	}
 	var sc health.Scans
 	if err := json.Unmarshal(got["scans"], &sc); err != nil || sc.State != "ok" || sc.Accepted != 1 || sc.LastFinished == nil {
 		t.Fatalf("scans sent %s (%v)", got["scans"], err)

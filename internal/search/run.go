@@ -111,6 +111,10 @@ type Options struct {
 	// the search goes on without them, in the same order.
 	SkipAddrs map[netip.Addr]bool
 	SkipPorts map[int]bool
+	// LeftOut are the /24 blocks a hashing collector leaves out
+	// (scope.(*Scope).LeftOutBlocks). Their addresses are in SkipAddrs, so
+	// nothing there is contacted; the judge at the finish passes them over.
+	LeftOut []netip.Prefix
 
 	// Save, when set, is called with the state before the first connection of
 	// the search proper, so the starts-without-progress count is on disk before
@@ -484,8 +488,10 @@ func (r *Runner) Run(ctx context.Context, state State) (ret State, rep Report, e
 		}
 		state.Step = i + 1
 	}
-	// The search finished: every (port, address) place was attempted. Delete the
-	// secret so the search is over and the next one can start.
+	// The search finished: every (port, address) place was attempted. Judge
+	// its blocks against their baselines, then delete the secret so the
+	// search is over and the next one can start.
+	state.judgeBlocks(r.o.LeftOut)
 	state.Secret = [32]byte{}
 	if state.Totals != nil {
 		state.Totals.Ended = r.o.Clock.Now()

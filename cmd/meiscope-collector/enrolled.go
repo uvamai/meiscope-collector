@@ -279,6 +279,7 @@ type enrolledRuntime struct {
 	// looks again every minute until both files are right again.
 	rechecking   bool
 	denyErr      error // why the internal deny line cannot be read: every scan is refused
+	denyMissing  bool  // MEISCOPE_INTERNAL_DENY is not set: only the always-refused classes apply
 	allowErr     error // why the internal allow line cannot be read: no private address is scanned
 	allowMissing bool  // MEISCOPE_INTERNAL_ALLOW is not set: no private address is scanned
 	expired      bool
@@ -398,6 +399,7 @@ func newEnrolledRuntime(getenv func(string) string, cfg platform.Config, log *sl
 		return nil, err
 	}
 	deny, err := loadInternalDeny(getenv)
+	rt.denyMissing = err == nil && strings.TrimSpace(getenv(envInternalDeny)) == ""
 	if err != nil {
 		// An unreadable deny line must not end the service: its certificate
 		// would no longer be renewed. The schedule then refuses every scan as

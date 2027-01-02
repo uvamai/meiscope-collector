@@ -85,3 +85,73 @@ func wholeRangeRefused(p netip.Prefix, exclusions []netip.Prefix, skipped map[ne
 	}
 	return best
 }
+
+// SearchRefusedWhole reports whether the collector's own settings refuse every
+// address the search of sc would try (not skipped by rule 3, not excluded by
+// the order's own deny entries), so none of it runs and the search reports
+// not_allowed. A search that would try no address at all is not refused by
+// the settings: the order left everything out. refusal is
+// runner.(*Runner).Refusal; nil refuses nothing.
+//
+// This judges the collector's settings only. The order's own smallest-block
+// rule is CheckHashedSearch, and both apply.
+func (sc *Scope) SearchRefusedWhole(refusal func(netip.Addr) string) bool {
+	if refusal == nil || sc.Search == nil {
+		return false
+	}
+	ranges, exclusions, _, err := sc.SearchPlan()
+	if err != nil {
+		return false
+	}
+	skipped := skippedAddresses(ranges)
+	tried := 0
+	for _, block := range touched24s(ranges) {
+		for a, i := block.Addr(), 0; i < 256; i++ {
+			if inAny(a, ranges) && !inAny(a, exclusions) && !skipped[a] {
+				tried++
+				if refusal(a) == "" {
+					return false
+				}
+			}
+			a = a.Next()
+		}
+	}
+	return tried > 0
+}
+
+// LeftOutBlocks returns the /24 blocks a hashing collector leaves out of the
+// search of sc (ScopeSearch rule 5): the order leaves at least 14 addresses
+// to try there, but the collector's own settings leave only 1 to 13. Fewer
+// addresses would let hashed host names be matched back to their addresses,
+// so no address of such a block is contacted; the report counts the block in
+// blocks_left_out and its addresses in addresses_denied. A block the settings
+// leave at 0 is not left out: nothing there is contacted anyway. Without
+// hashing nothing is left out. Ranges inside the same /24 count together, and
+// the skipped first and last addresses do not count.
+func (sc *Scope) LeftOutBlocks(refusal func(netip.Addr) string, hashed bool) []netip.Prefix {
+	if !hashed || refusal == nil || sc.Search == nil {
+		return nil
+	}
+	ranges, exclusions, _, err := sc.SearchPlan()
+	if err != nil {
+		return nil
+	}
+	skipped := skippedAddresses(ranges)
+	var out []netip.Prefix
+	for _, block := range touched24s(ranges) {
+		byOrder, bySettings := 0, 0
+		for a, i := block.Addr(), 0; i < 256; i++ {
+			if inAny(a, ranges) && !inAny(a, exclusions) && !skipped[a] {
+				byOrder++
+				if refusal(a) == "" {
+					bySettings++
+				}
+			}
+			a = a.Next()
+		}
+		if byOrder >= minHashedRemainderPerBlock && bySettings > 0 && bySettings < minHashedRemainderPerBlock {
+			out = append(out, block)
+		}
+	}
+	return out
+}

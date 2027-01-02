@@ -249,6 +249,18 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		skipAddrs[a] = true
 	}
 	d := s.run.SearchDialer(time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second)
+	// A hashing collector leaves out every /24 its own settings bring to 1
+	// to 13 addresses: none of them is contacted (ScopeSearch rule 5).
+	leftOut := sc.LeftOutBlocks(d.Refusal, s.isHashed())
+	out := make(map[netip.Prefix]bool, len(leftOut))
+	for _, b := range leftOut {
+		out[b] = true
+	}
+	for _, a := range st.Addresses {
+		if b, err := a.Prefix(24); err == nil && out[b] {
+			skipAddrs[a] = true
+		}
+	}
 	var mu sync.Mutex
 	var obs []submit.Observation
 	var kept int
@@ -277,6 +289,7 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 		NotAfter:     sc.NotAfter,
 		SkipAddrs:    skipAddrs,
 		SkipPorts:    skipPorts,
+		LeftOut:      leftOut,
 		// The endpoints earlier searches found seed the health check; the
 		// runner asks at most MaxPool of them, spread over the blocks, and only
 		// those the current order still allows.
@@ -320,7 +333,7 @@ func (s *probeSchedule) runSearch(ctx context.Context, sc *scope.Scope, started 
 	// A search that has just ended keeps its report under the order it ran
 	// for, so the health report still shows it while the next one runs.
 	if in, ierr := search.ReportInputFrom(sc, s.isHashed()); ierr == nil {
-		in.Refusal, in.Own, in.Now = d.Refusal, mine, s.clk.Now()
+		in.Refusal, in.Own, in.Now, in.LeftOut = d.Refusal, mine, s.clk.Now(), leftOut
 		st.KeepFinished(in)
 	}
 	if serr := st.Save(s.search.path); serr != nil {

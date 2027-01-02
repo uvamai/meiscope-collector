@@ -109,6 +109,7 @@ type healthInput struct {
 	blocked     bool   // nothing is scanned: mode, lock, deny line, stop, expiry
 	lastDone    time.Time
 	searches    []health.Search
+	notAllowed  *health.NotAllowed
 }
 
 // scansWord is the ScansState.state of in.
@@ -148,8 +149,7 @@ func (h *healthSince) note(sender, scans string, now time.Time) (time.Time, time
 }
 
 // healthParts builds the measured parts of the report from in: version,
-// sender, scans and searches. not_allowed is absent: the runtime does not
-// gather it yet.
+// sender, scans, searches and not_allowed.
 func healthParts(in healthInput, since *healthSince) health.Report {
 	scans := health.Scans{
 		State:    scansWord(in),
@@ -176,6 +176,7 @@ func healthParts(in healthInput, since *healthSince) health.Report {
 	return health.Report{
 		SentAt: in.now, Version: in.version,
 		Sender: sender, Scans: scans, Searches: in.searches,
+		NotAllowed: in.notAllowed,
 	}
 }
 
@@ -200,8 +201,48 @@ func (rt *enrolledRuntime) healthInput() healthInput {
 	rt.sched.mu.Lock()
 	in.lastDone = rt.sched.lastDone
 	rt.sched.mu.Unlock()
-	in.searches = rt.sched.searchReports(rt.scopes.Scopes())
+	held := rt.scopes.Scopes()
+	in.searches = rt.sched.searchReports(held)
+	in.notAllowed = rt.notAllowed(held)
 	return in
+}
+
+// notAllowed is the not_allowed part: the states of the two local lines and,
+// per held scope, the entries the collector's own settings keep it from
+// contacting. It is nil when both lines are ok and nothing is refused.
+func (rt *enrolledRuntime) notAllowed(held []*scope.Scope) *health.NotAllowed {
+	allow, deny := health.SettingOK, health.SettingOK
+	switch {
+	case rt.allowErr != nil:
+		allow = health.SettingUnreadable
+	case rt.allowMissing:
+		allow = health.SettingMissing
+	}
+	switch {
+	case rt.denyErr != nil:
+		deny = health.SettingUnreadable
+	case rt.denyMissing:
+		deny = health.SettingMissing
+	}
+	scopes := make([]health.ScopeRefusals, 0, len(held))
+	for _, sc := range held {
+		scopes = append(scopes, rt.sched.notContacted(sc))
+	}
+	return health.BuildNotAllowed(allow, deny, scopes)
+}
+
+// notContacted lists the entries of sc the collector's own settings keep it
+// from contacting. An address target and a search range are judged here
+// without contacting anything (scope.(*Scope).NotContacted); a name target
+// counts when the last full run of this version resolved it and a local
+// setting refused the address, so the report itself never looks a name up.
+func (s *probeSchedule) notContacted(sc *scope.Scope) health.ScopeRefusals {
+	out := sc.NotContacted(s.run.Refusal)
+	if sc.Search == nil {
+		out.Refused = append(out.Refused, s.run.NamedRefusals(sc.ID, sc.Version)...)
+		out.Total = len(out.Refused)
+	}
+	return out
 }
 
 // healthReport is the report to send now.
@@ -268,7 +309,10 @@ func (s *probeSchedule) searchReports(held []*scope.Scope) []health.Search {
 			return nil
 		}
 		in.Refusal = s.run.SearchDialer(time.Duration(sc.Policy.ConnectTimeoutSeconds) * time.Second).Refusal
-		in.NotAllowed = sc.CheckHashedSearch(hashed) != nil
+		// Not allowed: the order's own smallest-block rule (CheckHashedSearch)
+		// or the collector's own settings refuse all of it.
+		in.NotAllowed = sc.CheckHashedSearch(hashed) != nil || sc.SearchRefusedWhole(in.Refusal)
+		in.LeftOut = sc.LeftOutBlocks(in.Refusal, hashed)
 		break
 	}
 	if ownAddrs != nil {

@@ -31,6 +31,11 @@ type Totals struct {
 	// the addresses already counted as answered, so a second port does not
 	// count an address again.
 	Answered []byte `json:"answered,omitempty"`
+	// Certified marks, one bit per address of State.Addresses (same index),
+	// the addresses that gave a certificate in this search: the "seen now" of
+	// the block judge at the finish (judgeBlocks). It is never reported per
+	// address.
+	Certified []byte `json:"certified,omitempty"`
 	// FirstContact is when the search made its first attempt; Ended when
 	// every place was attempted. Both are zero until then.
 	FirstContact time.Time `json:"first_contact,omitzero"`
@@ -69,7 +74,8 @@ func (s *State) countAttempt(a netip.Addr, port int, out ProbeOutcome, now time.
 	if t.FirstContact.IsZero() {
 		t.FirstContact = now
 	}
-	// Any answer counts here, a failed TLS handshake too: something answered.
+	// Any answer counts here, a failed TLS handshake too: something answered
+	// (TCP answered, TLS failed; ruled 2 Jan). It is never a certificate.
 	if !out.OwnError && (out.answered() || out.Outcome == submit.OutcomeTLSFailed) {
 		if k, ok := s.addrIndex(a); ok && k/8 < len(t.Answered) && t.Answered[k/8]&(1<<(k%8)) == 0 {
 			t.Answered[k/8] |= 1 << (k % 8)
@@ -85,6 +91,14 @@ func (s *State) countAttempt(a netip.Addr, port int, out ProbeOutcome, now time.
 		t.OwnErrors[i]++
 	case out.Outcome == submit.OutcomeCertSeen:
 		t.Certificates[i]++
+		if k, ok := s.addrIndex(a); ok {
+			if n := (len(s.Addresses) + 7) / 8; len(t.Certified) != n {
+				t.Certified = make([]byte, n)
+			}
+			if k/8 < len(t.Certified) {
+				t.Certified[k/8] |= 1 << (k % 8)
+			}
+		}
 	case out.Outcome == submit.OutcomeTLSFailed:
 		t.TLSWithoutCertificate[i]++
 	case out.Outcome == submit.OutcomeReached:

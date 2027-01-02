@@ -101,3 +101,71 @@ func (s *Summary) Add(r Result) {
 		s.MostlySilent++
 	}
 }
+
+// BlockCounts are the block numbers of a finished search for its report:
+// blocks_too_small and blocks_mostly_silent. They are whole-search numbers,
+// never which blocks.
+type BlockCounts struct {
+	TooSmall     int `json:"too_small"`
+	MostlySilent int `json:"mostly_silent"`
+}
+
+// judgeBlocks judges, at the finish, every /24 block that holds an address
+// the search started with (State.Addresses), except those the health check skipped and those left out (leftOut):
+// the addresses that gave a certificate in this search (Totals.Certified)
+// against the block's baseline (Silent). A good or too-small block takes the
+// new baseline; a mostly silent one keeps the old. Baselines of blocks the
+// search no longer holds are dropped, so the state stays bounded by the
+// order. The counts go to s.Blocks.
+func (s *State) judgeBlocks(leftOut []netip.Prefix) {
+	certNow := map[netip.Prefix]map[netip.Addr]bool{}
+	if s.Totals != nil {
+		for k, a := range s.Addresses {
+			if k/8 < len(s.Totals.Certified) && s.Totals.Certified[k/8]&(1<<(k%8)) != 0 {
+				b := block24(a)
+				if certNow[b] == nil {
+					certNow[b] = map[netip.Addr]bool{}
+				}
+				certNow[b][a] = true
+			}
+		}
+	}
+	var blocks []netip.Prefix
+	seen := map[netip.Prefix]bool{}
+	for _, a := range s.Addresses {
+		if b := block24(a); !seen[b] {
+			seen[b] = true
+			blocks = append(blocks, b)
+		}
+	}
+	var sum Summary
+	next := map[netip.Prefix][]netip.Addr{}
+	for _, b := range blocks {
+		old := s.Baselines[b]
+		if slices.Contains(s.SkippedBlocks, b) || slices.Contains(leftOut, b) {
+			if len(old) > 0 {
+				next[b] = old
+			}
+			continue
+		}
+		res := Silent(old, certNow[b], nil)
+		sum.Add(res)
+		switch {
+		case len(res.NewBaseline) > 0:
+			next[b] = res.NewBaseline
+		case len(old) > 0:
+			next[b] = old
+		}
+	}
+	s.Baselines = next
+	if len(s.Baselines) == 0 {
+		s.Baselines = nil
+	}
+	s.Blocks = &BlockCounts{TooSmall: sum.TooSmall, MostlySilent: sum.MostlySilent}
+}
+
+// block24 is the /24 block of an IPv4 address.
+func block24(a netip.Addr) netip.Prefix {
+	p, _ := a.Prefix(24)
+	return p
+}

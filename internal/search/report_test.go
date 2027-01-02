@@ -405,3 +405,61 @@ func TestKeptReportIsOneNumberWhenHashingNow(t *testing.T) {
 		encodeWith(t, got)
 	}
 }
+
+// TestBlocksJudgedAtTheFinish: at the finish every /24 of the search is
+// judged against its baseline from the addresses that gave a certificate in
+// this search. A block with fewer than four in its baseline is too small and
+// takes the new baseline; a block where more than half of the baseline is
+// silent is mostly silent and keeps the old one; a skipped or left-out block
+// is not judged. The report carries the counts and blocks_left_out, and the
+// addresses of a left-out block count in addresses_denied.
+func TestBlocksJudgedAtTheFinish(t *testing.T) {
+	ranges := []netip.Prefix{pfx("10.20.0.0/24"), pfx("10.20.1.0/24"), pfx("10.20.2.0/24"), pfx("10.20.3.0/24")}
+	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	old0 := []netip.Addr{a("10.20.0.1"), a("10.20.0.2"), a("10.20.0.3"), a("10.20.0.4"), a("10.20.0.5"), a("10.20.0.6")}
+	st := State{
+		Ranges: ranges, Ports: []int{443}, Addresses: Addresses(ranges, nil), LastStart: reportNow.Add(-2 * time.Hour),
+		Baselines:     map[netip.Prefix][]netip.Addr{pfx("10.20.0.0/24"): old0, pfx("10.20.9.0/24"): {a("10.20.9.1")}},
+		SkippedBlocks: []netip.Prefix{pfx("10.20.2.0/24")},
+	}
+	at := reportNow.Add(-time.Hour)
+	for _, x := range []string{"10.20.0.1", "10.20.0.2", "10.20.1.7"} { // block 0: 2 of 6; block 1: no baseline
+		st.countAttempt(a(x), 443, ProbeOutcome{Outcome: submit.OutcomeCertSeen}, at)
+	}
+	st.countAttempt(a("10.20.0.9"), 443, ProbeOutcome{Outcome: submit.OutcomeTimeout}, at)
+	leftOut := []netip.Prefix{pfx("10.20.3.0/24")}
+	st.judgeBlocks(leftOut)
+	if st.Blocks == nil || st.Blocks.TooSmall != 1 || st.Blocks.MostlySilent != 1 {
+		t.Fatalf("block counts %+v, want 1 too small and 1 mostly silent", st.Blocks)
+	}
+	if got := st.Baselines[pfx("10.20.0.0/24")]; !slices.Equal(got, old0) {
+		t.Fatalf("a mostly silent block changed its baseline to %v", got)
+	}
+	if got := st.Baselines[pfx("10.20.1.0/24")]; !slices.Equal(got, []netip.Addr{a("10.20.1.7")}) {
+		t.Fatalf("a too small block took %v, want the certificate-givers now", got)
+	}
+	if _, ok := st.Baselines[pfx("10.20.9.0/24")]; ok {
+		t.Fatalf("the baseline of a block the search no longer holds was kept")
+	}
+
+	st.Secret = [32]byte{} // finished
+	st.Totals.Ended = reportNow
+	in := ReportInput{ScopeID: reportScope, Version: 4, Ranges: ranges, Ports: []int{443}, Now: reportNow, LeftOut: leftOut}
+	r := st.Report(in)
+	if r.BlocksTooSmall != 1 || r.BlocksMostlySilent != 1 || r.BlocksLeftOut != 1 || r.BlocksSkipped != 1 {
+		t.Fatalf("report blocks too_small %d mostly_silent %d left_out %d skipped %d", r.BlocksTooSmall, r.BlocksMostlySilent, r.BlocksLeftOut, r.BlocksSkipped)
+	}
+	if r.Counts.AddressesDenied[3] != 254 || r.Counts.Planned[3] != 0 {
+		t.Fatalf("left-out block: denied %d planned %d, want 254 and 0", r.Counts.AddressesDenied[3], r.Counts.Planned[3])
+	}
+	if err := health.CheckSearch(r); err != nil {
+		t.Fatalf("the report breaks the contract: %v", err)
+	}
+
+	// While the search runs, nothing is judged yet.
+	running := st
+	running.Secret = [32]byte{1}
+	if r := running.Report(in); r.BlocksTooSmall != 0 || r.BlocksMostlySilent != 0 {
+		t.Fatalf("a running search reports judged blocks: %+v", r)
+	}
+}
