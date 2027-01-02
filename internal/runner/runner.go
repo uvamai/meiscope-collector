@@ -363,6 +363,12 @@ func (r *Runner) runJob(ctx context.Context, sc *scope.Scope, pc *pacer, j Job, 
 			r.pace.Release(dialled)
 		}
 		outcome := probe.Outcome(err)
+		if err != nil && ctx.Err() != nil {
+			// The run ended during the attempt: stopped, or at the scope's
+			// not_after. What the attempt saw until then is no result.
+			notRun(len(j.SNIs) - i)
+			return
+		}
 		if outcome == "" {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrPaused) || errors.Is(err, ErrOutsideTime) {
 				notRun(len(j.SNIs) - i)
