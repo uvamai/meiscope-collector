@@ -190,6 +190,21 @@ corrected. **Check the clock of the host before you enrol again.** If the
 service had taken the certificate as expired while it was running, restart it
 after you corrected the clock.
 
+**On Windows a renewed certificate is saved before it is used.** A power
+loss within seconds can take a newly written file back there, and the core
+ends the old certificate once the new one is used. So the service first
+writes the renewal, with its new private key, to `renewal.pending` in the
+state directory, and uses it only when that file has been on the disk for
+30 seconds (after 12 hours at the latest, if Windows never says it is
+written out). The file stays 30 seconds after use and is then removed. A
+`renewal.pending` that does not belong to the identity on disk is deleted
+and not used. One that cannot be read is set aside as `renewal.damaged`, with
+an error in the log; the next renewal that is used removes it. If the core
+refuses the certificate after that, enrol again (see "Enrolling again").
+Both files are identity files: they can hold a private key, never copy them
+off the host. Other systems replace the certificate in one step and have
+neither file.
+
 If the certificate expires without being renewed (the core was unreachable
 for the last third of its lifetime, or refused every renewal), the collector
 logs an error saying so, stops calling the core (every request would be
@@ -462,8 +477,9 @@ sudo systemctl start meiscope-collector
 sudo rm -r /root/meiscope-collector-old      # once GET /status shows "enrolled": true
 ```
 
-Move only the four identity files (`identity.pem`, `identity.json`, `ca.pem`,
-`scope-keys.json`) out of the state directory. Everything else stays: CT
+Move only the identity files (`identity.pem`, `identity.json`, `ca.pem`,
+`scope-keys.json`, and on Windows `renewal.pending` and `renewal.damaged` when
+they are there) out of the state directory. Everything else stays: CT
 progress (`ct-state.json`), the accepted scope versions and a buffer kept
 there go on where they were, and the lock files (`*.lock`) are needed again. Do **not** move or delete the directory itself.
 On a packaged install `/var/lib/meiscope-collector` is a
@@ -1003,16 +1019,25 @@ what stayed or could not be deleted.
 The service writes to the Windows event log under the source
 "MeiscopeCollector". What a crash of the program itself prints goes to
 `C:\ProgramData\Meiscope Collector\logs\crash.log` (on other systems it goes
-to standard error).
+to standard error, and so to the journal). Only SYSTEM, administrators
+and the service can read `crash.log`, and it is never sent. It is kept up to
+1 MiB and emptied at the next start when it is larger. Its text can hold the
+name of a host, also in metadata-only mode: that mode masks the service log,
+not what the Go runtime prints at a crash. Treat the file like the state
+directory when you share it.
 
 A start the service refuses is reported with one event naming the check that
 refused it: 20 wrong account, 21 the account is an administrator, 22 wrong
 privileges, 23 not a restricted service, 24/25 a debug variable that would
-leak, 26/27/28 the program, state or logs folder is missing or has wrong
-rights, 29 the settings file `collector.env` is refused, 30 a development
+leak, 26/27/28 the collector's folder in ProgramData, its `state` or its
+`logs` folder is missing or has wrong rights, 29 the settings file `collector.env` is refused, 30 a development
 variable on a release build. Windows then starts the service again by the
 installed recovery settings: after 5 seconds, then 30 seconds, then every 5
-minutes (the count resets after a day), with one event per refusal.
+minutes (the count resets after a day), with one event per refusal. This
+goes on until the cause is fixed: run `meiscope-collector service prepare`
+as an administrator, which makes what is missing and says what else is
+wrong. (An event that repeats within one running process is written at most
+once an hour.)
 
 While it runs: 41 says the local status address is in use or kept by Windows,
 42 that the address in `MEISCOPE_HEALTH_ADDR` is not an address of this
@@ -1020,7 +1045,10 @@ machine or its name cannot be looked up. The renewal clock writes event 12
 when, by this machine's clock, the certificate has expired at the start
 (nothing is collected, the service checks every minute and goes on by
 itself), and event 14 when the clock is right again and the certificate has
-not ended. The installer's own events are 50 to 54, including 53/54 for what
+not ended. A stop that takes longer than 20 seconds is event 3 (a warning):
+the service is ended, what it had saved is complete, and it still reports
+exit code 0 to Windows, so monitoring should watch for event 3. The
+installer's own events are 50 to 54, including 53/54 for what
 `DELETESTATE=1` deleted or could not delete.
 
 The collector's folder in ProgramData is created where only administrators

@@ -1,7 +1,7 @@
 //go:build vaultreal
 
 // Package vaultreal runs the collector's vault reader against a real server
-// (design VAULT-1, section 12, "Real servers"). Two ways:
+// (the "real servers" part of its design). Two ways:
 //
 //   - MEISCOPE_VAULT_TEST=openbao: the test starts OpenBao itself in Docker
 //     (image pinned by digest below), not in dev mode: raft storage, its own

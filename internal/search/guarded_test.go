@@ -90,7 +90,7 @@ func wiredRunner(t *testing.T, deny, allow string, port int) (*Runner, *obsSink)
 	return sr, sink
 }
 
-// TestWiredSearchDeniedAddressIsNeverDialled (M5): an address inside the
+// TestWiredSearchDeniedAddressIsNeverDialled: an address inside the
 // internal allow list but on the internal deny list is never dialled by a
 // wired search. The control run without the deny line dials it once, so the
 // listener does count connections.
@@ -127,7 +127,7 @@ func TestWiredSearchDeniedAddressIsNeverDialled(t *testing.T) {
 	}
 }
 
-// TestWiredSearchOutsideAllowIsNeverDialled (M5): a private address that is not
+// TestWiredSearchOutsideAllowIsNeverDialled: a private address that is not
 // on the internal allow list is refused before any dial.
 func TestWiredSearchOutsideAllowIsNeverDialled(t *testing.T) {
 	loopbackPrivate(t)
@@ -144,7 +144,7 @@ func TestWiredSearchOutsideAllowIsNeverDialled(t *testing.T) {
 	}
 }
 
-// TestWiredSearchAlwaysRefusedClass (M5): an always-refused address (cloud
+// TestWiredSearchAlwaysRefusedClass: an always-refused address (cloud
 // metadata) is refused by the guarded probe, whatever the lines say.
 func TestWiredSearchAlwaysRefusedClass(t *testing.T) {
 	rr := runner.New(runner.Options{})
@@ -161,7 +161,7 @@ func TestWiredSearchAlwaysRefusedClass(t *testing.T) {
 	}
 }
 
-// TestNewGuardedRefuses (M5): the wiring refuses a missing pacer, a pacer that
+// TestNewGuardedRefuses: the wiring refuses a missing pacer, a pacer that
 // is not the one ordinary scans use, a probe function beside the guarded probe,
 // a dialer not built by the runner, and nowhere to send results.
 func TestNewGuardedRefuses(t *testing.T) {
@@ -197,7 +197,7 @@ func TestNewGuardedRefuses(t *testing.T) {
 	}
 }
 
-// TestWiredSearchObeysRunnerPause (M5): a pause of the collector's runner
+// TestWiredSearchObeysRunnerPause: a pause of the collector's runner
 // stops a wired search before any dial.
 func TestWiredSearchObeysRunnerPause(t *testing.T) {
 	loopbackPrivate(t)
@@ -227,7 +227,7 @@ func mustAllow(t *testing.T, s string) *probe.InternalAllow {
 	return a
 }
 
-// TestWiredSearchPauseClosesOpenConnection (S-R2, I7): a pause of the
+// TestWiredSearchPauseClosesOpenConnection: a pause of the
 // collector's runner closes a search connection that is already open. The
 // listener accepts and never answers the TLS handshake; the connection timeout
 // is 5 s, and the pause must close it within 1 s.

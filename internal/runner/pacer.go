@@ -183,6 +183,7 @@ func (p *pacer) reserveBoth(a netip.Addr) (time.Duration, booking, booking) {
 		st.tat = now
 	}
 	st.tat = st.tat.Add(iv)
+	moved := iv // how far this booking moved the network slot, for release
 	wait := max(st.tat.Sub(now)-time.Duration(p.policy.Burst)*iv, 0)
 
 	tiv := time.Duration(float64(time.Second) / p.totalRate)
@@ -191,9 +192,10 @@ func (p *pacer) reserveBoth(a netip.Addr) (time.Duration, booking, booking) {
 		// The total gate delays this start: move the network slot to the
 		// real start, so the next slot in the network keeps its distance.
 		st.tat = st.tat.Add(twait - wait)
+		moved += twait - wait
 		wait = twait
 	}
-	return wait, booking{tat: st.tat, iv: iv}, booking{tat: at, iv: tiv}
+	return wait, booking{tat: st.tat, iv: moved}, booking{tat: at, iv: tiv}
 }
 
 // bookTotal books the earliest start at or after want that keeps every two
@@ -239,7 +241,8 @@ func (s *SharedPacer) bookTotal(now, want time.Time, gap time.Duration) time.Tim
 	return at
 }
 
-// booking is one reservation: the arrival time it set and its interval.
+// booking is one reservation: the arrival time it set and how far it moved
+// that time (the interval, and for a network slot also the total gate's push).
 type booking struct {
 	tat time.Time
 	iv  time.Duration

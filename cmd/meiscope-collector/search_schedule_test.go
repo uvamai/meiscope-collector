@@ -197,7 +197,7 @@ func TestSearchNeedsFreshScanState(t *testing.T) {
 	}
 }
 
-// TestScheduledSearchUsesCollectorDeny (M5): the schedule's search uses the
+// TestScheduledSearchUsesCollectorDeny: the schedule's search uses the
 // collector's own deny list: every place of a denied range is refused and
 // nothing is sent. The control run without the deny line refuses nothing.
 func TestScheduledSearchUsesCollectorDeny(t *testing.T) {
@@ -511,7 +511,7 @@ func TestNetworkSearchSetting(t *testing.T) {
 	}
 }
 
-// TestHashingCollectorHoldsSmallBlockSearch (M-R1): a hashing collector, and
+// TestHashingCollectorHoldsSmallBlockSearch: a hashing collector, and
 // one whose mode is not known, does not run a signed search of a /30 (a block
 // that keeps fewer than 14 addresses); the same order runs when names are sent
 // as they are.
@@ -536,7 +536,7 @@ func TestHashingCollectorHoldsSmallBlockSearch(t *testing.T) {
 	}
 }
 
-// TestSearchPieceEndsAtResultLimit (M-R3): a piece whose kept results reach
+// TestSearchPieceEndsAtResultLimit: a piece whose kept results reach
 // the byte limit takes no new contact (the runner reports paused), keeps every
 // result it already has, sends them all and saves the position; the next piece
 // goes on from there. Below the limit the runner is not paused.

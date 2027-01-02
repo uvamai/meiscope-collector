@@ -45,7 +45,7 @@ internal/credential shared_unix_test.go # POSIX owners and links; Windows: file_
 internal/enrol fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil/fulldisk fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil freespace_unix_test.go # statfs of POSIX
-internal/fsutil privatedir_other_test.go # POSIX modes of a private directory; Windows: privatedir_windows.go, access list set by the installer
+internal/fsutil privatedir_other_test.go # POSIX modes of a private directory; on Windows CheckPrivateDir returns nil, so a unit test there proves nothing: the installer sets the access list, and TestInstalledProgramAsService (-tags=msi, required in this job) loosens the folder, state and logs and expects the service to refuse
 internal/identity exists_unix_test.go # POSIX modes; administrators see every directory on Windows
 internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user; Windows: identity_windows_test.go

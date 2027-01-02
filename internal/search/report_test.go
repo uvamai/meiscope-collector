@@ -335,7 +335,7 @@ func TestSearchesKeepTheLastFinished(t *testing.T) {
 	}
 }
 
-// TestReportInputFromTakesTheMode (M-R2): the input built from an order takes
+// TestReportInputFromTakesTheMode: the input built from an order takes
 // OneNumber from the collector's mode, so a hashing collector's report has
 // exactly one number in every list, and a collector that sends names keeps one
 // per range.
@@ -363,7 +363,7 @@ func TestReportInputFromTakesTheMode(t *testing.T) {
 	}
 }
 
-// TestKeptReportIsOneNumberWhenHashingNow (Sentinel S-R6): a finished search
+// TestKeptReportIsOneNumberWhenHashingNow: a finished search
 // kept with one number per range, before hashing was turned on, is sent with
 // one number for the whole search once the collector hashes.
 func TestKeptReportIsOneNumberWhenHashingNow(t *testing.T) {

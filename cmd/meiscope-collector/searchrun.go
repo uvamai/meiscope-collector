@@ -24,7 +24,7 @@ import (
 const searchFile = "search.json"
 
 // searchPieceMaxBytes bounds the results one piece keeps in memory before they
-// are sent (M-R3): when the kept results reach it, the piece takes no new
+// are sent: when the kept results reach it, the piece takes no new
 // contact, the contacts already open finish and are kept, and the search goes
 // on in the next piece from the saved position. Nothing is left out.
 const searchPieceMaxBytes = 32 << 20
@@ -412,7 +412,7 @@ func ownAddresses(getenv func(string) string) ([]netip.Addr, error) {
 const envNetworkSearch = "MEISCOPE_NETWORK_SEARCH"
 
 // networkSearch reads envNetworkSearch: empty is off, and only the words true
-// and false are taken (Sentinel C-R2: the same two words as the core's
+// and false are taken (the same two words as the core's
 // setting documents; 1, yes or on stop the start, so no word is read two ways).
 func networkSearch(getenv func(string) string) (bool, error) {
 	switch v := strings.TrimSpace(getenv(envNetworkSearch)); v {

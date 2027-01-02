@@ -180,6 +180,25 @@ func TestVaultUseChangesNothingBeforeEveryReadWorks(t *testing.T) {
 	h.unchanged()
 }
 
+// TestVaultOffWithNothingMakesNothing: on a host without a vault and without
+// a credential file, "vault off" says so and makes no directory or lock.
+func TestVaultOffWithNothingMakesNothing(t *testing.T) {
+	dir := t.TempDir()
+	getenv := envOf(map[string]string{
+		"MEISCOPE_CREDENTIAL_FILE":     filepath.Join(dir, "creds", "c.age"),
+		"MEISCOPE_CREDENTIAL_KEY_FILE": filepath.Join(dir, "creds", "id.txt"),
+		envStateDir:                    filepath.Join(dir, "state"),
+	})
+	var out bytes.Buffer
+	err := credentialCmd(context.Background(), []string{"vault", "off", "--yes"}, strings.NewReader(""), &out, &out, getenv)
+	if err == nil || !strings.Contains(err.Error(), "no vault is set up") {
+		t.Fatalf("%v (%s)", err, out.String())
+	}
+	if made, err := os.ReadDir(dir); err != nil || len(made) != 0 {
+		t.Fatalf("made %v (%v)", made, err)
+	}
+}
+
 func TestVaultUseAndOff(t *testing.T) {
 	h := newVaultHost(t, fullVault)
 	h.wantErr("no vault is set up", "vault", "off", "--yes")

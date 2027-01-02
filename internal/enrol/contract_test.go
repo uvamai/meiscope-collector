@@ -68,10 +68,10 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	// (cmd/meiscope-collector/enrol.go's buildPlatform(),
 	// settings_msi_windows.go's packaged()), so this is still nothing new
 	// for this client. It is a real change on the core's side, not a
-	// no-op: before core PR #335 the core refused every windows_msi
+	// no-op: before the core took windows/msi, it refused every windows_msi
 	// enrolment with 403 (platform_mismatch, counted against the code);
 	// an older core still does.
-	// Re-checked for 0.13.1 (2 Jan 2027, RW4; 0.13.1 changes only the health report): /enrol, EnrolmentRequest,
+	// Re-checked for 0.13.1 (2 Jan 2027; 0.13.1 changes only the health report): /enrol, EnrolmentRequest,
 	// EnrolmentPlatform and CollectorCredentials are unchanged; only
 	// description text says "customer" for "tenant". The changes are on
 	// POST /health (stored, 429 with Retry-After, no 503 not_in_use).
@@ -94,9 +94,9 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 			t.Errorf("platform package %q: %v", pkg, err)
 		}
 	}
-	// 0.12.1 (WP-windows-msi-device-type): windows/msi is a separate pair,
+	// 0.12.1: windows/msi is a separate pair,
 	// not just another package value on Linux, so it needs its own case
-	// (Low 2, Mira's #104 review: the deb/rpm/container loop above would
+	// (the deb/rpm/container loop above would
 	// still pass even if windows/msi had never been added).
 	windows := enrol.Platform{OS: "windows", Arch: "amd64", Package: "msi", Version: enroltest.Platform.Version}
 	if err := spec.Validate("EnrolmentPlatform", mustJSON(t, windows)); err != nil {

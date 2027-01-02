@@ -35,12 +35,25 @@ presence column.
 | `keystore_max_bytes` (per file) | 10 MiB | 100 MiB |
 | `keystore_max_files` (per host and run) | 1,000 | 10,000 |
 
-Both are per scan scope: set them in the adapter configuration
-(`"settings": {"keystore_max_bytes": "52428800"}`) and generate the matching
+Both are set per adapter configuration entry (one entry of the collector
+config, not the scan scope):
+(`"settings": {"keystore_max_bytes": "52428800"}`). Generate the matching
 pack with `meiscope-collector adapter pack --max-file-bytes N --max-files N`
 (or `--format fleet`). Values above the ceilings are rejected when the
 configuration loads, with an error that names the setting and the ceiling.
 Raising the ceilings themselves needs a product decision.
+
+The modes have their own settings, in the same entry:
+
+| Setting | Mode | Default | Allowed |
+|---|---|---|---|
+| `per_page` | `fleet` | 100 | 1 to 1,000 rows per report page |
+| `rate_per_second` | `fleet` | 5 | any positive number of requests per second |
+| `max_line_bytes` | `logsink` | 67108864 (64 MiB) | 1,024 to 268,435,456 (256 MiB) |
+
+A log line longer than `max_line_bytes` is not read: it counts as a bad line
+(`bad_line` in the run result) and reading goes on with the next line. Other
+values are rejected when the configuration loads.
 
 System trust-store directories (read by the certificates query already) and
 container data directories (`/var/lib/docker`, `/var/lib/containerd`,
@@ -138,7 +151,7 @@ switched off".
    The adapter lists the saved queries (`GET /api/v1/fleet/reports`, falling
    back to `/api/v1/fleet/queries` on a Fleet that lacks it; Fleet 4.93
    deprecates the latter), reads each pack query's report
-   (`.../{id}/report`) at most 5 requests per second, and ingests rows newer
+   (`.../{id}/report`) at most 5 requests per second by default (`rate_per_second`), and ingests rows newer
    than the stored `last_fetched` per host. It needs a Fleet that offers
    saved-query reports (4.4x and later); an older Fleet gets a clear error.
    Verified against Fleet 4.93.2 (`task test:integration`).

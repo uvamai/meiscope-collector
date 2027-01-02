@@ -119,7 +119,13 @@ func TestCheckHandOverStaysInTheDirectoryItOpened(t *testing.T) {
 		if st.Mode().Perm() != want {
 			t.Errorf("%s: mode %v, want %v", filepath.Base(d), st.Mode().Perm(), want)
 		}
-		if ents, err := besidesTheLock(d); err != nil || len(ents) != 0 {
+		// The locks belong in the directory that was opened; the one the path
+		// points at after the swap is listed as it is.
+		list := besidesTheLock
+		if d == other {
+			list = os.ReadDir
+		}
+		if ents, err := list(d); err != nil || len(ents) != 0 {
 			t.Errorf("%s: %v left behind (%v)", filepath.Base(d), ents, err)
 		}
 	}

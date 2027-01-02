@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -257,12 +256,12 @@ func (b *Buffer) newKey() error {
 		}
 	}
 	path := b.keyPath(number)
-	switch f, err := b.fs.OpenFile(path, os.O_RDONLY, 0); {
-	case err == nil:
-		_ = f.Close()
-		return fmt.Errorf("%s was not there at the start, so another process uses this directory. It was not changed; give each collector a buffer directory of its own", path)
-	case !errors.Is(err, fs.ErrNotExist):
+	// The listing says whether the name is free; opening it could wait for
+	// ever on something that is not a file, with the lock held.
+	if free, err := freeName(b.fs, b.opts.Dir, keyName(number)); err != nil {
 		return err
+	} else if free != keyName(number) {
+		return fmt.Errorf("%s was not there at the start, so another process uses this directory. It was not changed; give each collector a buffer directory of its own", path)
 	}
 	raw := make([]byte, KeySize)
 	defer clear(raw)

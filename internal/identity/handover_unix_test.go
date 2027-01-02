@@ -320,7 +320,12 @@ func TestCheckHandOverNeverWidensAnotherUsersDirectory(t *testing.T) {
 			if u, g := ownerOf(t, dir); u != uid || g != gid {
 				t.Errorf("owner %d:%d, want %d:%d", u, g, uid, gid)
 			}
-			if ents, err := besidesTheLock(dir); err != nil || len(ents) != 0 {
+			// A refused directory gets no lock either: it is listed as it is.
+			list := besidesTheLock
+			if !c.ok {
+				list = os.ReadDir
+			}
+			if ents, err := list(dir); err != nil || len(ents) != 0 {
 				t.Errorf("the check left %v behind (%v)", ents, err)
 			}
 		})

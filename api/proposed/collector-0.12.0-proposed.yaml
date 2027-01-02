@@ -7,7 +7,7 @@ info:
     additive-only within /v1). The public collector repository vendors a copy
     of this file.
 
-    PROPOSAL (collector WP1.2, NOT adopted by the core): this file is the
+    PROPOSAL (NOT adopted by the core): this file is the
     core's 0.10.1 contract plus additive changes for adapters that read cloud
     platforms (Azure Key Vault, App Gateway, App Service, Entra ID; designed
     to serve AWS, Cloudflare and others too). It was first proposed as
@@ -73,7 +73,7 @@ info:
     0.10.2 (#266 I-2, description only): Target.path says that a file
     observation's locator key must fit in 2048 characters (the core has
     refused a longer one as invalid_target since #266 L-1). No schema change.
-    0.9.0 (D1b, additive): collector enrolment, certificate renewal and
+    0.9.0 (additive): collector enrolment, certificate renewal and
     signed scope delivery; local-store observations (O-07: target kinds
     store and file, adapter evidence), rebased from the collector's
     0.5.0-proposed. The core accepts local-store observations only when
