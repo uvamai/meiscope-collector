@@ -188,6 +188,12 @@ func TestTotalsAnsweredAndKnownSilent(t *testing.T) {
 	if tt.AddressesAnswered[0] != 4 {
 		t.Fatalf("addresses answered %d, want 4 (two with a certificate, two with a failed handshake, each on two ports)", tt.AddressesAnswered[0])
 	}
+	// A failed handshake is answered, never a certificate (ruled 2 Jan): only
+	// the two addresses with a certificate (index 0 and 4) are certified.
+	if tt.Certificates[0] != 4 || tt.TLSWithoutCertificate[0] != 4 || len(tt.Certified) != 1 || tt.Certified[0] != 0x11 {
+		t.Fatalf("certificates %d, tls without certificate %d, certified %08b: want 4, 4, 00010001",
+			tt.Certificates[0], tt.TLSWithoutCertificate[0], tt.Certified)
+	}
 	if tt.KnownSilent[0] != 2 {
 		t.Fatalf("known silent %d, want 2 (%v answers, %v and %v do not)", tt.KnownSilent[0], earlier[0], earlier[1], earlier[2])
 	}

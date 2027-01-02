@@ -88,3 +88,40 @@ func TestFinishedSearchKeptInTheCollectorsMode(t *testing.T) {
 		}
 	}
 }
+
+// TestHealthSearchesInTheCollectorsModeNow (S-R7): a search report kept with
+// one number per range while hashing was off goes out as one number for the
+// whole search once the collector hashes, both while the collector holds the
+// order and after the order is gone. This covers the mode the health report
+// passes to search.ReportInputFrom and to OneNumber.
+func TestHealthSearchesInTheCollectorsModeNow(t *testing.T) {
+	ss := newSearchSchedule(t, "", freshAnswer)
+	hashed := false
+	ss.search.hashed = func() bool { return hashed }
+	const id = "0b6f3a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b" // the core issues uuids
+	sc := searchOrder(time.Now(), id, time.Minute)
+	sc.Search.Ranges = []string{"10.20.0.0/28", "10.20.1.0/28"}
+	ss.search.piece = func(_ context.Context, _ *search.Runner, st search.State, _ func(submit.Observation) error) (search.State, search.Report, error) {
+		st.Secret = [32]byte{} // the search ran to its end
+		return st, search.Report{}, nil
+	}
+	ss.runSearch(context.Background(), &sc, time.Now())
+	if got := ss.searchReports([]*scope.Scope{&sc}); len(got) == 0 || len(got[0].Counts.Planned) != 2 {
+		t.Fatalf("not hashing: want the kept report per range, got %+v", got)
+	}
+	hashed = true
+	for _, c := range []struct {
+		name string
+		held []*scope.Scope
+	}{{"order held", []*scope.Scope{&sc}}, {"order gone", nil}} {
+		got := ss.searchReports(c.held)
+		if len(got) == 0 {
+			t.Fatalf("%s: no search reported", c.name)
+		}
+		for _, s := range got {
+			if n := len(s.Counts.Planned); n != 1 {
+				t.Fatalf("%s: a hashing collector sends %d numbers per list, want 1", c.name, n)
+			}
+		}
+	}
+}
