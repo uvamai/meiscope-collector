@@ -30,11 +30,18 @@ func showRef(r string) string {
 	return strconv.QuoteToASCII(platform.Clip(r, 100)) + " (not a credential name)"
 }
 
-// showRefs is a list of such names.
+// maxShownRefs is how many names a list shows; the count of the others
+// follows. The file can hold thousands of names.
+const maxShownRefs = 20
+
+// showRefs is a list of such names, at most maxShownRefs of them.
 func showRefs(refs []string) string {
-	shown := make([]string, len(refs))
-	for i, r := range refs {
-		shown[i] = showRef(r)
+	shown := make([]string, 0, min(len(refs), maxShownRefs+1))
+	for _, r := range refs[:min(len(refs), maxShownRefs)] {
+		shown = append(shown, showRef(r))
+	}
+	if more := len(refs) - maxShownRefs; more > 0 {
+		shown = append(shown, fmt.Sprintf("and %d more", more))
 	}
 	return strings.Join(shown, ", ")
 }
