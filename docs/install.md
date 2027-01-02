@@ -503,6 +503,11 @@ What `enrol --replace` does:
   `MEISCOPE_RECEIVER_DIR` names a place outside the state directory,
   `enrol --replace` refuses before it uses the code: move that data into the
   state directory, or away, and remove the setting.
+- The credential file, the vault settings and `collector.env` are **not** put
+  aside: the new collector reads them as they are. If the server now works
+  for another customer, replace or remove them before you run
+  `enrol --replace`, so that the old customer's platform credentials are
+  never used for the new one.
 
 The `replaced-` files stay readable only by the collector's account, as the
 rest of the state directory. Delete them once `GET /status` shows
