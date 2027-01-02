@@ -184,6 +184,12 @@ func (b *Buffer) survey() ([]found, error) {
 						seg.err = errors.New("belongs to another place")
 					}
 				}
+				if seg.err != nil && number > maxLoaded {
+					// A name that no header proves does not move the stream to the limit.
+					seg.err = fmt.Errorf("impossible number: %w", seg.err)
+					f.odd = append(f.odd, seg)
+					continue
+				}
 				f.segs = append(f.segs, seg)
 			case e.Name() == positionName:
 				raw, _, err := b.readStart(path, headerSize)

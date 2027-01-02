@@ -55,6 +55,11 @@ const (
 	maxPlain      = maxRecord - nonceSize - tagSize // of the plain text
 	// maxNumber leaves room to count on; no stream gets there.
 	maxNumber = 1 << 62
+	// maxLoaded is the highest number of a segment that cannot be read which
+	// still counts as one of its stream. Its name proves nothing, and one at
+	// maxNumber would move the stream there, so that what is written after it
+	// is impossible at the next start. Half of maxNumber leaves 2^61 numbers.
+	maxLoaded = maxNumber / 2
 	// maxFile is more than a segment can have: one record of the largest size, or
 	// small ones that a change of the mode made up to 3.5 times as long. It is less
 	// than maxUnreadable.
