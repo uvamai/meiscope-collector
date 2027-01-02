@@ -358,3 +358,35 @@ func TestStatusOfVaultNames(t *testing.T) {
 		t.Fatalf("json %s %v", b, err)
 	}
 }
+
+// Steps: an Azure Key Vault setup; credential check, then with --json.
+// Expected: the vault's address is https://NAME.vault.azure.net; rights are
+// not checked, with the role to give, and the rights call is never made;
+// each name works with the name of its secret and no mount or path.
+func TestCheckAzure(t *testing.T) {
+	f := &checkFake{mapReader: fullVault, caps: []string{"read"}}
+	h := newVaultHost(t, f)
+	h.write(`{"version":1,"azure":{"vault":"kv-meiscope","auth":"managed_identity"},"credentials":{"api_token":{"secret":"api-token"},"certspotter_api_key":{"secret":"ct-key"}}}`)
+	h.ok("vault", "use", h.setup, "--remove-file-values")
+	out, err := h.run("check")
+	for _, want := range []string{
+		"vault https://kv-meiscope.vault.azure.net: certificate ok (issuer: Test CA), sign-in ok",
+		"rights not checked: " + vault.ErrNoRights.Error() + "\n",
+		"api_token            works   secret api-token", // the fake gives version 4
+		"certspotter_api_key  works   secret ct-key",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check lacks %q:\n%s", want, out)
+		}
+	}
+	if err != nil || f.asked != nil || strings.Contains(out, "capabilities") {
+		t.Errorf("%v, asked %v", err, f.asked)
+	}
+	var res checkResult
+	if err := json.Unmarshal([]byte(h.ok("check", "--json")), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Rights != "not_checked" || res.Vault.Address != "https://kv-meiscope.vault.azure.net" || res.Names[0].Secret != "api-token" || res.Names[0].Mount != "" {
+		t.Errorf("json %+v", res)
+	}
+}

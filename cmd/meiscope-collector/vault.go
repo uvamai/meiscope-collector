@@ -27,14 +27,11 @@ import (
 
 const envBufferKeyRef = "MEISCOPE_BUFFER_KEY_REF"
 
-// newVaultReader builds the reader for a vault setup; tests replace it. Only a
-// HashiCorp Vault or OpenBao can be read in this version.
+// newVaultReader builds the reader for a vault setup; tests replace it: a
+// HashiCorp Vault or OpenBao, or an Azure Key Vault.
 var newVaultReader = func(conf *vault.Config, getenv func(string) string, own vault.OwnFunc, src credential.Source) (vault.Reader, error) {
-	if conf.HashiCorp == nil {
-		return nil, vault.ErrNoReader
-	}
 	o := vault.Options{StateDir: stateDir(getenv), Service: vaultService.Load(), Own: own, Note: vaultNote, NoPause: vaultNoPause.Load()}
-	if conf.HashiCorp.Proxy == vault.ProxyCollector {
+	if conf.Connection().Proxy == vault.ProxyCollector {
 		cfg := egress.LoadConfig(getenv)
 		cfg.CABundle = "" // the vault's CA comes from the setup only
 		t, err := egress.Transport(cfg, src, egress.Options{})
@@ -43,12 +40,22 @@ var newVaultReader = func(conf *vault.Config, getenv func(string) string, own va
 		}
 		o.ProxyBase = t
 	}
-	r, err := vault.NewHashiCorp(conf, o)
+	var r interface {
+		vault.Reader
+		Close()
+		Status() (map[string]vault.NameStatus, bool)
+	}
+	var err error
+	if conf.Azure != nil {
+		r, err = vault.NewAzure(conf, o)
+	} else {
+		r, err = vault.NewHashiCorp(conf, o)
+	}
 	if err != nil {
 		return nil, err
 	}
 	openReaders.add(r)
-	openReaders.track(conf.HashiCorp.Address, conf.Names(), r)
+	openReaders.track(conf.Address(), conf.Names(), r)
 	return r, nil
 }
 

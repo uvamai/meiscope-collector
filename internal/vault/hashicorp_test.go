@@ -517,7 +517,7 @@ func otherCA(t *testing.T) string {
 // header limit, no proxy for "direct".
 func TestTransportRules(t *testing.T) {
 	f := newFakeVault(t)
-	tr, err := vaultTransport(HashiCorp{Connection: Connection{CAPEM: f.caPEM(), Proxy: ProxyDirect}}, nil)
+	tr, err := vaultTransport(Connection{CAPEM: f.caPEM(), Proxy: ProxyDirect}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestTransportRules(t *testing.T) {
 		!tr.DisableCompression || tr.MaxResponseHeaderBytes != maxHeader || tr.Proxy != nil || tr.TLSNextProto == nil {
 		t.Fatalf("transport: %+v", tr)
 	}
-	if _, err := vaultTransport(HashiCorp{Connection: Connection{Proxy: ProxyCollector}}, nil); err == nil {
+	if _, err := vaultTransport(Connection{Proxy: ProxyCollector}, nil); err == nil {
 		t.Fatal("collector proxy without the collector's settings")
 	}
 }
