@@ -14,25 +14,22 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/search"
 )
 
-// healthSendReady starts the periodic health report. Contract 0.13.0 makes
-// buffer, side, clock, expired_total, lost_to_damage and streams required, and
-// the enrolled collector measures none of them. It sends no report until the
-// contract lets those parts be absent ("not measured"): a made-up value is
-// never sent. Vendoring that contract turns this on.
-const healthSendReady = false
+// healthSendReady starts the periodic health report. It waited for contract
+// 0.13.1, which lets the parts the enrolled collector does not measure be
+// absent ("not measured"), so that no made-up value is ever sent.
+const healthSendReady = true
 
 // healthEvery is how often the report goes. The core takes at most one a
 // minute and answers 429 to more; the collector then waits for its next turn.
 const healthEvery = 5 * time.Minute
 
-// errNotMeasured is why no report can be built under contract 0.13.0.
-var errNotMeasured = errors.New("health report not sent: this collector does not measure buffer, side, clock, expired_total, lost_to_damage or streams, and the contract it was built with needs them")
-
 // notMeasured is the one place for the parts of the report this collector
 // does not measure: buffer, side, clock, expired_total, lost_to_damage and
-// streams. It never writes a value into them. Under contract 0.13.0 they are
-// required, so no report can go and it says so.
-func notMeasured(*health.Report) error { return errNotMeasured }
+// streams. They are left out (0.13.1: absent means not measured, never zero);
+// a part gets a value here only once the runtime measures it.
+func notMeasured(r *health.Report) {
+	r.Buffer, r.Streams, r.Side, r.ExpiredTotal, r.LostToDamage, r.Clock = nil, nil, nil, nil, nil, nil
+}
 
 // The sender words of the contract (SenderState.state) that the runtime can
 // tell. retrying is not among them: the enrolled runtime does not keep a
@@ -207,13 +204,20 @@ func (rt *enrolledRuntime) healthInput() healthInput {
 	return in
 }
 
-// healthReport is the report to send now, or why there is none.
-func (rt *enrolledRuntime) healthReport(since *healthSince) (health.Report, error) {
+// healthReport is the report to send now.
+func (rt *enrolledRuntime) healthReport(since *healthSince) health.Report {
 	r := healthParts(rt.healthInput(), since)
-	if err := notMeasured(&r); err != nil {
-		return health.Report{}, err
+	notMeasured(&r)
+	return r
+}
+
+// sendHealth builds, checks and sends one report.
+func (rt *enrolledRuntime) sendHealth(ctx context.Context, since *healthSince) error {
+	body, err := health.Encode(rt.healthReport(since))
+	if err != nil {
+		return err
 	}
-	return r, nil
+	return rt.sub.PostHealth(ctx, body)
 }
 
 // healthLoop sends the report every healthEvery until ctx ends. A report that
@@ -229,14 +233,7 @@ func (rt *enrolledRuntime) healthLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		r, err := rt.healthReport(&since)
-		var body []byte
-		if err == nil {
-			body, err = health.Encode(r)
-		}
-		if err == nil {
-			err = rt.sub.PostHealth(ctx, body)
-		}
+		err := rt.sendHealth(ctx, &since)
 		switch {
 		case err == nil:
 			told = false

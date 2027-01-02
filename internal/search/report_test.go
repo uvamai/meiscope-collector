@@ -47,8 +47,8 @@ func encodeWith(t *testing.T, searches []health.Search) {
 	t.Helper()
 	r := health.Report{
 		SentAt: reportNow, Version: "dev",
-		Buffer: health.Buffer{State: "ok"}, Sender: health.Sender{State: "ok", Since: reportNow},
-		Scans: health.Scans{State: "ok", Since: reportNow}, Searches: searches,
+		Sender: health.Sender{State: "ok", Since: reportNow},
+		Scans:  health.Scans{State: "ok", Since: reportNow}, Searches: searches,
 	}
 	b, err := health.Encode(r)
 	if err != nil {

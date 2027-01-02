@@ -2,6 +2,7 @@ package health_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -36,13 +37,14 @@ func counts(tried0, tried1 int) health.Counts {
 // full is a report with every part.
 func full() health.Report {
 	hours := 3
+	expired, lost := int64(4), int64(5)
 	return health.Report{
 		SentAt: t0, Version: "0.6.0-rc.1",
-		Buffer:  health.Buffer{State: "ok", Bytes: 4096, MaxBytes: 1 << 30, OldestHours: &hours},
+		Buffer:  &health.Buffer{State: "ok", Bytes: 4096, MaxBytes: 1 << 30, OldestHours: &hours},
 		Sender:  health.Sender{State: "ok", Since: t0.Add(-time.Hour)},
 		Streams: []health.Stream{{Kind: "scan", State: "ok", Waiting: 3}, {Kind: "ct", State: "retrying", Waiting: 0}},
-		Side:    health.Side{NotMasked: 1, Future: 2, Refused: 3}, ExpiredTotal: 4, LostToDamage: 5,
-		Clock: health.Clock{Confirmed: true, OffsetSeconds: -2},
+		Side:    &health.Side{NotMasked: 1, Future: 2, Refused: 3}, ExpiredTotal: &expired, LostToDamage: &lost,
+		Clock: &health.Clock{Confirmed: true, OffsetSeconds: -2},
 		Scans: health.Scans{State: "ok", Since: t0.Add(-time.Hour), Accepted: 2, LastAttempt: at(-time.Minute), LastSuccess: at(-time.Minute), LastFinished: at(-2 * time.Minute)},
 		Searches: []health.Search{
 			{ScopeID: scopeA, Version: 3, State: "running", StartedAt: at(-time.Hour), Counts: counts(4, 2), BlocksTooSmall: 1},
@@ -54,12 +56,13 @@ func full() health.Report {
 	}
 }
 
-// minimal is a report with only what is required.
+// minimal is a report with only what is required (0.13.1): nothing that is
+// not measured is there.
 func minimal() health.Report {
 	return health.Report{
 		SentAt: t0, Version: "dev",
-		Buffer: health.Buffer{State: "unavailable"}, Sender: health.Sender{State: "mode_unknown", Since: t0},
-		Scans: health.Scans{State: "no_scope", Since: t0},
+		Sender: health.Sender{State: "mode_unknown", Since: t0},
+		Scans:  health.Scans{State: "no_scope", Since: t0},
 	}
 }
 
@@ -161,5 +164,28 @@ func TestEncodeRefusesALargeReport(t *testing.T) {
 	}
 	if b, err := health.Encode(r); !errors.Is(err, health.ErrInvalid) || b != nil {
 		t.Errorf("a report of more than %d bytes was encoded: %d bytes, %v", health.MaxBytes, len(b), err)
+	}
+}
+
+// TestUnmeasuredPartsAreAbsent (0.13.1): a part the collector does not
+// measure is left out of the body, never sent as zero or empty.
+func TestUnmeasuredPartsAreAbsent(t *testing.T) {
+	b, err := health.Encode(minimal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"buffer", "streams", "side", "expired_total", "lost_to_damage", "clock"} {
+		if v, ok := got[k]; ok {
+			t.Errorf("%s is sent although it is not measured: %s", k, v)
+		}
+	}
+	for _, k := range []string{"sent_at", "version", "sender", "scans"} {
+		if _, ok := got[k]; !ok {
+			t.Errorf("required %s is missing", k)
+		}
 	}
 }

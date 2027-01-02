@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meiscope collector API
-  version: 0.13.0
+  version: 0.13.1
   description: |
     Collector surface of the Meiscope core (ADR-0005: REST over mTLS,
     additive-only within /v1). The public collector repository vendors a copy
@@ -14,6 +14,11 @@ info:
     which identifies its customer and collector record; no request body names a
     customer. The one exception is POST /enrol, which a collector calls before
     it has a certificate: it presents a one-time enrolment token instead.
+    0.13.1 (description and optional fields, additive for a collector): in a
+    health report buffer, side, clock, expired_total, lost_to_damage and
+    streams are optional. A collector leaves out what it does not measure and
+    never sends a filler value; absent means not measured, not zero and not
+    healthy.
     0.13.0 (RW4): the core keeps the latest health report of each collector.
     POST /health answers 204 for a valid report: stored when its sent_at is
     later than the stored one, and nothing of it kept when it is late or
@@ -1391,8 +1396,8 @@ components:
     HealthReport:
       type: object
       additionalProperties: false
-      description: 0.11.0. State of the collector; at most 16 KiB. The parts searches and not_allowed are absent when they have nothing to report.
-      required: [sent_at, version, buffer, sender, streams, side, expired_total, lost_to_damage, clock, scans]
+      description: 0.11.0. State of the collector; at most 16 KiB. The parts searches and not_allowed are absent when they have nothing to report. From 0.13.1 buffer, side, clock, expired_total, lost_to_damage and streams are absent when the collector does not measure them.
+      required: [sent_at, version, sender, scans]
       properties:
         sent_at:
           type: string

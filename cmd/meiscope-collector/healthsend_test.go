@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -19,30 +20,27 @@ import (
 	"github.com/uvamai/meiscope-collector/internal/search"
 	"github.com/uvamai/meiscope-collector/internal/statedir"
 	"github.com/uvamai/meiscope-collector/internal/submit"
+	"github.com/uvamai/meiscope-collector/internal/submit/submittest"
 )
 
-// TestHealthSenderOffUntilContract: under contract 0.13.0 no report goes, and
-// the unmeasured parts are never filled in.
-func TestHealthSenderOffUntilContract(t *testing.T) {
-	if healthSendReady {
-		t.Fatal("the health sender is on, but the vendored contract still needs parts this collector does not measure")
+// TestHealthSenderLeavesOutWhatItDoesNotMeasure (0.13.1): the sender is on,
+// and the parts this collector does not measure are left out, whatever was in
+// them: never a filler value.
+func TestHealthSenderLeavesOutWhatItDoesNotMeasure(t *testing.T) {
+	if !healthSendReady {
+		t.Fatal("the health sender is off, but contract 0.13.1 is vendored")
 	}
-	r := health.Report{Version: "dev", Sender: health.Sender{State: senderOK}}
-	before := r
-	if err := notMeasured(&r); !errors.Is(err, errNotMeasured) {
-		t.Fatalf("notMeasured: %v", err)
+	n := int64(0)
+	r := health.Report{
+		Version: "dev", Sender: health.Sender{State: senderOK},
+		Buffer: &health.Buffer{State: "ok"}, Streams: []health.Stream{}, Side: &health.Side{},
+		ExpiredTotal: &n, LostToDamage: &n, Clock: &health.Clock{},
 	}
-	if !reflect.DeepEqual(r, before) {
-		t.Fatalf("notMeasured wrote a value: %+v", r)
+	notMeasured(&r)
+	want := health.Report{Version: "dev", Sender: health.Sender{State: senderOK}}
+	if !reflect.DeepEqual(r, want) {
+		t.Fatalf("notMeasured kept a part that is not measured: %+v", r)
 	}
-}
-
-// withUnmeasured fills the parts this collector does not measure with valid
-// words, in the test only, so that health.Check judges the measured parts.
-func withUnmeasured(r health.Report) health.Report {
-	r.Buffer = health.Buffer{State: "ok"}
-	r.Streams = []health.Stream{}
-	return r
 }
 
 func TestHealthPartsFromRealStates(t *testing.T) {
@@ -79,7 +77,7 @@ func TestHealthPartsFromRealStates(t *testing.T) {
 		case r.NotAllowed != nil:
 			t.Errorf("%s: not_allowed is sent, but the runtime does not gather it", name)
 		}
-		if err := health.Check(withUnmeasured(r)); err != nil {
+		if err := health.Check(r); err != nil {
 			t.Errorf("%s: the measured parts break the contract: %v", name, err)
 		}
 	}
@@ -216,8 +214,34 @@ func TestHealthReportFromRuntime(t *testing.T) {
 	if in.searches != nil {
 		t.Fatalf("searches without a search: %+v", in.searches)
 	}
-	if _, err := rt.healthReport(&healthSince{}); !errors.Is(err, errNotMeasured) {
-		t.Fatalf("a report was built under the old contract: %v", err)
+	// One report goes to the core: valid against the contract, with nothing
+	// that is not measured.
+	if err := rt.sendHealth(ctx, &healthSince{}); err != nil {
+		t.Fatalf("sendHealth: %v", err)
+	}
+	bodies := f.core.BodiesFor(submit.HealthPath)
+	if len(bodies) != 1 {
+		t.Fatalf("%d health reports reached the core, want 1", len(bodies))
+	}
+	spec, err := submittest.LoadSpec(submittest.SpecPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Validate("HealthReport", bodies[0]); err != nil {
+		t.Fatalf("the report breaks the contract: %v\n%s", err, bodies[0])
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(bodies[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"buffer", "streams", "side", "expired_total", "lost_to_damage", "clock"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%s is sent although this collector does not measure it", k)
+		}
+	}
+	var sc health.Scans
+	if err := json.Unmarshal(got["scans"], &sc); err != nil || sc.State != "ok" || sc.Accepted != 1 || sc.LastFinished == nil {
+		t.Fatalf("scans sent %s (%v)", got["scans"], err)
 	}
 }
 

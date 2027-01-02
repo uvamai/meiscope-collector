@@ -1,5 +1,6 @@
 // Package health builds the body of POST /collector/v1/health (contract
-// 0.11.0, schema HealthReport) and checks it before it leaves the host.
+// 0.11.0, schema HealthReport; 0.13.1 for the optional parts) and checks it
+// before it leaves the host.
 //
 // A report holds numbers, times, ids the core issued and words from fixed
 // lists: no host name, no address, no path, no error text and no key
@@ -45,17 +46,19 @@ const (
 // versionPattern is HealthReport.version: no other text fits in.
 var versionPattern = regexp.MustCompile(`\A(dev|(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}(-(alpha|beta|rc)(\.?[0-9]{1,3})?)?)\z`)
 
-// Report is HealthReport.
+// Report is HealthReport. Buffer, Streams, Side, ExpiredTotal, LostToDamage
+// and Clock are nil when the collector does not measure them (0.13.1): absent
+// means not measured, never zero, and no filler value is ever sent.
 type Report struct {
 	SentAt       time.Time   `json:"sent_at"`
 	Version      string      `json:"version"`
-	Buffer       Buffer      `json:"buffer"`
+	Buffer       *Buffer     `json:"buffer,omitempty"`
 	Sender       Sender      `json:"sender"`
-	Streams      []Stream    `json:"streams"`
-	Side         Side        `json:"side"`
-	ExpiredTotal int64       `json:"expired_total"`
-	LostToDamage int64       `json:"lost_to_damage"`
-	Clock        Clock       `json:"clock"`
+	Streams      []Stream    `json:"streams,omitempty"`
+	Side         *Side       `json:"side,omitempty"`
+	ExpiredTotal *int64      `json:"expired_total,omitempty"`
+	LostToDamage *int64      `json:"lost_to_damage,omitempty"`
+	Clock        *Clock      `json:"clock,omitempty"`
 	Scans        Scans       `json:"scans"`
 	Searches     []Search    `json:"searches,omitempty"`
 	NotAllowed   *NotAllowed `json:"not_allowed,omitempty"`
@@ -184,9 +187,6 @@ var ErrInvalid = errors.New("health report not valid")
 // Encode checks r and returns its body. A report that breaks a rule, or is
 // larger than MaxBytes, is not encoded.
 func Encode(r Report) ([]byte, error) {
-	if r.Streams == nil {
-		r.Streams = []Stream{} // required, also when empty
-	}
 	if r.NotAllowed != nil { // required lists are [], never null
 		na := *r.NotAllowed
 		na.Scopes = make([]NotAllowedScope, len(r.NotAllowed.Scopes))
@@ -269,9 +269,10 @@ func checkParts(r Report) error {
 			return err
 		}
 	}
+	if err := checkMeasured(r); err != nil {
+		return err
+	}
 	switch {
-	case !slices.Contains(bufferStates, r.Buffer.State):
-		return errors.New("buffer.state: not a known word")
 	case !slices.Contains(senderStates, r.Sender.State):
 		return errors.New("sender.state: not a known word")
 	case (r.Sender.State == "blocked") != (r.Sender.BlockedReason != ""):
@@ -284,8 +285,6 @@ func checkParts(r Report) error {
 		return errors.New("scans.refused_reason: must be present exactly when state is scope_refused")
 	case r.Scans.RefusedReason != "" && !slices.Contains(refuseReasons, r.Scans.RefusedReason):
 		return errors.New("scans.refused_reason: not a known word")
-	case !r.Clock.Confirmed && r.Clock.OffsetSeconds != 0:
-		return errors.New("clock.offset_seconds: 0 when not confirmed")
 	}
 	for _, t := range []struct {
 		name string
@@ -302,23 +301,48 @@ func checkParts(r Report) error {
 			return err
 		}
 	}
-	oldest := 0
-	if r.Buffer.OldestHours != nil {
-		oldest = *r.Buffer.OldestHours
-	}
 	return errors.Join(
-		within("buffer.bytes", r.Buffer.Bytes, 0, maxBufferBytes),
-		within("buffer.max_bytes", r.Buffer.MaxBytes, 0, maxBufferBytes),
-		within("buffer.oldest_hours", oldest, 0, maxOldestHours),
-		within("side.not_masked", r.Side.NotMasked, 0, maxResults),
-		within("side.future", r.Side.Future, 0, maxResults),
-		within("side.refused", r.Side.Refused, 0, maxResults),
-		within("expired_total", r.ExpiredTotal, 0, maxResults),
-		within("lost_to_damage", r.LostToDamage, 0, maxResults),
-		within("clock.offset_seconds", r.Clock.OffsetSeconds, -maxClockOffset, maxClockOffset),
 		within("scans.accepted", r.Scans.Accepted, 0, maxScopes),
 		within("scans.refused", r.Scans.Refused, 0, maxScopes),
 	)
+}
+
+// checkMeasured checks the parts a collector may leave out (0.13.1) when
+// they are there.
+func checkMeasured(r Report) error {
+	var errs []error
+	if b := r.Buffer; b != nil {
+		if !slices.Contains(bufferStates, b.State) {
+			return errors.New("buffer.state: not a known word")
+		}
+		oldest := 0
+		if b.OldestHours != nil {
+			oldest = *b.OldestHours
+		}
+		errs = append(errs,
+			within("buffer.bytes", b.Bytes, 0, maxBufferBytes),
+			within("buffer.max_bytes", b.MaxBytes, 0, maxBufferBytes),
+			within("buffer.oldest_hours", oldest, 0, maxOldestHours))
+	}
+	if sd := r.Side; sd != nil {
+		errs = append(errs,
+			within("side.not_masked", sd.NotMasked, 0, maxResults),
+			within("side.future", sd.Future, 0, maxResults),
+			within("side.refused", sd.Refused, 0, maxResults))
+	}
+	if r.ExpiredTotal != nil {
+		errs = append(errs, within("expired_total", *r.ExpiredTotal, 0, maxResults))
+	}
+	if r.LostToDamage != nil {
+		errs = append(errs, within("lost_to_damage", *r.LostToDamage, 0, maxResults))
+	}
+	if c := r.Clock; c != nil {
+		if !c.Confirmed && c.OffsetSeconds != 0 {
+			return errors.New("clock.offset_seconds: 0 when not confirmed")
+		}
+		errs = append(errs, within("clock.offset_seconds", c.OffsetSeconds, -maxClockOffset, maxClockOffset))
+	}
+	return errors.Join(errs...)
 }
 
 func checkSearch(s *Search) error {

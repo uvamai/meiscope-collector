@@ -71,12 +71,12 @@ func TestEnrolMatchesVendoredContract(t *testing.T) {
 	// no-op: before core PR #335 the core refused every windows_msi
 	// enrolment with 403 (platform_mismatch, counted against the code);
 	// an older core still does.
-	// Re-checked for 0.13.0 (2 Jan 2027, RW4): /enrol, EnrolmentRequest,
+	// Re-checked for 0.13.1 (2 Jan 2027, RW4; 0.13.1 changes only the health report): /enrol, EnrolmentRequest,
 	// EnrolmentPlatform and CollectorCredentials are unchanged; only
 	// description text says "customer" for "tenant". The changes are on
 	// POST /health (stored, 429 with Retry-After, no 503 not_in_use).
-	if !strings.Contains(string(raw), "\n  version: 0.13.0\n") {
-		t.Fatal("the vendored contract is not 0.13.0: re-check /enrol (name and platform) against the new version")
+	if !strings.Contains(string(raw), "\n  version: 0.13.1\n") {
+		t.Fatal("the vendored contract is not 0.13.1: re-check /enrol (name and platform) against the new version")
 	}
 
 	core := enroltest.NewCore(t)

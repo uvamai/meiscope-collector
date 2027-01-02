@@ -524,7 +524,7 @@ func (rt *enrolledRuntime) run(ctx context.Context) {
 		if loaded && rt.ctPoll != nil {
 			wg.Go(func() { ctLoop(coreCtx, rt.clk, rt.ctEvery, rt.pollCT, rt.log) })
 		}
-		if loaded && healthSendReady { // off until the contract lets unmeasured parts be absent
+		if loaded && healthSendReady {
 			wg.Go(func() { rt.healthLoop(coreCtx) })
 		}
 		rt.scopes.Run(coreCtx, rt.refresh) // the schedule has no scopes before, and none without a mode
