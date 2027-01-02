@@ -39,7 +39,7 @@ Commands:
   version             print build information
   run                 run the collector: /healthz; once enrolled, renewal, scopes and CT over mTLS (docs/install.md);
                       not enrolled, a dry run of the probe schedule when MEISCOPE_SCOPE_FILE is set (docs/probe.md)
-  enrol --token-file F [--core-url U]
+  enrol --token-file F [--core-url U] [--replace]
                       enrol with the core once: key on this host, certificate from the core (docs/install.md)
   ct-poll [--every 1h] poll Certificate Transparency for the owned domains (docs/ct.md)
   ct-baseline --domain D  coverage of the CT poller against the crt.sh baseline
@@ -155,6 +155,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	vaultNote = func(s string) { log.Warn("vault", "detail", s) }
 	defer func() { vaultNote = oldNote }()
 	dir := stateDir(getenv)
+	// An enrol --replace that a power loss cut off is ended before anything
+	// reads the identity. A lock in use is an enrol under way: it ends it. A
+	// directory that cannot be read (no journal found) is shareMode's to report.
+	if found, err := identity.Recover(dir); found && err != nil && !errors.Is(err, statedir.ErrLocked) {
+		return fmt.Errorf("the state directory: %w", err)
+	} else if found && err == nil {
+		log.Warn("an interrupted enrol --replace was ended: the new identity is kept if it was saved whole, otherwise the old one is back", "state_directory", dir)
+	}
 	// Waits for an enrol that is under way.
 	mode, enrolled, err := shareMode(ctx, dir, statedir.LockWait)
 	if err != nil && !enrolled {

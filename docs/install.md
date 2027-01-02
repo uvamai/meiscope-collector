@@ -165,7 +165,7 @@ certificate "could not be kept". The portal then lists the collector as
 enrolled, and a new code cannot be issued for that request: the admin files
 a **re-register** request for that collector, and you enrol with its code.
 
-`enrol` refuses to overwrite an existing identity; see "Enrolling again".
+`enrol` refuses to overwrite an existing identity; `enrol --replace` replaces it, see "Enrolling again".
 
 ### Running an enrolled collector
 
@@ -471,18 +471,72 @@ the collector's certificate and keeps its id, authorisation and scopes.
 
 ```sh
 sudo systemctl stop meiscope-collector
-sudo sh -c 'mkdir -m 700 -p /root/meiscope-collector-old && cd /var/lib/private/meiscope-collector && mv identity.pem identity.json ca.pem scope-keys.json /root/meiscope-collector-old/'
-sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --token-file -'
+sudo sh -c 'set -a; . /etc/meiscope-collector/collector.env; meiscope-collector enrol --replace --token-file -'
 sudo systemctl start meiscope-collector
-sudo rm -r /root/meiscope-collector-old      # once GET /status shows "enrolled": true
 ```
 
-Move only the identity files (`identity.pem`, `identity.json`, `ca.pem`,
-`scope-keys.json`, and on Windows `renewal.pending` and `renewal.damaged` when
-they are there) out of the state directory. Everything else stays: CT
-progress (`ct-state.json`), the accepted scope versions and a buffer kept
-there go on where they were, and the lock files (`*.lock`) are needed again. Do **not** move or delete the directory itself.
-On a packaged install `/var/lib/meiscope-collector` is a
+On Windows, stop the service first (`Stop-Service MeiscopeCollector` in an
+administrator PowerShell), then run the `enrol` command the portal shows with
+`--replace` added; `enrol` starts the service again and waits until it runs
+enrolled.
+
+`enrol --replace` needs the service stopped: while it runs, the state
+directory is in use and `enrol` stops before it uses the code. Plain `enrol`
+still refuses a server that holds an identity, and says so.
+
+What `enrol --replace` does:
+
+- Every local check runs before the code is sent, as for a first enrolment.
+  A refused code, or a core that does not answer, changes nothing: the old
+  identity stays in place and works.
+- Once the core has issued the new certificate, the old identity files
+  (`identity.pem`, `identity.json`, `ca.pem`, `scope-keys.json`, and a
+  renewal still under way, on Windows `renewal.pending` and
+  `renewal.damaged`) are renamed in the state directory to names that begin
+  with `replaced-<date and time>.`, and the new identity is written.
+  A journal, `replace.journal`, records each step first. If anything fails,
+  the old files get their names back and the old identity works as before;
+  if the power goes, the next start of the service (or the next `enrol`)
+  ends the step the same way: the new identity is kept only if it was saved
+  whole, otherwise the old one is back. A journal that cannot be read stops
+  the service with an error naming it, and nothing is changed; the old files
+  are then still under their `replaced-` names.
+- When the new identity is saved, the old private key is deleted (the old
+  `identity.pem` and a key of a renewal under way). The other old files are
+  kept under their `replaced-` names; `enrol` prints which.
+- A re-register request keeps the collector id. The data of the collector
+  then stays where it is: CT progress (`ct-state.json`), the accepted scope
+  versions, the search position, the pause state and a buffer go on where
+  they were.
+- If the core enrols the server as **another** collector (another id or
+  another core, or the old identity cannot be read), the data of the old
+  collector is put aside too, under the same `replaced-` names, so that none
+  of it reaches the new collector: `scope-versions.json`, `ct-state.json`,
+  `search.json`, `pause.json` and the buffer files. A stop set with
+  `POST /pause` holds on: resume it when the new collector may scan. If
+  `MEISCOPE_SCOPE_STATE_FILE`, `MEISCOPE_CT_STATE_FILE`,
+  `MEISCOPE_BUFFER_DIR`, `MEISCOPE_ADAPTER_STATE_FILE` or
+  `MEISCOPE_RECEIVER_DIR` names a place outside the state directory,
+  `enrol --replace` refuses before it uses the code: move that data into the
+  state directory, or away, and remove the setting.
+- The credential file, the vault settings and `collector.env` are **not** put
+  aside: the new collector reads them as they are. If the server now works
+  for another customer, replace or remove them before you run
+  `enrol --replace`, so that the old customer's platform credentials are
+  never used for the new one.
+
+The `replaced-` files stay readable only by the collector's account, as the
+rest of the state directory. Delete them once `GET /status` shows
+`"enrolled": true` for the new identity and the old data is no longer
+needed; under another collector, keep them as long as you may need to look
+up what the old one had not yet sent.
+
+```sh
+sudo sh -c 'rm /var/lib/private/meiscope-collector/replaced-*'
+```
+
+Do **not** move or delete the state directory itself, or its lock files
+(`*.lock`). On a packaged install `/var/lib/meiscope-collector` is a
 link to `/var/lib/private/meiscope-collector`, which systemd manages:
 moving the link away and enrolling leaves two directories, and the service
 then fails to start ("Failed to set up special execution directory"). If
