@@ -8,6 +8,8 @@
 cmd/meiscope-collector TestCredentialFileCheckedEveryMinuteUnreadable # sets POSIX modes
 cmd/meiscope-collector TestKeyPlaceThatIsNotThereIsNoKeyUnreadable # sets POSIX modes
 cmd/meiscope-collector TestEnrolTokenFileMode # sets POSIX modes
+cmd/meiscope-collector TestSharedStateDirRunsNoSearch # a shared state directory by POSIX modes; on Windows the installer sets the access list
+internal/scanstate TestSharedStateDirIsRefused # a shared state directory by POSIX modes; on Windows the installer sets the access list
 internal/credential TestFileSourceRejectsOpenIdentity # sets POSIX modes
 internal/identity TestLoadRefusesIdentityReadableByOthers # sets POSIX modes
 internal/identity TestSaveWritesOwnerOnlyFiles # sets POSIX modes
@@ -43,6 +45,7 @@ internal/credential shared_unix_test.go # POSIX owners and links; Windows: file_
 internal/enrol fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil/fulldisk fulldisk_unix_test.go # small file systems that are really full
 internal/fsutil freespace_unix_test.go # statfs of POSIX
+internal/fsutil privatedir_other_test.go # POSIX modes of a private directory; Windows: privatedir_windows.go, access list set by the installer
 internal/identity exists_unix_test.go # POSIX modes; administrators see every directory on Windows
 internal/identity export_unix_test.go # helper of the other files, no test
 internal/identity handover_unix_test.go # handing files over to another POSIX user; Windows: identity_windows_test.go
