@@ -362,3 +362,46 @@ func TestReportInputFromTakesTheMode(t *testing.T) {
 		}
 	}
 }
+
+// TestKeptReportIsOneNumberWhenHashingNow (Sentinel S-R6): a finished search
+// kept with one number per range, before hashing was turned on, is sent with
+// one number for the whole search once the collector hashes.
+func TestKeptReportIsOneNumberWhenHashingNow(t *testing.T) {
+	ranges := []netip.Prefix{pfx("10.0.0.0/31"), pfx("10.0.1.0/31")}
+	in := ReportInput{ScopeID: reportScope, Version: 4, Ranges: ranges, Ports: []int{443}, Now: reportNow}
+	done := State{Ranges: ranges, Ports: []int{443}, Addresses: Addresses(ranges, nil), LastStart: reportNow.Add(-48 * time.Hour), Totals: zeros(2)}
+	done.Totals.Tried[0], done.Totals.Tried[1] = 2, 2
+	done.Totals.Certificates[0], done.Totals.Certificates[1] = 1, 2
+	done.Totals.NoAnswer[0] = 1 // the six results add up to tried
+	done.Totals.FirstContact, done.Totals.Ended = done.LastStart, done.LastStart.Add(time.Hour)
+	done.KeepFinished(in) // kept while the collector did not hash
+	if n := len(done.Finished.Report.Counts.Planned); n != 2 {
+		t.Fatalf("kept with %d numbers, want one per range", n)
+	}
+	for name, st := range map[string]State{"only the kept one": done, "beside a new search": func() State {
+		next, err := Start(done, nil, ranges, []int{443}, Addresses(ranges, nil), reportNow, reportScope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}()} {
+		hashed := in
+		hashed.OneNumber = true
+		got := Searches(st, hashed)
+		if len(got) == 0 {
+			t.Fatalf("%s: nothing reported", name)
+		}
+		for _, r := range got {
+			c := r.Counts
+			for _, l := range [][]int{c.Planned, c.Tried, c.Certificates, c.KnownSilent} {
+				if len(l) != 1 {
+					t.Fatalf("%s: a hashing collector sends %d numbers: %+v", name, len(l), c)
+				}
+			}
+		}
+		if k := got[len(got)-1]; k.State != wordFinished || k.Counts.Certificates[0] != 3 || k.Counts.Tried[0] != 4 {
+			t.Fatalf("%s: kept report %+v", name, k)
+		}
+		encodeWith(t, got)
+	}
+}

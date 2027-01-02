@@ -74,7 +74,8 @@ func (s State) finished() bool { return s.Secret == [32]byte{} && !s.LastStart.I
 // Searches is the searches part of the health report: the current search
 // first, then the last finished one. A search that has just finished is its
 // own last finished search and is listed once. It returns nil when no search
-// ever started. A kept search that no longer passes the contract's rules (a
+// ever started. With in.OneNumber every report, also a kept one, has one
+// number per list. A kept search that no longer passes the contract's rules (a
 // file changed by hand) is left out, so the rest of the report still goes.
 func Searches(s State, in ReportInput) []health.Search {
 	var out []health.Search
@@ -91,6 +92,13 @@ func Searches(s State, in ReportInput) []health.Search {
 		}
 	case kept:
 		out = append(out, s.Finished.Report)
+	}
+	if in.OneNumber {
+		// A report kept before hashing was turned on still holds one number
+		// per range: a collector that hashes now sends one for the whole search.
+		for i := range out {
+			out[i].Counts = oneNumber(out[i].Counts)
+		}
 	}
 	valid := out[:0]
 	for _, r := range out {
