@@ -121,7 +121,7 @@ jobs:
           path: release/meiscope-collector_windows_amd64.exe
 
   msi:
-    # Tiered signing route (founder, 29 Dec 2026): the MSI of the current
+    # Signing route (decided 29 Dec 2026): the MSI of the current
     # working version ships unsigned; the customer verifies the SHA-256 and
     # accepts the unknown-publisher prompt (docs/install.md). A paid
     # certificate replaces this route when a Windows-native customer asks.
@@ -139,13 +139,13 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      - name: Build the MSI (pinned WiX; EULA wix7 accepted by the founder)
+      - name: Build the MSI (pinned WiX; EULA wix7 accepted by UVAMAI)
         run: packaging/windows/build.sh
       - name: Validate (ICE)
         run: |
           wix="$(find dist -name wix.exe | head -1)"
           # build.sh accepts the EULA for its own build call; validate is a
-          # second command and needs the per-user acceptance (founder, 29 Dec).
+          # second command and needs the per-user acceptance.
           "$wix" eula accept wix7
           "$wix" msi validate dist/meiscope-collector_*.msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

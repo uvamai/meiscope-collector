@@ -251,6 +251,14 @@ func (c *Config) Install(dir string, env Env) ([]byte, error) {
 // Names returns the credentials that come from the vault, sorted.
 func (c *Config) Names() []string { return slices.Sorted(maps.Keys(c.Credentials)) }
 
+// Address is the vault's https://host[:port], as logs and /status show it.
+func (c *Config) Address() string {
+	if c.Azure != nil {
+		return "https://" + AzureHost(c.Azure)
+	}
+	return c.HashiCorp.Address
+}
+
 // Connection returns the connection settings of the vault.
 func (c *Config) Connection() *Connection {
 	if c.Azure != nil {

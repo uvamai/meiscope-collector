@@ -1,7 +1,7 @@
 # Contributor Licence Agreement
 
 > DRAFT - pending legal review. The wording below states the intent; the
-> founder confirms the final text (or replaces it with a standard CLA) before
+> maintainers (UVAMAI) confirm the final text (or replace it with a standard CLA) before
 > the first external contribution is accepted.
 
 By submitting a contribution (code, documentation or other material) to the

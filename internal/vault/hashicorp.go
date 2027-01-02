@@ -124,7 +124,7 @@ func NewHashiCorp(c *Config, o Options) (*HashiCorpReader, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, errors.New("hashicorp: address: want https://host:port")
 	}
-	t, err := vaultTransport(h, o.ProxyBase)
+	t, err := vaultTransport(h.Connection, o.ProxyBase)
 	if err != nil {
 		return nil, err
 	}
@@ -140,19 +140,19 @@ func NewHashiCorp(c *Config, o Options) (*HashiCorpReader, error) {
 
 // vaultTransport speaks HTTP/1.1 over verified TLS 1.2 or newer, to the
 // vault's own CA when the setup has one and to the system's roots otherwise.
-// MEISCOPE_CA_BUNDLE is not used.
-func vaultTransport(h HashiCorp, base *http.Transport) (*http.Transport, error) {
+// MEISCOPE_CA_BUNDLE is not used. Both kinds of vault use it.
+func vaultTransport(h Connection, base *http.Transport) (*http.Transport, error) {
 	var t *http.Transport
 	switch h.Proxy {
 	case ProxyDirect:
 		t = &http.Transport{} // Proxy nil: HTTPS_PROXY is not used
 	case ProxyCollector:
 		if base == nil {
-			return nil, errors.New("hashicorp: proxy collector: the collector's proxy settings are missing")
+			return nil, errors.New("proxy collector: the collector's proxy settings are missing")
 		}
 		t = base.Clone()
 	default:
-		return nil, errors.New("hashicorp: proxy: want direct or collector")
+		return nil, errors.New("proxy: want direct or collector")
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
 	if h.CAPEM != "" {
@@ -214,7 +214,12 @@ func (e *Error) Unwrap() error { return e.cause }
 func (e *Error) Class() string { return e.class }
 
 func (r *HashiCorpReader) fail(class string, wait time.Duration, all bool, format string, a ...any) *Error {
-	return &Error{msg: fmt.Sprintf("vault %s: ", r.host) + fmt.Sprintf(format, a...), class: class, wait: wait, all: all}
+	return failAt(r.host, class, wait, all, format, a...)
+}
+
+// failAt is an Error of the vault at host.
+func failAt(host, class string, wait time.Duration, all bool, format string, a ...any) *Error {
+	return &Error{msg: fmt.Sprintf("vault %s: ", host) + fmt.Sprintf(format, a...), class: class, wait: wait, all: all}
 }
 
 // Read implements Reader.
@@ -811,7 +816,10 @@ func (g *gatedBody) Read(p []byte) (int, error) {
 }
 
 // connError describes an error of the connection without the URL.
-func (r *HashiCorpReader) connError(err error) error {
+func (r *HashiCorpReader) connError(err error) error { return connErrorAt(r.host, err) }
+
+// connErrorAt is connError for the vault at host.
+func connErrorAt(host string, err error) error {
 	var own *Error
 	if errors.As(err, &own) {
 		return own
@@ -852,7 +860,7 @@ func (r *HashiCorpReader) connError(err error) error {
 	case strings.Contains(err.Error(), "proxy"):
 		msg = "the connection through the proxy failed"
 	}
-	return r.fail(class, pauseVault, true, "%s", msg)
+	return failAt(host, class, pauseVault, true, "%s", msg)
 }
 
 func isTimeout(err error) bool {

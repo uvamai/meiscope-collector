@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -382,5 +383,24 @@ func plantCredentialFile(t *testing.T, f credential.FileSource, entries map[stri
 	_, err = w.Write(plain)
 	if err := errors.Join(err, w.Close(), os.WriteFile(f.Path, enc.Bytes(), 0o600)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestShowRefsHasALimit: a list of names shows at most maxShownRefs of them
+// and counts the rest; a list at the limit is shown whole.
+func TestShowRefsHasALimit(t *testing.T) {
+	for _, n := range []int{maxShownRefs - 1, maxShownRefs, maxShownRefs + 1, 5000} {
+		refs := make([]string, n)
+		for i := range refs {
+			refs[i] = fmt.Sprintf("name_%d", i)
+		}
+		got := showRefs(refs)
+		want, more := min(n, maxShownRefs), ""
+		if n > maxShownRefs {
+			more = fmt.Sprintf(", and %d more", n-maxShownRefs)
+		}
+		if strings.Count(got, "name_") != want || !strings.HasSuffix(got, fmt.Sprintf("name_%d%s", want-1, more)) {
+			t.Errorf("%d names: %q", n, got)
+		}
 	}
 }

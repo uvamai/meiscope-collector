@@ -125,7 +125,7 @@ func countFileReadOnly(t *testing.T) (dir string) {
 	return dir
 }
 
-// The three steps of the count file, each on its own (Sentinel M1 on #110).
+// The three steps of the count file, each on its own.
 // Steps and expected result per subtest.
 func TestCountStoreSteps(t *testing.T) {
 	// Lock: the state directory cannot be used. Expected: lock fails, load

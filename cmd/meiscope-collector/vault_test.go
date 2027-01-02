@@ -139,17 +139,19 @@ func (h *vaultHost) unchanged() {
 	}
 }
 
-// TestThisVersionInstallsNoAzureSetup: it cannot read an Azure Key Vault yet,
-// so it must not remove anything from the credential file either. A HashiCorp
-// setup without the secret id that opens the vault fails before anything is
-// sent, and changes nothing.
-func TestThisVersionInstallsNoAzureSetup(t *testing.T) {
+// TestSetupWithoutSignInSecretChangesNothing: an Azure Key Vault setup with a
+// client secret, and a HashiCorp setup, whose sign-in secret is not in the
+// credential file, fail before anything is sent, and change nothing.
+func TestSetupWithoutSignInSecretChangesNothing(t *testing.T) {
 	h := newVaultHost(t, nil)
-	h.write(`{"version":1,"azure":{"vault":"kv-meiscope","auth":"managed_identity"},"credentials":{"api_token":{"secret":"api-token"}}}`)
-	h.wantErr("cannot read a vault yet", "vault", "use", h.setup, "--remove-file-values")
+	h.write(`{"version":1,"azure":{"vault":"kv-meiscope","auth":"client_secret","tenant_id":"example.com","client_id":"0f8fad5b-d9cb-469f-a165-70867728950e"},"credentials":{"api_token":{"secret":"api-token"}}}`)
+	out, err := h.run("vault", "use", h.setup, "--remove-file-values")
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(out, "the sign-in secret vault_client_secret cannot be read") {
+		t.Errorf("azure: %v: %s", err, out)
+	}
 	h.unchanged()
 	h.write(testSetup)
-	out, err := h.run("vault", "use", h.setup, "--remove-file-values")
+	out, err = h.run("vault", "use", h.setup, "--remove-file-values")
 	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(out, "the sign-in secret vault_secret_id cannot be read") {
 		t.Errorf("%v: %s", err, out)
 	}
@@ -176,6 +178,25 @@ func TestVaultUseChangesNothingBeforeEveryReadWorks(t *testing.T) {
 	h.write(strings.Replace(testSetup, "https:", "http:", 1))
 	h.wantErr("address", "vault", "use", h.setup, "--remove-file-values")
 	h.unchanged()
+}
+
+// TestVaultOffWithNothingMakesNothing: on a host without a vault and without
+// a credential file, "vault off" says so and makes no directory or lock.
+func TestVaultOffWithNothingMakesNothing(t *testing.T) {
+	dir := t.TempDir()
+	getenv := envOf(map[string]string{
+		"MEISCOPE_CREDENTIAL_FILE":     filepath.Join(dir, "creds", "c.age"),
+		"MEISCOPE_CREDENTIAL_KEY_FILE": filepath.Join(dir, "creds", "id.txt"),
+		envStateDir:                    filepath.Join(dir, "state"),
+	})
+	var out bytes.Buffer
+	err := credentialCmd(context.Background(), []string{"vault", "off", "--yes"}, strings.NewReader(""), &out, &out, getenv)
+	if err == nil || !strings.Contains(err.Error(), "no vault is set up") {
+		t.Fatalf("%v (%s)", err, out.String())
+	}
+	if made, err := os.ReadDir(dir); err != nil || len(made) != 0 {
+		t.Fatalf("made %v (%v)", made, err)
+	}
 }
 
 func TestVaultUseAndOff(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -27,14 +28,11 @@ import (
 
 const envBufferKeyRef = "MEISCOPE_BUFFER_KEY_REF"
 
-// newVaultReader builds the reader for a vault setup; tests replace it. Only a
-// HashiCorp Vault or OpenBao can be read in this version.
+// newVaultReader builds the reader for a vault setup; tests replace it: a
+// HashiCorp Vault or OpenBao, or an Azure Key Vault.
 var newVaultReader = func(conf *vault.Config, getenv func(string) string, own vault.OwnFunc, src credential.Source) (vault.Reader, error) {
-	if conf.HashiCorp == nil {
-		return nil, vault.ErrNoReader
-	}
 	o := vault.Options{StateDir: stateDir(getenv), Service: vaultService.Load(), Own: own, Note: vaultNote, NoPause: vaultNoPause.Load()}
-	if conf.HashiCorp.Proxy == vault.ProxyCollector {
+	if conf.Connection().Proxy == vault.ProxyCollector {
 		cfg := egress.LoadConfig(getenv)
 		cfg.CABundle = "" // the vault's CA comes from the setup only
 		t, err := egress.Transport(cfg, src, egress.Options{})
@@ -43,12 +41,22 @@ var newVaultReader = func(conf *vault.Config, getenv func(string) string, own va
 		}
 		o.ProxyBase = t
 	}
-	r, err := vault.NewHashiCorp(conf, o)
+	var r interface {
+		vault.Reader
+		Close()
+		Status() (map[string]vault.NameStatus, bool)
+	}
+	var err error
+	if conf.Azure != nil {
+		r, err = vault.NewAzure(conf, o)
+	} else {
+		r, err = vault.NewHashiCorp(conf, o)
+	}
 	if err != nil {
 		return nil, err
 	}
 	openReaders.add(r)
-	openReaders.track(conf.HashiCorp.Address, conf.Names(), r)
+	openReaders.track(conf.Address(), conf.Names(), r)
 	return r, nil
 }
 
@@ -354,6 +362,13 @@ func fileContents(l *credential.Locked) (credential.Contents, error) {
 // vaultOff removes the setup. It also works when the setup is damaged or
 // only the mark in the credential file is left.
 func vaultOff(ctx context.Context, yes bool, stdout io.Writer, getenv func(string) string, file credential.FileSource) error {
+	// With no setup and no credential file there is nothing to remove, and the
+	// command makes no directory and no lock to say so.
+	if _, err := vault.Load(stateDir(getenv), vaultEnv(getenv)); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(file.Path); errors.Is(err, fs.ErrNotExist) {
+			return errors.New("no vault is set up")
+		}
+	}
 	return file.WithLock(ctx, true, func(l *credential.Locked) error {
 		conf, confErr := vault.Load(stateDir(getenv), vaultEnv(getenv))
 		if errors.Is(confErr, fs.ErrPermission) {

@@ -739,6 +739,30 @@ func TestUnreadableSegmentsAreBounded(t *testing.T) {
 	}
 }
 
+// TestSetAsideTwiceInOneSecond: two files set aside in the same second under
+// the same name are both kept for inspection.
+func TestSetAsideTwiceInOneSecond(t *testing.T) {
+	d := powerloss.New()
+	b, _ := mustOpen(t, d)
+	name := mainStream + "-" + segmentName(7)
+	for _, content := range []string{"first", "second"} {
+		p := path.Join(dirOnDisk, "damaged")
+		d.Put(p, []byte(content))
+		if err := b.setAside(p, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var kept []string
+	for file, content := range filesWithoutReserve(d) {
+		if strings.Contains(file, unreadableDir) {
+			kept = append(kept, string(content))
+		}
+	}
+	if slices.Sort(kept); !slices.Equal(kept, []string{"first", "second"}) {
+		t.Fatalf("kept %q", kept)
+	}
+}
+
 // TestStreams: each has its own order, position and held observations; they
 // share the size bound and survive a restart.
 func TestStreams(t *testing.T) {
@@ -1066,9 +1090,10 @@ func TestSegmentOfAnotherKeyIsRefused(t *testing.T) {
 }
 
 // TestImpossibleNumbers: a file with a number no stream reaches is damage and
-// does not move the numbers on.
+// does not move the numbers on. That holds well below maxNumber, so a damaged
+// file at the limit cannot make what is written after it impossible.
 func TestImpossibleNumbers(t *testing.T) {
-	for _, n := range []uint64{maxNumber + 1, 1<<64 - 1} {
+	for _, n := range []uint64{maxLoaded + 1, maxNumber, maxNumber + 1, 1<<64 - 1} {
 		d, _ := segments(t)
 		d.Put(path.Join(dirOnDisk, mainStream, segmentName(n)), []byte("x"))
 		b, _ := mustOpen(t, d)
@@ -1081,6 +1106,27 @@ func TestImpossibleNumbers(t *testing.T) {
 		if got, b, _ := deliverAll(t, d); len(got) != 47 || b.Corrupt() != 0 {
 			t.Fatalf("%d: delivered %v, corrupt %d", n, got, b.Corrupt())
 		}
+	}
+}
+
+// TestDamageAtTheHighestNumberLeavesRoom: a damaged file at the highest
+// number that is read moves the stream there. What is written after it is
+// still delivered after a start, also when some of it was delivered before.
+func TestDamageAtTheHighestNumberLeavesRoom(t *testing.T) {
+	d, _ := segments(t)
+	d.Put(path.Join(dirOnDisk, mainStream, segmentName(maxLoaded)), []byte("x"))
+	b, _ := mustOpen(t, d)
+	c := &core{}
+	for _, from := range []int{50, 60} {
+		if err := drain(b, c); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Enqueue(ctx, numbered(from, 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, b, log := deliverAll(t, d); !slices.Equal(got, []int{60, 61}) || b.Corrupt() != 0 {
+		t.Fatalf("delivered %v, corrupt %d; %s", got, b.Corrupt(), log.String())
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/uvamai/meiscope-collector/internal/clock"
+	"github.com/uvamai/meiscope-collector/internal/fsutil"
 	"github.com/uvamai/meiscope-collector/internal/fsutil/powerloss"
 	"github.com/uvamai/meiscope-collector/internal/privacy"
 	"github.com/uvamai/meiscope-collector/internal/submit"
@@ -299,6 +301,43 @@ func TestEverySyncWithKeysIsNeeded(t *testing.T) {
 // the old keys, or it is closed until Open finishes the change. Then nothing is
 // sent in between. Nothing is lost. A full disk closes it only when a file is
 // already replaced or deleted.
+// openWatch is a disk that remembers the names it was asked to open.
+type openWatch struct {
+	*powerloss.Disk
+	opened []string
+}
+
+func (w *openWatch) OpenFile(name string, flag int, perm fs.FileMode) (fsutil.File, error) {
+	w.opened = append(w.opened, path.Base(filepath.ToSlash(name)))
+	return w.Disk.OpenFile(name, flag, perm)
+}
+
+// TestRekeyDoesNotOpenATakenName: a name of the next key that appears after
+// the start is refused from the listing, without opening it: something that
+// is not a file there could make the call wait for ever with the lock held.
+func TestRekeyDoesNotOpenATakenName(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		d := &openWatch{Disk: powerloss.New()}
+		o := ownKeys(d.Disk, newClock(), &bytes.Buffer{})
+		o.fs = d
+		b, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if taken {
+			d.Put(path.Join(dirOnDisk, keyName(2)), []byte("x"))
+		}
+		d.opened = nil
+		err = b.Rekey()
+		if taken && (err == nil || !strings.Contains(err.Error(), "was not there at the start")) || !taken && err != nil {
+			t.Fatalf("taken %t: %v", taken, err)
+		}
+		if taken && slices.Contains(d.opened, keyName(2)) {
+			t.Fatalf("opened %v", d.opened)
+		}
+	}
+}
+
 func TestRekeyFails(t *testing.T) {
 	for _, why := range []syscall.Errno{syscall.EIO, errFull} {
 		t.Run(why.Error(), func(t *testing.T) { rekeyFails(t, why) })

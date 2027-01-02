@@ -449,7 +449,7 @@ func TestSearchHashedRemainderNotFirstBlock(t *testing.T) {
 	}
 }
 
-// TestSearchHashedCollectorRefusesSmallBlock (M-R1): a signed /29 or /30 is
+// TestSearchHashedCollectorRefusesSmallBlock: a signed /29 or /30 is
 // valid for a collector that sends host names, and refused by one that hashes
 // them; an order that is not a search is never refused by the rule.
 func TestSearchHashedCollectorRefusesSmallBlock(t *testing.T) {

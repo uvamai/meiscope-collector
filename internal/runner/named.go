@@ -39,7 +39,7 @@ func refusalWord(err error) string {
 
 // keepNamed replaces what the runner remembers for key's scope with the
 // refusals of a run that scanned every target. It is kept in memory only: a
-// restart forgets it until the next full run (S-R3, R2).
+// restart forgets it until the next full run.
 func (r *Runner) keepNamed(key orderKey, named map[int]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
