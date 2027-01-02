@@ -1029,8 +1029,8 @@ directory when you share it.
 A start the service refuses is reported with one event naming the check that
 refused it: 20 wrong account, 21 the account is an administrator, 22 wrong
 privileges, 23 not a restricted service, 24/25 a debug variable that would
-leak, 26/27/28 the program, state or logs folder is missing or has wrong
-rights, 29 the settings file `collector.env` is refused, 30 a development
+leak, 26/27/28 the collector's folder in ProgramData, its `state` or its
+`logs` folder is missing or has wrong rights, 29 the settings file `collector.env` is refused, 30 a development
 variable on a release build. Windows then starts the service again by the
 installed recovery settings: after 5 seconds, then 30 seconds, then every 5
 minutes (the count resets after a day), with one event per refusal. This
